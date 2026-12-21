@@ -30,7 +30,7 @@ FROM piece p ASOF JOIN (FROM events WHERE name = 'request.scheduled') r ON r.pid
 LEFT JOIN ready ON ready.pid = p.pid AND ready.step = p.step;
 COMMENT ON VIEW tokens IS
 'What did each engine step do for each request?
-ready_ns is when the tokens reached the host. accepted is unknown for the last step of a request.';
+ready_ns estimates when the engine produced output. It does not measure delivery to the client. accepted is unknown for the last step of a request.';
 
 CREATE VIEW drafts AS
 SELECT position, count_if(drafts >= position) AS proposed, count_if(drafts >= position AND accepted >= position - 1) AS reached, count_if(accepted >= position) AS kept,
@@ -116,7 +116,7 @@ SELECT p.request, p.step, round(wait / 1e6, 2) AS wait_ms, p.prefilled, p.prefil
 FROM part p LEFT JOIN engine_steps e USING (pid, step) LEFT JOIN step_work w USING (pid, step);
 COMMENT ON VIEW request_steps IS
 'Which steps and device work did a request wait for?
-wait_ms is the time since its token before, or since it arrived. It repeats on every row of a step, so do not add it up.
+One step can produce several tokens. Count wait_ms once per request and step, even when several chips or replays appear.
 A step also works for other requests. step_diff(REPLAY) has all ops of a replay. For the slowest request:
 request_steps WHERE request = (SELECT arg_max(request, ttft_ms) FROM requests) ORDER BY wait_ms DESC NULLS LAST';
 

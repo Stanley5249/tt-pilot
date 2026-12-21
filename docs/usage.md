@@ -81,7 +81,7 @@ depth 4             1     0        0.0  generic:linear_compute   3464.89        
 
 This excerpt compares Gemma 4 decode with an unchanged copy (`same`) and with a deeper read buffer (`depth 4`). The command lists every program label in the matched complete replays, including labels with no change.
 
-- `base_us` is the time that a program owns in one step of the base, with the idle time before it. A program that only one version runs shows its whole time as the change.
+- `base_us` is the average time per matched complete replay in the base. It includes all occurrences of the program label on that chip and the idle gaps before them. Overlapping time counts only once. A program that only one version runs shows its whole time as the change.
 - `clock_pct` is how much faster the chip's clock ran than in the base. At -3, a program that only computes takes 3% longer for the same cycles. Near 0, the clock does not explain a change. See [a chip at its power limit](#a-chip-at-its-power-limit).
 - The fastest and slowest run of each side show how far apart its runs are. Device times are never trimmed.
 - Each variant is compared with the base runs around its own, so `base_us` can differ between variants.
