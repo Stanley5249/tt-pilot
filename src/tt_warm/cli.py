@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -37,7 +38,8 @@ RECORDING_HELP = "path, name, part of a name, or latest"
 
 def _statement(db: duckdb.DuckDBPyConnection, query: str) -> str:
     """Complete a query without SELECT, which names a view or a macro."""
-    if query.split(maxsplit=1)[0].upper() not in {
+    first = re.match(r"\w+", query)
+    if first and first[0].upper() not in {
         "SELECT",
         "FROM",
         "WITH",
@@ -60,8 +62,13 @@ def fetch(db: duckdb.DuckDBPyConnection, query: str) -> Rows:
 
 
 def columns(db: duckdb.DuckDBPyConnection, query: str) -> Rows:
-    """Say what each column of a query means, without running it."""
-    meanings = dict(db.execute("SELECT name, meaning FROM columns").fetchall())
+    """Say what each column of a query means, without running it. A view that the query names decides first."""
+    meanings = dict(
+        db.execute(
+            "SELECT name, meaning FROM columns WHERE view IS NULL OR list_contains(?, view) ORDER BY view NULLS FIRST",
+            [re.findall(r"\w+", query)],
+        ).fetchall()
+    )
     described = db.execute(f"DESCRIBE {_statement(db, query)}").fetchall()
     return [
         {"column": name, "type": kind, "meaning": meanings.get(name)}
@@ -271,13 +278,14 @@ def _attach(folder: Path, args: argparse.Namespace) -> int:
 def _query(args: argparse.Namespace) -> int:
     if args.recording is None:
         return _list(args)
+    query = sys.stdin.read().strip() if args.query == "-" else args.query
     db = open_recording(args.recording)
     if args.columns:
-        show(columns(db, args.query or "columns"), args)
+        show(columns(db, query or "columns"), args)
         return 0
-    show(fetch(db, args.query or LIST), args)
+    show(fetch(db, query or LIST), args)
     lost = "SELECT chip, lost_pct FROM coverage WHERE lost_pct > ? ORDER BY chip"
-    for chip, pct in db.execute(lost, [100 - FAIR]).fetchall() if args.query else ():
+    for chip, pct in db.execute(lost, [100 - FAIR]).fetchall() if query else ():
         print(
             f"tt-warm: chip {chip} lost {pct}% of its op records, most of them at busy moments, so averages may mislead",
             file=sys.stderr,
@@ -458,7 +466,7 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_argument(
         "query",
         nargs="?",
-        help="a view, a macro such as costs(per := 'label'), or SQL; none lists them, and help explains them",
+        help="a view, a macro such as costs(per := 'label'), or SQL; - reads it from stdin, none lists the views, and help explains them",
     )
     sub.add_argument(
         "--columns", action="store_true", help="print what each column of the query means instead"

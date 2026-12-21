@@ -1,3 +1,4 @@
+import io
 import json
 import random
 import shutil
@@ -7,7 +8,7 @@ from pathlib import Path
 import pytest
 from conftest import Op, Process, ask, collect, empty_process, rows, workload
 
-from tt_warm.cli import columns
+from tt_warm.cli import columns, main
 from tt_warm.evidence import open_evidence, open_window
 from tt_warm.programs import by_command, compare
 from tt_warm.recording import Recording
@@ -344,7 +345,7 @@ def test_follows_a_request_through_the_engine(process: Process) -> None:
     assert rows(db, f"SELECT {columns} FROM requests") == [
         (40, 60, 4, 1.0, 11.0, 10.0, 40.0, 30.0, True)
     ]
-    assert rows(db, "SELECT step, n FROM engine ORDER BY ALL") == [
+    assert rows(db, "SELECT kind, n FROM engine ORDER BY ALL") == [
         ("decode", 2),
         ("prefill", 1),
         ("prefill + decode", 1),
@@ -789,14 +790,17 @@ def test_every_column_has_a_meaning(process: Process) -> None:
         "step_diff": "1",
     }
     used = {
-        str(column[0])
+        (str(name), str(column[0]))
         for name, parameters in rows(db, "SELECT name, len(parameters) FROM help")
         for column in rows(
             db,
             f"DESCRIBE FROM {name}" + (f"({arguments.get(str(name), '')})" if parameters else ""),
         )
     }
-    assert used == {name for (name,) in rows(db, "SELECT name FROM columns")}
+    special = set(rows(db, "SELECT view, name FROM columns WHERE view IS NOT NULL"))
+    assert special <= used
+    shared = [str(name) for (name,) in rows(db, "SELECT name FROM columns WHERE view IS NULL")]
+    assert sorted(shared) == sorted({column for _, column in used - special})
 
 
 def test_columns_explains_a_query_without_running_it(process: Process) -> None:
@@ -807,4 +811,17 @@ def test_columns_explains_a_query_without_running_it(process: Process) -> None:
         ("own_ns", False),
         ("other", True),
     ]
-    assert "even" not in {row["column"] for row in columns(db, "costs")}
+    [value] = [row["meaning"] for row in columns(db, "counters") if row["column"] == "value"]
+    assert value == "The number, in `unit`."
+
+
+def test_query_reads_sql_from_stdin(
+    process: Process, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    process.open_chip()
+    recording = collect(process)
+    sql = """-- quotes and $1 need no escaping here
+SELECT 'it''s' AS "a b" """
+    monkeypatch.setattr("sys.stdin", io.StringIO(sql))
+    assert main(["query", str(recording.path), "-", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == [{"a b": "it's"}]

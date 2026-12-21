@@ -7,7 +7,7 @@ Use the [`tenstorrent` skill](https://github.com/Stanley5249/tt-skills/blob/main
 - Cover the first steps in the [README](README.md), and workflows, event names and metric limits in [Usage](docs/usage.md). Readers must be able to finish a task without the skill.
 - Read [Design](docs/design.md) before changing the worker, collection or the views. State the rules any implementation must keep.
 - Keep tradeoffs and failures in [Decisions](docs/decisions.md) while they affect future choices. Drop obsolete advice.
-- `COMMENT ON` in the [SQL files](src/tt_warm/sql) is the only description of a table, view or macro. Its first line is the question that it answers, and the other lines say how to read the answer. [`columns.sql`](src/tt_warm/sql/columns.sql) defines each column once. Link to `help` or `--columns` from the docs instead of repeating a column or threshold.
+- `COMMENT ON` in the [SQL files](src/tt_warm/sql) is the only description of a table, view or macro. Its first line is the question that it answers, and the other lines say how to read the answer. [`columns.sql`](src/tt_warm/sql/columns.sql) defines each column once, and again for a view where it means something else. Link to `help` or `--columns` from the docs instead of repeating a column or threshold.
 - The stream format belongs to tt-metal's `stream.hpp` and `hostdev/flight_recorder.h`. Give a field a new name when its meaning changes.
 
 ## Constraints

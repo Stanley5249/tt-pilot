@@ -304,9 +304,13 @@ A process without TTNN, such as a load generator, can append JSON lines to `<pid
 tt-warm query NAME "help WHERE name = 'costs'"
 tt-warm query NAME costs --columns
 tt-warm query NAME "columns WHERE meaning ILIKE '%semaphore%'"
+tt-warm query NAME - <<'SQL'
+SELECT label, round(sum(own_ns) / 1e6, 1) AS ms
+FROM ops WHERE trace IS NULL GROUP BY label ORDER BY ms DESC LIMIT 5
+SQL
 ```
 
-`--columns` prints the type and meaning of each column instead of the rows. It takes any view, macro or SQL. The table `columns` holds all definitions.
+`--columns` prints the type and meaning of each column instead of the rows. It takes any view, macro or SQL. The table `columns` holds all definitions. With `-` the query comes from stdin, so quotes and `$` need no escaping.
 
 | Start with                               | When you ask                                          |
 | ---------------------------------------- | ----------------------------------------------------- |

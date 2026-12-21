@@ -5,10 +5,10 @@
 -- docs/usage.md describes these events, so any server can record them. Each model.execute lists `slot:start-end` per
 -- row, with `d` after a decode row.
 CREATE VIEW engine AS
-SELECT CASE WHEN c = 0 THEN 'decode' WHEN b = 0 THEN 'prefill' ELSE 'prefill + decode' END AS step, count(*) AS n, round(avg(b), 1) AS decode_rows,
+SELECT CASE WHEN c = 0 THEN 'decode' WHEN b = 0 THEN 'prefill' ELSE 'prefill + decode' END AS kind, count(*) AS n, round(avg(b), 1) AS decode_rows,
   round(avg(d)) AS prefill_tokens, round(median(period) / 1e6, 2) AS median_ms, round(quantile_cont(period, 0.95) / 1e6, 2) AS p95_ms, round(sum(period) / 1e9, 2) AS total_s
 FROM (SELECT *, lead(start_ns) OVER (PARTITION BY pid ORDER BY start_ns) - start_ns AS period FROM events WHERE name = 'model.execute')
-GROUP BY step ORDER BY total_s DESC;
+GROUP BY kind ORDER BY total_s DESC;
 COMMENT ON VIEW engine IS
 'What kinds of steps did a serving engine run, and how long is it from each to the next?';
 
