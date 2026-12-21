@@ -1,0 +1,34 @@
+# tt-warm agent rules
+
+Use the [`tenstorrent` skill](https://github.com/Stanley5249/tt-skills/blob/main/skills/tenstorrent/SKILL.md) for hardware access, recovery and how to read device performance.
+
+## Where knowledge belongs
+
+- Cover the first steps in the [README](README.md), and workflows, event names and metric limits in [Usage](docs/usage.md). Readers must be able to finish a task without the skill.
+- Read [Design](docs/design.md) before changing the worker, collection or the views. State the rules any implementation must keep.
+- Keep tradeoffs and failures in [Decisions](docs/decisions.md) while they affect future choices. Drop obsolete advice.
+- `COMMENT ON` in the [SQL files](src/tt_warm/sql) is the only description of a table, view or macro. Its first line is the question that it answers, and the other lines say how to read the answer. [`columns.sql`](src/tt_warm/sql/columns.sql) defines each column once. Link to `help` or `--columns` from the docs instead of repeating a column or threshold.
+- The stream format belongs to tt-metal's `stream.hpp` and `hostdev/flight_recorder.h`. Give a field a new name when its meaning changes.
+
+## Constraints
+
+- Only [`worker.py`](src/tt_warm/worker.py) and what it runs may import ttnn or torch. Keep both out of the dependencies, because the workload brings its own.
+- `hang.py` runs inside tt-triage's process and imports only the standard library.
+- The collector copies rows and never interprets them. Put any decoding or rule into the SQL files, where it also applies to old recordings.
+- Keep a heuristic off by default, or show its result as a [label beside the measured numbers](docs/decisions.md#label-a-heuristic-and-keep-the-numbers-beside-it).
+- Answer a question with a query over the views, so a reader can repeat it with `tt-warm query`.
+- Keep unknown values NULL. DuckDB's `greatest` and `least` skip NULL, so guard them with a `CASE`.
+- During `0.x`, remove obsolete fallbacks when replacing commands, configuration or saved formats.
+- Test a rule with the synthetic streams in [`conftest.py`](tests/conftest.py), which needs no device.
+
+## Safety
+
+- Ask before downloading model weights or publishing a release.
+- A recording can contain request ids, environment variables and paths. Look through it before sharing.
+
+## Common mistakes
+
+- tt-metal reads the recorder's variables when a command opens the mesh, from the environment of that command. `client.run` must add them after it knows the worker.
+- DuckDB gives `&`, `|`, `<<` and `>>` the same precedence, so `a >> 5 & 31` needs no parentheses but `a | b << 4` does.
+- Steps with lost records are not `complete`, and busy steps lose more. Take step times from all steps and op costs from `costs()`.
+- `os.kill` with the pid of a process that never started can signal ourselves. Keep such a pid at 0 and check it first.

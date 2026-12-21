@@ -1,0 +1,302 @@
+"""Time many changes of a source tree with one command.
+
+The benchmark is any script that appends JSON lines to the file that $TT_WARM_REPORT names:
+
+    {"name": "4 users", "ms": [31.2, 31.4, ...], "output": [...]}
+
+`ms` has the time of every step. All variants must take the same steps on the same inputs. `output` is what the
+steps computed, such as tokens, and the table says whether a variant computed the same. Without it, the output counts
+as unchecked. `name` tells several lines of one script apart.
+"""
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Self
+
+from tt_warm import decide
+from tt_warm.client import LATE, Ran
+from tt_warm.variants import EditError, Variant, make
+from tt_warm.worker import ROUND, VARIANT
+
+# environment, log and time limit in seconds -> how the command ended
+type Run = Callable[[dict[str, str], Path, float], Ran]
+
+
+# A variant that takes much longer than the base hangs. It may compile every kernel and load the weights again.
+FIRST_LIMIT, SPARE, FACTOR = 600.0, 45.0, 3.0
+
+
+@dataclass
+class Case:
+    """The runs of one line of the report."""
+
+    ms: list[list[float]] = field(default_factory=list)
+    output: Any = None
+
+    def against(self, base: Self) -> str:
+        """Whether the steps computed what those of the base did. Nothing can be said without both outputs."""
+        if self.output is None or base.output is None:
+            return "unchecked"
+        return "same" if self.output == base.output else "different"
+
+
+@dataclass
+class Tried:
+    """A variant with its results."""
+
+    name: str
+    folder: Path
+    diff: str
+    cases: dict[str, Case] = field(default_factory=dict)
+    error: str = ""
+    rounds: int = 0  # runs so far; the worker's recording names each run by variant and round
+
+
+class Comparison:
+    """Bracket each round of variants with base runs."""
+
+    def __init__(
+        self,
+        root: Path,
+        run: Run,
+        least: decide.Least,
+        limit: float | None = None,
+        trim_percent: int = 0,
+    ) -> None:
+        """root: the base checkout. least: the smallest change that matters.
+
+        limit: seconds that a run may take. Without it, the base's run decides.
+        """
+        self.trim_percent = trim_percent
+        self.root, self.run, self.least = root, run, least
+        self.folder = Path(tempfile.mkdtemp(prefix="tt-warm-"))
+        self.base = self._make(Variant("base"))
+        self.tried: list[Tried] = []
+        self.started = time.monotonic()
+        self.history: list[dict[str, Any]] = []
+        self.fixed, self.limit = limit, limit or FIRST_LIMIT
+
+    def _make(self, variant: Variant) -> Tried:
+        folder = self.folder / f"{len(list(self.folder.iterdir()))}"
+        return Tried(variant.name, folder, make(variant, self.root, folder))
+
+    def go(self, variants: list[Variant], rounds: int) -> None:
+        """Run the base before and after the variants of every round."""
+        names = ["base", *(v.name for v in variants)]
+        if len(set(names)) < len(names):
+            raise EditError(f"every variant needs a name of its own, and not base: {names[1:]}")
+        self.tried = [self._make(v) for v in variants]
+        # The first run compiles and loads. On Qwen4, its steps then took 1% longer too.
+        self._measure(self.base)
+        self.base.cases.clear()
+        if not self.base.error:
+            began = time.monotonic()
+            self._measure(self.base)
+            self.limit = self.fixed or SPARE + FACTOR * (time.monotonic() - began)
+        for number in range(rounds):
+            # A failed base run leaves the variants nothing to compare with, so stop.
+            waiting = [t for t in self.tried if not number or self.unclear(t)]
+            if self._failed() or not waiting:
+                break
+            # The other way round each time, so that a slow drift cannot favor a place in the line.
+            for tried in waiting[:: -1 if number % 2 else 1]:
+                self._measure(tried)
+            self._measure(self.base)
+
+    def _failed(self) -> bool:
+        return bool(self.base.error)
+
+    def _measure(self, tried: Tried) -> None:
+        """Run one version and say at once what came out."""
+        self._read(tried)
+        self.history[-1]["error"] = tried.error or None
+        times = ", ".join(
+            f"{name} {sum(case.ms[-1]) / len(case.ms[-1]):.3f} ms".strip()
+            for name, case in tried.cases.items()
+        )
+        if any(c.against(self.base.cases[n]) == "different" for n, c in tried.cases.items()):
+            times += ", OUTPUT DIFFERS"
+        seconds = time.monotonic() - self.started
+        print(
+            f"{seconds:4.0f} s  {tried.name}: {'; '.join(filter(None, [times, tried.error]))}",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    def _read(self, tried: Tried) -> None:
+        report, log = tried.folder / "report", tried.folder / "log"
+        report.unlink(missing_ok=True)
+        path = f"{tried.folder / 'src'}{os.pathsep}{os.environ.get('PYTHONPATH', '')}"
+        env = {"PYTHONPATH": path, "TT_WARM_REPORT": str(report), VARIANT: tried.name}
+        began = time.monotonic()
+        ran = self.run(env | {ROUND: str(tried.rounds)}, log, self.limit)
+        elapsed = round(time.monotonic() - began, 3)
+        worker, code = asdict(ran), ran.code
+        del worker["code"]
+        tried.rounds += 1
+
+        if code == LATE:
+            tried.error = f"no end after {self.limit:.0f} s, so it may hang"
+        elif code or not report.exists():
+            tried.error = f"exit code {code}: {_reason(log)}"
+        # Keep the original JSON lines, including partial output from a failed run.
+        text = report.read_bytes().decode() if report.exists() else ""
+        self.history.append(
+            {
+                "variant": tried.name,
+                "round": tried.rounds - 1,
+                "warmup": tried is self.base and tried.rounds == 1,
+                "timeout_s": self.limit,
+                "exit_code": code,
+                "elapsed_s": elapsed,
+                "worker": worker,
+                "report_jsonl": text,
+            }
+        )
+        try:
+            lines = [json.loads(line) for line in text.splitlines()]
+        except json.JSONDecodeError:  # the run ended while it wrote
+            tried.error = tried.error or "the report has a broken line"
+            return
+        steps = {found.get("name", ""): len(found["ms"]) for found in lines}
+        wanted = {name: len(case.ms[0]) for name, case in self.base.cases.items()}
+        if tried.error:  # the cases before the failure still count
+            wanted = {name: n for name, n in wanted.items() if name in steps}
+        if len(steps) < len(lines) or (self.base.cases and steps != wanted):
+            tried.error = f"reported the steps {steps} and not {wanted} as the base"
+            return
+        for found in lines:
+            case = tried.cases.setdefault(found.get("name", ""), Case())
+            if case.ms and case.output != found.get("output"):
+                tried.error = "two runs of this version gave different outputs"
+            case.ms.append(found["ms"])
+            case.output = found.get("output")
+
+    # -- results -----------------------------------------------------------------------
+
+    @staticmethod
+    def base_rounds(tried: Tried) -> range:
+        """The runs of the base around the variant's own. Run 0 compiles and loads, so nothing is compared with it."""
+        return range(1, tried.rounds + 2)
+
+    def changes(self, tried: Tried) -> dict[str, decide.Change]:
+        """The change of every case, against the base runs around the variant's own runs."""
+        # The base's cases start with its run 1.
+        beside = len(self.base_rounds(tried))
+        return {
+            name: decide.change(
+                base.ms[:beside], tried.cases[name].ms, self.trim_percent, self.least.noise_percent
+            )
+            for name, base in self.base.cases.items()
+            if name in tried.cases
+        }
+
+    def usual(self, name: str) -> float:
+        """The base's time of a step."""
+        return self._mean(self.base.cases[name])
+
+    @staticmethod
+    def _mean(case: Case) -> float:
+        runs = case.ms
+        return sum(map(sum, runs)) / sum(map(len, runs))
+
+    def _times(self, case: Case) -> dict[str, float]:
+        """The mean of all runs, and the means of the fastest and the slowest run."""
+        means = [sum(run) / len(run) for run in case.ms]
+        return {
+            "mean_ms": round(self._mean(case), 3),
+            "fastest_run_ms": round(min(means), 3),
+            "slowest_run_ms": round(max(means), 3),
+        }
+
+    def unclear(self, tried: Tried) -> bool:
+        """Whether another round could settle it."""
+        return not tried.error and (
+            not self.least.adaptive
+            or any(
+                change.crosses(self.least.ms(self.usual(name)))
+                for name, change in self.changes(tried).items()
+            )
+        )
+
+    def save(self, argv: list[str], rounds: int) -> Path:
+        """Save the evidence outside the temporary source copies before device analysis."""
+        reasons = {}
+        for tried in self.tried:
+            if tried.error:
+                reason = "failed"
+            elif self.base.error:
+                reason = "base failed"
+            elif tried.rounds >= rounds:
+                reason = "round limit"
+            else:
+                reason = "threshold reached"
+            reasons[tried.name] = reason
+        data = {
+            "command": argv,
+            "least": self.least.text,
+            "max_rounds": rounds,
+            "trim_percent": self.trim_percent,
+            "noise_percent": self.least.noise_percent if self.least.adaptive else None,
+            "diffs": {tried.name: tried.diff for tried in self.tried},
+            "runs": self.history,
+            "stopped": reasons,
+        }
+        directory = Path("artifacts/comparisons")
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            dir=directory,
+            prefix=time.strftime("%Y%m%d-%H%M%S-"),
+            suffix=".json",
+            delete=False,
+            newline="\n",
+        ) as file:
+            json.dump(data, file)
+            return Path(file.name)
+
+    def rows(self) -> list[dict[str, Any]]:
+        """One row per variant and case."""
+        out: list[dict[str, Any]] = []
+        for name, case in self.base.cases.items():
+            row = {"variant": "base", "case": name} | self._times(case)
+            out.append(row | {"runs": len(case.ms), "note": self.base.error})
+        for tried in self.tried:
+            if tried.error:
+                out.append({"variant": tried.name, "status": "failed", "note": tried.error})
+            for name, change in self.changes(tried).items():
+                row = {"variant": tried.name, "case": name} | self._times(tried.cases[name])
+                row["change_ms"] = round(change.ms, 3)
+                if self.least.adaptive:
+                    row["margin_ms"] = round(change.margin, 3)
+                row |= {
+                    "output": tried.cases[name].against(self.base.cases[name]),
+                    "runs": len(tried.cases[name].ms),
+                }
+                out.append(row | {"note": "" if tried.diff else "no difference from the base"})
+        return out
+
+    def close(self) -> None:
+        """Delete the copies."""
+        shutil.rmtree(self.folder)
+
+
+def _reason(log: Path) -> str:
+    """The line of a log that says why a run failed."""
+    lines = [x.strip() for x in log.read_text(errors="replace").splitlines() if x.strip()]
+    for i, line in enumerate(lines):
+        if "error:" in line:  # of the compiler
+            return line[:300]
+        if "| critical |" in line:  # of TTNN, before a hang can hide the exception
+            return line.split("|")[-1].strip()[:300]
+        if line == "info:" and lines[i + 1 :]:  # of TT_FATAL
+            return lines[i + 1][:300]
+    found = [x for x in lines if "Error" in x or x.startswith(("tt-warm:", "Timeout ("))]
+    return (found or lines or ["no output"])[-1][:300]

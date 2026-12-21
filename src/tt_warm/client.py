@@ -1,0 +1,407 @@
+"""The client side: start a worker, send it commands, and replace it when it dies."""
+
+import fcntl
+import json
+import os
+import select
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from importlib.util import find_spec
+from pathlib import Path
+from typing import Any
+
+from tt_warm import hang
+from tt_warm.deadline import GRACE
+
+# Installed packages read these when they are imported, and they stay imported.
+PREFIXES = (
+    "TT_",
+    "TTNN_",
+    "VLLM_",
+    "HF_",
+    "HUGGINGFACE_",
+    "TRANSFORMERS_",
+    "TOKENIZERS_",
+    "TORCH_",
+    "LD_",
+    "OMP_",
+    "MKL_",
+    "OPENBLAS_",
+    "ARCH_NAME",
+    "PYTHON",
+    "HOME",
+    "XDG_",
+)
+# Seconds without an answer, after which a worker counts as hung. A TTNN call may keep Python's lock while it works.
+SILENT = 300
+# A run sets these for itself. TT_WARM_RECORD decides how the worker starts, so it is not among them.
+PER_RUN = ("TT_WARM_",)
+# The recorder level of new workers: 0 for none, or 1 or 2 as for `tt-warm record --level`.
+RECORD = "TT_WARM_RECORD"
+TOP_LEVEL = 2
+# A worker records every op, but a long session must not fill the disk.
+RECORD_DISK_MB = 2048
+KEEP = 5  # recordings of warm workers; rename one to keep it
+WORKER = ["tt-warm worker"]  # the command of a warm worker's recording
+
+
+def say(text: str) -> None:
+    """Tell the user something apart from the output of the command."""
+    sys.stderr.write(f"tt-warm: {text}\n")
+
+
+def home() -> Path:
+    """Where the worker's socket, lock and log are. There is one card, so there is one worker."""
+    # Only the user may reach these folders. Whoever reaches the socket can run code.
+    private = os.environ.get("XDG_RUNTIME_DIR") or Path.home() / ".cache"
+    path = Path(private) / "tt-warm"
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
+
+
+def identity() -> str:
+    """What a process reads only when it starts. A command with another one needs a new worker."""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k.startswith(PREFIXES) and (not k.startswith(PER_RUN) or k == RECORD)
+    }
+    return json.dumps([sys.executable, env], sort_keys=True)
+
+
+def changed(old: str) -> str:
+    """Name what differs between an earlier identity and ours. Values may be secrets, so they stay out."""
+    try:
+        (python, env), (our_python, our_env) = json.loads(old), json.loads(identity())
+    except ValueError:  # cut short, or of another version
+        return "environment"
+    names = sorted(k for k in env.keys() | our_env.keys() if env.get(k) != our_env.get(k))
+    return ", ".join([*(["Python executable"] if python != our_python else []), *names])
+
+
+def connect() -> socket.socket | None:
+    """Reach the worker, if there is one."""
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        client.connect(str(home() / "socket"))
+    except OSError:
+        return None
+    return client
+
+
+def ask(
+    message: dict[str, Any], client: socket.socket, files: tuple[int, ...] = ()
+) -> Iterator[Any]:
+    """Send one message now and return the answers. They stop early when the worker ends."""
+    data = json.dumps(message).encode() + b"\n"
+    sent = socket.send_fds(client, [data], files) if files else 0
+    client.sendall(data[sent:])
+    return _answers(client)
+
+
+def _answers(client: socket.socket) -> Iterator[Any]:
+    answer = b""
+    while True:
+        while b"\n" not in answer:
+            try:
+                more = client.recv(1 << 16)
+            except ConnectionResetError:
+                return
+            if not more:
+                return
+            answer += more
+        line, _, answer = answer.partition(b"\n")
+        yield json.loads(line)
+
+
+def users() -> dict[int, str]:
+    """Processes that have a card open, of all users."""
+    found: dict[int, str] = {}
+    for file in Path("/proc/driver/tenstorrent").glob("*/pids"):
+        for pid in file.read_text().split():
+            try:
+                command = Path(f"/proc/{pid}/cmdline").read_bytes()
+            except OSError:
+                command = b"?"
+            found[int(pid)] = command.replace(b"\0", b" ").decode(errors="replace")
+    return found
+
+
+def kill(client: socket.socket) -> None:
+    """End the worker of a connection at once. A worker in a hung TTNN call cannot end itself."""
+    peer = client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+    pid = struct.unpack("3i", peer)[0]
+    # The worker may have ended and its number gone to another program.
+    try:
+        command = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return
+    if pid > 0 and b"tt_warm.worker" in command:
+        os.kill(pid, signal.SIGKILL)
+
+
+def check() -> None:
+    """Kill a worker that does not answer. A busy one still does."""
+    if client := connect():
+        client.settimeout(SILENT)
+        try:
+            next(ask({"do": "status"}, client), None)
+        except TimeoutError:
+            say(f"the worker did not answer for {SILENT} s, so end it")
+            kill(client)
+
+
+def stop() -> None:
+    """End the worker after the commands that wait for it."""
+    check()
+    pid = home() / "pid"
+    if client := connect():
+        next(ask({"do": "stop"}, client), None)
+    while pid.exists() and alive(pid.read_text()):
+        time.sleep(0.05)
+
+
+def alive(pid: str) -> bool:
+    """Whether a process runs. One that ended stays a zombie while its parent, maybe us, ignores it."""
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0]
+        # The first thread can end before the others, which still hold the card.
+        return state != "Z" or len(list(Path(f"/proc/{pid}/task").iterdir())) > 1
+    except OSError:
+        return False
+
+
+def reset() -> None:
+    """Reset the card and wait until its chips answer."""
+    # tt-smi looks for the chips too early after some resets and fails, though the reset worked.
+    for command in (["tt-smi", "-r"], *[["tt-smi", "-ls"]] * 5):
+        done = subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603
+        if done.returncode == 0:
+            return
+        time.sleep(3)
+    sys.exit(
+        f"tt-warm: the card does not answer after a reset:\n{done.stdout[-2000:]}{done.stderr[-2000:]}"
+    )
+
+
+def status() -> Any:
+    """What the worker runs, or None without a worker."""
+    check()
+    client = connect()
+    return next(ask({"do": "status"}, client), None) if client else None
+
+
+def worker() -> tuple[socket.socket, str]:
+    """Connect to a worker that fits this environment, and start it if needed. Return why one had to start, or nothing."""
+    with (home() / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        wanted = home() / "identity"
+        check()
+        client = connect()
+        last = wanted.read_text() if wanted.exists() else ""
+        if client and last == identity():
+            return client, ""
+        reason = "no worker was running"
+        if client:
+            client.close()
+            reason = f"{changed(last)} changed"
+        stop()
+        if busy := users():
+            names = "\n".join(f"  {pid} {command}" for pid, command in busy.items())
+            sys.exit(f"tt-warm: another process uses the card:\n{names}")
+        if find_spec("ttnn") is None:
+            sys.exit(f"tt-warm: no TTNN in {sys.prefix}, so install tt-warm beside the workload")
+        wanted.write_text(identity(), newline="\n")
+        if (home() / "open").exists():
+            # The last worker died with the card open, so the card may hang.
+            say("the last worker did not close the card, so reset it")
+            reset()
+            (home() / "open").unlink()
+            reason = "the last worker did not close the card"
+        recorder_env = start_recording()
+        with (home() / "log").open("a") as log:
+            process = subprocess.Popen(  # noqa: S603
+                [sys.executable, "-P", "-m", "tt_warm.worker", str(home() / "socket")],
+                env=os.environ | hang_env() | recorder_env,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=log,
+                start_new_session=True,
+                cwd="/",
+            )
+        (home() / "pid").write_text(str(process.pid), newline="\n")
+        if recorder_env:
+            follow(process.pid)
+        while not (client := connect()):
+            if process.poll() is not None:
+                sys.exit(f"tt-warm: the worker did not start, see {home() / 'log'}")
+            time.sleep(0.02)
+        return client, reason
+
+
+def hang_env() -> dict[str, str]:
+    """What tt-metal reads at start to report a hung program, see `tt_warm.hang`. Each run sets its own limit."""
+    # Without a limit at start, the first wait may not watch for progress.
+    return hang.environment(home() / "hang", hang.SECONDS)
+
+
+def _prune(root: Path) -> None:
+    """Delete all but the newest recordings of warm workers, so a day of work stays small."""
+    from tt_warm.recording import Recording
+
+    ours = []
+    for file in sorted(root.glob("*-warm/run.json")):
+        try:
+            recording = Recording.load(file)
+        except LookupError:  # another version wrote it
+            continue
+        if recording.command == WORKER and recording.status != "running":
+            ours.append(recording.path)
+    for path in ours[: 1 - KEEP]:
+        shutil.rmtree(path)
+
+
+def start_recording() -> dict[str, str]:
+    """Make a recording for a new worker and return what turns the recorder on, or nothing when it is off.
+
+    A TTNN without the flight recorder ignores the variables, and the collector then removes the empty recording.
+    """
+    from tt_warm.record import environment
+    from tt_warm.recording import Recording, recordings_root
+
+    (home() / "recorder.json").unlink(missing_ok=True)
+    if (level := int(os.environ.get(RECORD, "1"))) > TOP_LEVEL:
+        sys.exit(f"tt-warm: {RECORD} can be 0 to {TOP_LEVEL}, not {level}")
+    if not level:
+        return {}
+    _prune(recordings_root())
+    recording = Recording.create(WORKER, name="warm", note="", level=level, disk_mb=RECORD_DISK_MB)
+    recording.collector_pid = 0  # the collector writes its own when it starts
+    recording.save()
+    spool = Path(tempfile.mkdtemp(prefix=f"tt-warm-{recording.path.name}-", dir="/dev/shm"))
+    (recording.path / "spool").symlink_to(spool)
+    env = environment(spool, level=level)
+    found = {"recording": str(recording.path.resolve()), "env": env}
+    (home() / "recorder.json").write_text(json.dumps(found), newline="\n")
+    return env
+
+
+def recorder() -> dict[str, Any]:
+    """The recording of the current worker and its recorder's variables, or nothing."""
+    try:
+        return json.loads((home() / "recorder.json").read_text())
+    except FileNotFoundError:
+        return {}
+
+
+def follow(pid: int) -> None:
+    """Start a collector that copies what the worker records until the worker ends."""
+    with (home() / "log").open("a") as log:
+        subprocess.Popen(  # noqa: S603
+            [sys.executable, "-P", "-m", "tt_warm.record", recorder()["recording"], str(pid)],
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            start_new_session=True,
+        )
+
+
+REUSE = ("seconds", "cleanup", "mesh_reused", "weights_reused", "weights_loaded")  # of an answer
+LATE = 124  # the exit code of a command that its time limit ended, as for `timeout`
+
+
+@dataclass(frozen=True)
+class Ran:
+    """How a command ended and what it could reuse. None is unknown, because the worker did not answer."""
+
+    code: int
+    problem: str = ""
+    restarts: list[str] = field(default_factory=list)
+    """Why each new worker started for this command. Empty when a running one took it."""
+    seconds: float | None = None
+    cleanup: float | None = None
+    mesh_reused: bool | None = None
+    weights_reused: int | None = None
+    weights_loaded: int | None = None
+
+
+def run(  # noqa: C901, one exchange with the worker, from the first answer to the last
+    argv: list[str],
+    timeout: float | None = None,
+    env: dict[str, str] | None = None,
+    files: tuple[int, int, int] = (0, 1, 2),
+) -> Ran:
+    """Run a command in the worker."""
+    # The worker runs each command in the command's environment, and tt-metal reads its own at the first open.
+    common = dict(os.environ) | hang_env()
+    answer: dict[str, Any] = {}
+    restarts: list[str] = []
+    ended = ""  # why the worker that we reached before did not take the command
+    for _ in range(5):  # a worker that cannot start dies every time
+        client, reason = worker()
+        if reason:
+            restarts.append(ended or reason)
+            if restarts[-1] != "no worker was running":
+                say(f"{restarts[-1]}, so a new worker starts")
+        # Only now is the recording known: a new worker has a new one, and the command may open the mesh first.
+        mine = common | recorder().get("env", {}) | (env or {})
+        message = {"do": "run", "argv": argv, "cwd": str(Path.cwd()), "env": mine}
+        answers = ask(message, client, files)
+        # The first answer comes when it is our turn. Until then, a worker that dies is not our fault.
+        while not select.select([client], [], [], SILENT)[0]:
+            check()  # the command before ours may hang
+        answer = next(answers, {})
+        if "begin" not in answer:
+            again = answer.get("again")
+            ended = f"{again} changed" if again else "the worker ended before the command began"
+            client.close()
+            continue
+        # Closing our side interrupts the command.
+        late = threading.Timer(timeout or 0, client.shutdown, [socket.SHUT_WR])
+        dead = threading.Timer((timeout or 0) + GRACE + 2, kill, [client])
+        if timeout:
+            late.start()
+            dead.start()
+        try:
+            died = {"code": 70, "problem": f"the worker died, see {home() / 'log'}"}
+            answer = next(answers, died)
+            if timeout and late.finished.is_set():
+                answer |= {"code": LATE, "problem": f"no end after {timeout:g} s"}
+        except KeyboardInterrupt:
+            client.shutdown(socket.SHUT_WR)
+            client.settimeout(GRACE + 2)
+            try:
+                while client.recv(1 << 16):
+                    pass
+            except TimeoutError:
+                kill(client)
+            raise
+        finally:
+            late.cancel()
+            dead.cancel()
+            client.close()
+        break
+    else:
+        sys.exit(f"tt-warm: no worker stays alive, see {home() / 'log'}")
+    return _result(answer, restarts, files[2])
+
+
+def _result(answer: dict[str, Any], restarts: list[str], stderr: int) -> Ran:
+    note = answer["problem"]
+    if not note:
+        note = (
+            f"{answer['seconds']} s and {answer['cleanup']} s of cleanup, "
+            f"reused {answer['weights_reused']} weights and loaded {answer['weights_loaded']}"
+        )
+    os.write(stderr, f"tt-warm: {note}\n".encode())  # `files` may be a log
+    found = {name: answer.get(name) for name in REUSE}
+    return Ran(int(answer["code"]), answer["problem"], restarts, **found)

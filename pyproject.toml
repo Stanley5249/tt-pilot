@@ -1,0 +1,73 @@
+[project]
+name = "tt-warm"
+version = "0.1.0"
+description = "Compare the speed and output of Tenstorrent workloads between edits"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-APACHE", "LICENSE-MIT"]
+requires-python = ">=3.12"
+# The workload brings its own ttnn and torch. numpy 1.26 is what the ttnn wheel allows.
+dependencies = [
+  "duckdb>=2.0.1,<3",
+  "numpy>=1.26,<3",
+  "pycapnp>=2.0.0,<3",
+  "tt-exalens>=0.4.1,<0.5",
+  "tt-umd>=0.9.12,<0.10",
+]
+
+[project.scripts]
+tt-warm = "tt_warm.cli:main"
+
+[dependency-groups]
+dev = ["pyrefly>=1.5.2,<2", "pytest>=9.2.0,<10", "ruff>=0.17.6,<0.18"]
+
+[build-system]
+requires = ["uv_build>=0.12,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+# checksum.cpp is a kernel that the warm worker builds on the card.
+source-include = ["src/tt_warm/*.cpp", "src/tt_warm/sql/*.sql"]
+
+[tool.pyrefly]
+project-includes = ["src", "tests"]
+# tests import helpers from conftest, as pytest puts tests/ on sys.path.
+search-path = ["src", "tests"]
+preset = "strict"
+# ttnn and torch come from the workload's environment, and ttnn registers its ops at import time.
+replace-imports-with-any = ["ttnn", "torch", "triage"]
+
+[tool.pytest.ini_options]
+filterwarnings = ["error"]
+minversion = "9.0"
+strict = true
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+  "COM812", # conflicts with the formatter
+  "CPY001", # no copyright header policy
+  "EM101", # inline exception messages are clearer than throwaway variables
+  "EM102", # formatted exception messages need no throwaway variables
+  "E501", # the formatter wraps code, and SQL reads better unwrapped
+  "FBT003", # ttnn's API takes positional booleans
+  "PLC0415", # lazy imports keep ttnn out of the commands that read recordings
+  "ANN401", # ttnn objects have no Python types
+  "S608", # every query runs on the reader's own files
+  "TRY003", # keep contextual diagnostics beside the check that fails
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+# A command line, a report and the worker's log
+"src/tt_warm/{cli,compare,hang,interpreter,record,worker}.py" = ["T201"]
+"tests/**" = ["ANN", "D", "INP001", "PLR2004", "S101", "S311", "S603", "SLF001"]
+
+[tool.ruff.format]
+line-ending = "lf"

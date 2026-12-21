@@ -1,0 +1,154 @@
+"""Copy what processes record into a recording folder, as they wrote it.
+
+tt-metal's ``impl/flight_recorder/stream.hpp`` describes the files. Each one names its own columns, and a process never
+changes a row or a finished file. So one finished file becomes one Parquet file with the same columns and the process
+id, and this module knows no table. The file's name holds the number of its first row, so a hole in the numbers is a
+loss. Nothing is kept between two polls, so another collector can finish what a dead one began.
+"""
+
+import json
+import mmap
+import os
+import resource
+import struct
+import time
+from pathlib import Path
+
+import duckdb
+import numpy as np
+import numpy.typing as npt
+
+from tt_warm.recording import Recording
+
+HEADER = struct.Struct("<8s4Q")
+DATA_OFFSET = 4096
+SAMPLE_NS = 1_000_000_000
+LARGE = ("records", "events")  # what the disk limit may remove, the first one first
+
+
+def read_stream(path: Path) -> tuple[npt.NDArray[np.void], int, bool]:
+    """Return the rows of a stream file, the number of the first one, and whether the writer is done with it."""
+    with path.open("rb") as file:
+        data = mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ)
+    magic, row_bytes, first, count, done = HEADER.unpack_from(data)
+    if magic != b"TTSTREAM":
+        raise ValueError(f"{path} is not a flight recorder stream")
+    fields = []
+    for column in data[HEADER.size : DATA_OFFSET].split(b"\0", 1)[0].decode().split():
+        name, _, size = column.partition(":")
+        repeat, _, width = size.rpartition("*")
+        fields.append((name, f"<u{width}", (int(repeat or 1),)))
+    dtype = np.dtype(fields)
+    if dtype.itemsize != row_bytes:
+        raise ValueError(f"{path} names {dtype.itemsize} of its {row_bytes} bytes a row")
+    return np.frombuffer(data, dtype, count, DATA_OFFSET), first, bool(done)
+
+
+class Collector:
+    """Follow every process in a spool folder and write one recording."""
+
+    def __init__(self, recording: Recording, spool: Path) -> None:
+        """Collect from ``spool`` into ``recording``."""
+        self.recording = recording
+        self.spool = spool
+        self.db = duckdb.connect(config={"threads": 1, "memory_limit": "64MB"})
+        self._sampled = 0
+
+    def poll(self, *, final: bool = False) -> None:
+        """Copy finished files, and with ``final`` also what the last ones hold so far."""
+        for path in sorted(self.spool.glob("*/[!.]*.[0-9]*")):
+            self._copy_rows(path, final=final)
+        for path in self.spool.glob("*/*.jsonl"):
+            self._copy_lines(path)
+        if (now := time.monotonic_ns()) - self._sampled >= SAMPLE_NS:
+            self._sampled = now
+            self._sample_memory(now)
+            self._keep_limit()
+
+    def finish(self, exit_code: int | None) -> None:
+        """Copy the rest and complete run.json."""
+        self.db.execute(
+            "SET threads = 8"
+        )  # nobody waits for a host core any more, but the user waits for this
+        self.poll(final=True)
+        usage = resource.getrusage(resource.RUSAGE_SELF)
+        self.recording.exit_code = exit_code
+        self.recording.ended_ns = time.monotonic_ns()
+        self.recording.collector_cpu_s = round(usage.ru_utime + usage.ru_stime, 2)
+        self.recording.collector_peak_mb = usage.ru_maxrss // 1024
+        self.recording.save()
+
+    def _copy_rows(self, path: Path, *, final: bool) -> None:
+        folder = self.recording.path / path.stem
+        pid = int(path.parent.name)
+        try:
+            rows, first, done = read_stream(path)
+        except FileNotFoundError:
+            return  # The writer needed the space. The next file's number shows the loss.
+        if not folder.exists():
+            folder.mkdir()
+            self._write(
+                folder / f"{pid}-empty.parquet", pid, rows[:0]
+            )  # tells a reader the columns
+        if len(rows) and (done or final):
+            self._write(folder / f"{pid}-{first:012}.parquet", pid, rows)
+        if done:
+            path.unlink(missing_ok=True)
+
+    def _write(self, file: Path, pid: int, rows: npt.NDArray[np.void]) -> None:
+        columns = {
+            name if rows[name].shape[1] == 1 else f"{name}{i}": rows[name][:, i]
+            for name in rows.dtype.names or ()
+            for i in range(rows[name].shape[1])
+        }
+        self.db.register("stream", columns)
+        temporary = file.with_suffix(".tmp")
+        self.db.execute(f"""
+COPY (SELECT {pid}::UINTEGER AS pid, * FROM stream) TO '{temporary}'
+(FORMAT parquet, COMPRESSION zstd, PARQUET_VERSION V2, ROW_GROUP_SIZE 65536)""")
+        self.db.unregister("stream")
+        temporary.replace(file)
+
+    def _copy_lines(self, path: Path) -> None:
+        target = self.recording.path / path.stem / f"{path.parent.name}.jsonl"
+        target.parent.mkdir(exist_ok=True)
+        with path.open("rb") as source, target.open("ab") as copy:
+            source.seek(copy.tell())
+            data = source.read()
+            copy.write(data[: data.rfind(b"\n") + 1])
+
+    def _keep_limit(self) -> None:
+        """Above the disk limit, remove the oldest op records. Host events follow only when no records are left to remove."""
+        if not self.recording.disk_mb:
+            return
+        over = self.recording.size() - (self.recording.disk_mb << 20)
+        for stream in LARGE:
+            files = [f for f in self.recording.files(stream) if not f.stem.endswith("-empty")]
+            for file in files[:-1]:  # the newest one may still grow
+                if over <= 0:
+                    break
+                rows = self.db.execute(f"SELECT count(*) FROM '{file}'").fetchall()[0][0]
+                self.recording.dropped[stream] = self.recording.dropped.get(stream, 0) + rows
+                over -= file.stat().st_size
+                file.unlink()
+                self.recording.save()
+
+    def _sample_memory(self, now: int) -> None:
+        """Append one event per process: its resident memory, CPU time, and what the host has left."""
+        free = next(
+            int(line.split()[1]) * 1024
+            for line in Path("/proc/meminfo").read_text().splitlines()
+            if line.startswith("MemAvailable")
+        )
+        folder = self.recording.path / "events"
+        if not folder.exists():
+            return
+        with (folder / f"{os.getpid()}.jsonl").open("a", newline="\n") as log:
+            for pid in (*(int(process.name) for process in self.spool.glob("[0-9]*")), os.getpid()):
+                try:
+                    stat = Path(f"/proc/{pid}/stat").read_text().rpartition(") ")[2].split()
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+                cpu_ns = (int(stat[11]) + int(stat[12])) * 1_000_000_000 // os.sysconf("SC_CLK_TCK")
+                values = [pid, int(stat[21]) * mmap.PAGESIZE, cpu_ns, free]
+                log.write(json.dumps({"name": "process", "start_ns": now, "args": values}) + "\n")

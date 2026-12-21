@@ -1,0 +1,4 @@
+* text=auto eol=lf
+
+# Lockfiles: avoid git merge conflict markers, mark generated, suppress noisy diffs
+uv.lock merge=binary linguist-language=TOML linguist-generated=true -diff

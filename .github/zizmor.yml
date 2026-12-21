@@ -1,0 +1,6 @@
+# See CONTRIBUTING.md#versions-in-ci for why workflows use version tags.
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        "*": ref-pin

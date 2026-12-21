@@ -1,0 +1,124 @@
+# Design
+
+A benchmark can answer "Did this edit make the model faster, and did the output change?" with the TTNN it already uses. To find which device programs account for a change, tt-warm also needs a TTNN build with the flight recorder.
+
+```text
+compare -> worker -> benchmark -> step times and outputs -> comparison
+              |
+              +-> optional flight recorder -> collector -> recording
+                                                              |
+                                       program times <--------+---> query
+```
+
+## What does one decode step produce?
+
+In this example, a benchmark times one decode step. It runs a saved sequence of TTNN commands once on two chips. The [glossary](glossary.md) distinguishes benchmark steps, vLLM scheduler steps and trace replays.
+
+```text
+Time ------------------------------------------------------>
+
+Host    | feed tokens | submit trace | wait | read tokens |
+Chip 0                 | op A | op B | op C |
+Chip 1                   | op A | op B | op C |
+        <------------- one benchmark step ---------------->
+```
+
+The script reports one duration. SQL's `steps` table has two rows for this replay, one per chip. Adding the two chip times would count overlapping work twice and omit the work on the host. Other benchmark steps can include several replays or none.
+
+## What survives between commands?
+
+The worker runs one Python command at a time. Each command gets its own arguments, environment and working directory. The worker imports project modules again on the next command. Saving a file has no effect on a command already running.
+
+| Resource | When the worker can reuse it |
+| --- | --- |
+| Python packages | The environment matches. If a class survives cleanup and its source changes, the worker restarts. |
+| Mesh | The next call to `open_mesh_device` requests the same configuration. |
+| Weights | The same file loads onto the open mesh with default options. The worker checks cached weights after each command. |
+| Compiled kernels | The source and local headers have the same contents, even in another copy of the project. |
+
+The worker intercepts TTNN calls, including private bindings. When updating TTNN, check that the workload still goes through those calls. A script that opens a device another way may need `run --fresh`.
+
+Programs and traces contain addresses that depend on earlier allocations. The worker releases them between commands and checks for unexpected allocations. If cleanup fails, the next command gets a new process. A command that changes cached weights fails because its results could affect later runs.
+
+## What does a comparison establish?
+
+Each variant runs on a copy of the source tree. The first base run warms the worker. The measured base runs bracket each round of variants. Once a variant stops, later rounds cannot change its baseline.
+
+The benchmark supplies the input, the timing boundaries and the output to check. An exact match of reported tokens says nothing about unreported logits. If tokens diverge during generation, later steps may route to different experts. Replay fixed inputs before attributing a timing difference to the edit.
+
+With `--least`, `decide.py` chooses which variants to repeat. Its estimate of timing variation depends on the workload and host. The terminal shows a summary and points to the [benchmark reports](usage.md#read-the-measurements). The reports preserve the original samples, even those excluded from the estimate.
+
+## How does a recording explain a change?
+
+The host marks each command, variant and round. Within a named phase, tt-warm matches replays by trace and position. A change in trace order can put different work at the same position. In that case tt-warm withholds the program comparison.
+
+A core records its start time, duration, compute counters and NoC traffic. Level 2 adds data movement timing, waits and kernel marks. The device must keep working even if the host falls behind, so a full device buffer overwrites its oldest records.
+
+If the reader falls behind on any core, it can skip older records to catch up. It starts a new segment for the whole chip. The other chip keeps its own segment number.
+
+```text
+Chip 0 ran           A   B   C   D   E   F   G
+Reader kept          A   B   C   .   .   F   G
+Segment (stretch)    0   0   0           1   1
+```
+
+D and E ran while the reader was behind. Treating the time from C to F as idle would count their work as a gap. The analysis leaves the gap and attributed time for F unknown (`NULL`).
+
+Only complete replays at matching positions contribute to program comparisons. Busy replays can lose more records, so the recorded subset can give a biased average. Keep all benchmark steps for the overall timing comparison.
+
+### Aligning the clocks
+
+Replay counters connect host submissions to device execution. TTNN runtime IDs connect operations to their kernels and tensors. Matching by ID lets us check the result against time independently.
+
+The reader samples each chip clock between two host clock reads. The analysis interpolates between samples on the host's monotonic clock and reports an error bound. On an N300, reading the second chip through Ethernet adds uncertainty. Use the chip's own clock for durations on that chip.
+
+### Reading registers
+
+The recorder can also read registers of each chip from the host: the status block of the firmware, the counters of the DRAM tiles and those of the Ethernet links. Nothing extra runs on the chip. The byte counters never reset, so two reads give the exact number of bytes between them, however far apart they are. A counter can wrap after 4 seconds, and the analysis leaves a longer interval unknown.
+
+```text
+Host reads counter     10 GB                  16 GB
+                         |---- 100 ms ----------|
+Ops on the chip        A B C D E A B C D E A B C D
+```
+
+The 6 GB are exact for the interval. Which op moved them is unknown, because the interval holds many ops. Each reading keeps the host time before and after the read, the raw words and the address. The [SQL files](../src/tt_warm/sql) turn them into bytes, degrees and watts, so a wrong unit can be fixed later without a new run.
+
+See [why the host reads the registers](decisions.md#read-registers-from-the-host) instead of a program on the chip.
+
+## Why does one recording contain several files?
+
+tt-warm gives TT-Metal a temporary directory under `/dev/shm`, a memory-backed filesystem on Linux. Each process writes a separate sequence of files for each kind of data. Here one operation runs on 42 cores of chip 0. The file boundary is illustrative.
+
+```text
+One process
+  records  file 0: [chip 0, op A, core 0] ... [core 41]
+           file 1: [chip 0, op B, core 0] ...
+  replays  file 0: [chip 0, replay 7] [chip 1, replay 7]
+```
+
+Each bracket represents one row. The two `records` files belong to the same stream. The reader can start a new segment anywhere in that stream.
+
+The default 256 MiB budget controls how many recent files of core records each process keeps while the collector catches up. Events, clocks and other streams have separate limits. More shared memory cannot recover records already overwritten on a chip.
+
+The collector reads the column descriptions and copies each finished file to Parquet with the process ID. It leaves interpretation to the SQL files. Readers can open finished files during a run, and a replacement collector can recover files left after a crash. At the disk limit the collector removes the oldest core records first, then host events. A retained time window may miss earlier phases of the workload.
+
+See [why capture uses separate files](decisions.md#keep-live-recordings-in-parts) for the single-file alternatives.
+
+DuckDB reads Parquet directly. The first query after a run builds a DuckDB cache for derived results so repeated queries can skip the work of combining cores into operations. Its name depends on the run, SQL and DuckDB version. Keep the original recording to apply new analysis to old data. The cache alone cannot replace the raw records or a hang report.
+
+## Layout of a recording
+
+| Path                      | Contents                                                            |
+| ------------------------- | ------------------------------------------------------------------- |
+| `records/`, `replays/`    | Per-core operations and per-chip trace executions                   |
+| `events/`, `captures/`    | Host events, with events during trace capture kept separately       |
+| `clocks/`, `telemetry/`   | Clock samples and reader counters                                   |
+| `readings/`               | Words that the host read from registers, with the time of each read |
+| `definitions/<pid>.jsonl` | Strings, operations, chips and registers referenced by ID           |
+| `events/<pid>.jsonl`      | Events from processes without TTNN and from the collector           |
+| `run.json`                | Command, environment, outcome, collection costs and deletion counts |
+| `hang/`                   | Timeout report and raw tt-triage output                             |
+| `evidence-<hash>.duckdb`  | Rebuildable query cache                                             |
+
+When a chip stops answering, keep reading the others. Save the observed waits and which chips answered before any reset. A wait identifies where progress stopped. Establishing the cause takes a separate investigation.

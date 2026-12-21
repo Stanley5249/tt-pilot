@@ -1,0 +1,67 @@
+# On pushes to main and on PRs: the same gates as `just ci`; change both together.
+# Steps call the tools directly for GitHub annotations. Gates after setup run
+# even when an earlier one fails, so each reports on its own. No test needs a
+# device or ttnn: tests that need ttnn skip, and the recorder tests write its
+# file format themselves.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Pixi brings the global tools, and uv the project environment.
+      - id: pixi
+        uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          run-install: false
+          global-environments: |
+            uv
+            just
+            bun
+            actionlint
+            shellcheck
+            tombi
+            zizmor
+      - id: sync
+        run: uv sync --locked
+      - name: fmt-check
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: |
+          uv run ruff format --check
+          bunx oxfmt@latest --check
+          just --fmt --check
+      - name: lint ruff
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: uv run ruff check --output-format=github
+      - name: lint tombi
+        if: ${{ !cancelled() && steps.pixi.outcome == 'success' }}
+        run: tombi lint
+      - name: lint actionlint
+        if: ${{ !cancelled() && steps.pixi.outcome == 'success' }}
+        run: actionlint
+      - name: lint zizmor
+        if: ${{ !cancelled() && steps.pixi.outcome == 'success' }}
+        run: zizmor --format=github --offline .github/workflows
+      - name: typecheck
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: uv run pyrefly check --output-format=full-text-with-github
+      - name: test
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: uv run pytest
