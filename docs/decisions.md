@@ -186,7 +186,7 @@ A single [Parquet file](https://parquet.apache.org/docs/file-format/) has one sc
 
 A single DuckDB file can hold a table for each kind of data. With [DuckDB's embedded connection model](https://www.duckdb.org/docs/current/connect/concurrency), the writer would also have to serve live queries or close the file before another process could open it. Today an independent reader can query finished Parquet files while the collector writes the next one.
 
-For a finished run, a single DuckDB file could make sharing easier. The current query cache leaves out original evidence such as raw triage files. We have not compared the cost of a complete export with keeping the recording directory.
+For a finished run, a single DuckDB file would be easier to share. But a Gemma 4 recording took 304 MB as DuckDB tables and 107 MB as Parquet, and writing it file by file took 6.0 s of CPU time instead of 1.4 s. Reconsider an export if recordings often move between machines.
 
 ## Leave out what the other columns say
 
