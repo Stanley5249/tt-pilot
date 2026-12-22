@@ -39,7 +39,7 @@ For Pixi, add one dependency to your project's `pyproject.toml`.
 
 ```toml
 [tool.pixi.pypi-dependencies]
-tt-warm = { url = "https://github.com/Stanley5249/tt-warm/releases/download/v0.1.0/tt_warm-0.1.0-py3-none-any.whl" }
+tt-warm = { url = "https://github.com/Stanley5249/tt-warm/releases/download/v0.1.1/tt_warm-0.1.1-py3-none-any.whl" }
 ```
 
 Run `pixi install` and check `pixi run tt-warm --help`. Commit the manifest and lockfile together. The wheel includes dependencies for [timeout diagnostics](docs/usage.md#what-to-trust). Keep any version pins your TTNN build needs for tt-triage.
@@ -47,7 +47,7 @@ Run `pixi install` and check `pixi run tt-warm --help`. Commit the manifest and 
 [models]: https://github.com/Stanley5249/tt-models
 [decode]: https://github.com/Stanley5249/tt-models/blob/main/scripts/bench/decode.py
 [gemma]: https://github.com/Stanley5249/tt-models/blob/main/README.md#quick-start
-[release]: https://github.com/Stanley5249/tt-warm/releases/tag/v0.1.0
+[release]: https://github.com/Stanley5249/tt-warm/releases/tag/v0.1.1
 
 ## Try your own workload
 
