@@ -825,3 +825,16 @@ SELECT 'it''s' AS "a b" """
     monkeypatch.setattr("sys.stdin", io.StringIO(sql))
     assert main(["query", str(recording.path), "-", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == [{"a b": "it's"}]
+
+
+def test_resumed_prefill_waits_for_output_tokens_already_known(process: Process) -> None:
+    process.event("request.arrived", 1, args=(10,), text="a")
+    process.event("request.scheduled", 2, args=(0, 10, 0, 10), text="a")
+    process.event("model.execute", 3, 4, (0, 0, 1, 10), "0:0-10")
+    process.event("request.preempted", 5, text="a")
+    process.event("request.scheduled", 6, args=(0, 10, 0, 11), text="a")
+    process.event("model.execute", 7, 8, (1, 0, 1, 10), "0:0-10")
+    process.event("model.execute", 9, 10, (2, 0, 1, 1), "0:10-11")
+    db = open_evidence(collect(process))
+    assert rows(db, "SELECT ready_ns FROM tokens ORDER BY step") == [(4,), (None,), (10,)]
+    assert rows(db, "SELECT output FROM requests") == [(2,)]
