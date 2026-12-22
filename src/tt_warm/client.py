@@ -15,6 +15,7 @@ import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from importlib.metadata import version
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
@@ -75,17 +76,22 @@ def identity() -> str:
         for k, v in os.environ.items()
         if k.startswith(PREFIXES) and (not k.startswith(PER_RUN) or k == RECORD)
     }
-    return json.dumps([sys.executable, env], sort_keys=True)
+    return json.dumps([sys.executable, version("tt-warm"), env], sort_keys=True)
 
 
 def changed(old: str) -> str:
     """Name what differs between an earlier identity and ours. Values may be secrets, so they stay out."""
     try:
-        (python, env), (our_python, our_env) = json.loads(old), json.loads(identity())
+        python, release, env = json.loads(old)
     except ValueError:  # cut short, or of another version
         return "environment"
+    our_python, our_release, our_env = json.loads(identity())
     names = sorted(k for k in env.keys() | our_env.keys() if env.get(k) != our_env.get(k))
-    return ", ".join([*(["Python executable"] if python != our_python else []), *names])
+    if release != our_release:
+        names.insert(0, "tt-warm version")
+    if python != our_python:
+        names.insert(0, "Python executable")
+    return ", ".join(names)
 
 
 def connect() -> socket.socket | None:

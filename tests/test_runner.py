@@ -657,3 +657,14 @@ def test_restart_names_changed_variables_without_values(monkeypatch: pytest.Monk
     monkeypatch.setenv("HF_TOKEN", "new")
     monkeypatch.setenv("TT_WARM_REPORT", "unused")
     assert client.changed(old) == "HF_TOKEN"
+
+
+def test_an_upgrade_replaces_the_worker(monkeypatch: pytest.MonkeyPatch):
+    old = client.identity()
+
+    def newer(_name: str) -> str:
+        return "0.0.0"
+
+    monkeypatch.setattr(client, "version", newer)
+    assert client.identity() != old
+    assert client.changed(old) == "tt-warm version"

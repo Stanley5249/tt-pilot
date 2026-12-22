@@ -31,7 +31,7 @@ The worker runs one Python command at a time. Each command gets its own argument
 
 | Resource | When the worker can reuse it |
 | --- | --- |
-| Python packages | The environment matches. If a class survives cleanup and its source changes, the worker restarts. |
+| Python packages | The environment and the tt-warm version match. If a class survives cleanup and its source changes, the worker restarts. |
 | Mesh | The next call to `open_mesh_device` requests the same configuration. |
 | Weights | The same file loads onto the open mesh with default options. The worker checks cached weights after each command. |
 | Compiled kernels | The source and local headers have the same contents, even in another copy of the project. |
