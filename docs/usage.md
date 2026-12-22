@@ -152,7 +152,7 @@ Use a new process (`tt-warm run --fresh`) for the final numbers of a record and 
 
 ## Recordings of the warm worker
 
-With a TTNN build that supports the flight recorder, the worker requests level 1 by default. Each command produces a `tt-warm.command` event with its arguments, exit code and variant. `tt-warm query` lists the recordings, and `latest` is the newest.
+With a TTNN build that supports the flight recorder, the worker requests level 1 by default. Each command produces a `tt-warm.command` event with its arguments, script exit code and variant. A comparison ID keeps interleaved runs separate. After upgrading, stop any older worker with `tt-warm stop` so the next one records that ID. `tt-warm query` lists the recordings, and `latest` is the newest.
 
 | Variable | Meaning |
 | --- | --- |

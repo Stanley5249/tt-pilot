@@ -23,6 +23,7 @@ from tt_warm.client import users
 IDLE = float(os.environ.get("TT_WARM_IDLE_SECONDS", "900"))
 # The host span around each command, and what `tt-warm compare` tells it about the command.
 COMMAND, VARIANT, ROUND = "tt-warm.command", "TT_WARM_VARIANT", "TT_WARM_ROUND"
+COMPARISON = "TT_WARM_COMPARISON"
 
 
 @dataclass
@@ -147,6 +148,8 @@ class Worker:
         env = job.request["env"]
         text = {"argv": job.request["argv"][:20], "code": code}
         text |= {"variant": env.get(VARIANT, ""), "round": int(env.get(ROUND, -1))}
+        if COMPARISON in env:
+            text["comparison"] = env[COMPARISON]
         self.recorder.span(COMMAND, began, self.recorder.now_ns(), text=json.dumps(text))
 
     def _run(self, job: Job, resident: Any, interpreter: Any) -> bool:  # noqa: PLR0915, one command from start to cleanup

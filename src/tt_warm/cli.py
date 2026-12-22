@@ -23,6 +23,7 @@ from tt_warm.programs import compare as compare_recordings
 from tt_warm.record import BUFFER_MB, attach, flush, record
 from tt_warm.recording import Recording, recordings_root
 from tt_warm.variants import EditError, Variant, grid
+from tt_warm.worker import COMPARISON
 
 DISK_MB = 4096  # five minutes of a busy server
 FAIR = 95  # percent of the records below which averages may mislead
@@ -155,7 +156,12 @@ def _compare(args: argparse.Namespace) -> int:
 
     def one(env: dict[str, str], log: Path, limit: float) -> client.Ran:
         with log.open("wb") as file:
-            return client.run(argv, limit, env, (folder, file.fileno(), file.fileno()))
+            return client.run(
+                argv,
+                limit,
+                env | {COMPARISON: str(since_ns)},
+                (folder, file.fileno(), file.fileno()),
+            )
 
     since, since_ns = time.time_ns(), time.monotonic_ns()
     comparison = Comparison(
@@ -174,8 +180,10 @@ def _compare(args: argparse.Namespace) -> int:
     print(f"tt-warm: benchmark reports in {artifact}", file=sys.stderr, flush=True)
     rows = comparison.rows()
     seconds = time.monotonic() - comparison.started
-    beside = {tried.name: comparison.base_rounds(tried) for tried in comparison.tried}
-    moved, withheld, note = _programs(since, since_ns, beside)
+    beside = {
+        tried.name: comparison.base_rounds(tried) for tried in comparison.tried if not tried.error
+    }
+    moved, withheld, note = _programs(since, since_ns, {} if comparison.base.error else beside)
     if args.json:
         print(
             json.dumps(
@@ -219,6 +227,8 @@ def _programs(
     since: int, since_ns: int, base_rounds: dict[str, range]
 ) -> tuple[Rows, list[str], str]:
     """What changed per program in the commands since then, what cannot be told, and a note about the recording."""
+    if not base_rounds:
+        return [], [], "no successful comparison for program times"
     found = client.recorder()
     if not found:
         return [], [], f"no recording, so no program times: {client.RECORD}=0"
@@ -226,6 +236,7 @@ def _programs(
     time.sleep(0.5)  # the recorder reads the chips every 50 ms, and chip 1 through Ethernet
     try:
         flush(recording)
+        recording = Recording.load(recording.path / "run.json")
         if not (recording.path / "definitions").is_dir():
             return [], [], "this TTNN has no flight recorder, so no program times"
         with tempfile.TemporaryDirectory() as folder:

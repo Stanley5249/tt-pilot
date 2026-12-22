@@ -90,7 +90,7 @@ SENT = f"""
 CREATE TEMP TABLE sent AS
 WITH command AS (
   SELECT pid, start_ns, end_ns, text->>'variant' AS variant, (text->>'round')::INTEGER AS round
-  FROM events WHERE name = 'tt-warm.command' AND start_ns >= $since AND (text->>'code')::INTEGER = 0),
+  FROM events WHERE name = 'tt-warm.command' AND start_ns >= $since AND (text->>'comparison') = '$since' AND (text->>'code')::INTEGER = 0),
 submitted AS (
   SELECT c.variant, c.round, e.pid, e.thread, e.start_ns FROM events e
   JOIN command c ON e.pid = c.pid AND e.start_ns >= c.start_ns AND e.start_ns < c.end_ns WHERE e.name = 'trace.submit'),

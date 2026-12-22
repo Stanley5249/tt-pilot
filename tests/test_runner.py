@@ -365,6 +365,8 @@ def test_compare_prints_what_it_could_not_compare(
     assert cli.main([*argv, "--rounds", "2", "--", "bench.py"]) == 0
     assert "could not be compared:\n  depth = 4, trace 1 on chip 0: why" in capsys.readouterr().out
     assert asked == [{"depth = 4": range(1, 3)}] * 2 + [{"depth = 4": range(1, 4)}]
+    assert cli.main([*argv, "bad", "--", "bench.py"]) == 1
+    assert asked[-1] == {"depth = 4": range(1, 3)}
 
 
 def test_every_variant_needs_a_name_of_its_own(checkout: Path):

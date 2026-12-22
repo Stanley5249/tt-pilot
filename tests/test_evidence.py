@@ -486,7 +486,9 @@ type Replay = tuple[int, dict[int, int], bool]
 """A trace, the cycles of each program in it, and whether its records arrived."""
 
 
-def run_command(process: Process, variant: str, number: int, **phases: list[Replay]) -> None:
+def run_command(
+    process: Process, variant: str, number: int, comparison: int = 0, **phases: list[Replay]
+) -> None:
     """Record one command of a warm worker. The phase `unnamed` has no name."""
     commands = process.written.get("commands", 0)
     process.written["commands"] = commands + 1
@@ -504,7 +506,9 @@ def run_command(process: Process, variant: str, number: int, **phases: list[Repl
         at += 50_000
         if phase != "unnamed":
             process.event("tt-warm.phase", entered, at, text=phase)
-    text = json.dumps({"variant": variant, "round": number, "code": 0})
+    text = json.dumps(
+        {"variant": variant, "round": number, "code": 0, "comparison": str(comparison)}
+    )
     process.event("tt-warm.command", begin, at + 10_000, text=text)
 
 
@@ -838,3 +842,14 @@ def test_resumed_prefill_waits_for_output_tokens_already_known(process: Process)
     db = open_evidence(collect(process))
     assert rows(db, "SELECT ready_ns FROM tokens ORDER BY step") == [(4,), (None,), (10,)]
     assert rows(db, "SELECT output FROM requests") == [(2,)]
+
+
+def test_overlapping_comparisons_do_not_share_base_runs(process: Process) -> None:
+    programs(process, "A", trace=0)
+    run_command(process, "base", 1, decode=[(0, {1: 5000}, True)] * 3)
+    run_command(process, "base", 1, comparison=1, decode=[(0, {1: 9000}, True)] * 3)
+    run_command(process, "v", 0, decode=[(0, {1: 7000}, True)] * 3)
+    run_command(process, "base", 2, decode=[(0, {1: 5000}, True)] * 3)
+    found, withheld = explain(process, v=range(1, 3))
+    assert not withheld
+    assert ("v", "decode", "A", 2) in found
