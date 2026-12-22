@@ -433,3 +433,27 @@ def test_old_recordings_of_warm_workers_go(tmp_path: Path) -> None:
     client._prune(tmp_path)
     left = sorted(p.name for p in tmp_path.iterdir())
     assert left == ["2026-0-mine-warm", *(f"2026-{i}-warm" for i in range(3, 7))]
+
+
+def test_attach_refuses_a_running_collector(
+    process: Process, capsys: pytest.CaptureFixture[str]
+) -> None:
+    recording = new_run()
+    (recording.path / "spool").symlink_to(process.path.parent)
+    assert main(["record", "--attach", str(recording.path)]) != 0
+    assert "running" in capsys.readouterr().err
+
+
+def test_record_leaves_a_live_writers_files(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tt_warm.record import _finish
+
+    spool = tmp_path / "spool"
+    writer = spool / str(os.getpid())
+    writer.mkdir(parents=True)
+    definitions = writer / "definitions.jsonl"
+    definitions.touch()
+    _finish(Collector(new_run(), spool), 0)
+    assert definitions.exists()
+    assert str(spool) in capsys.readouterr().err

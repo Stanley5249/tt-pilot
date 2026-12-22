@@ -2,7 +2,7 @@
 
 tt-metal's ``impl/flight_recorder/stream.hpp`` describes the files. Each one names its own columns, and a process never
 changes a row or a finished file. So one finished file becomes one Parquet file with the same columns and the process
-id, and this module knows no table. The file's name holds the number of its first row, so a hole in the numbers is a
+id, and collection needs no event decoder. The file's name holds the number of its first row, so a hole in the numbers is a
 loss. Nothing is kept between two polls, so another collector can finish what a dead one began.
 """
 
@@ -30,7 +30,9 @@ def read_stream(path: Path) -> tuple[npt.NDArray[np.void], int, bool]:
     """Return the rows of a stream file, the number of the first one, and whether the writer is done with it."""
     with path.open("rb") as file:
         data = mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ)
-    magic, row_bytes, first, count, done = HEADER.unpack_from(data)
+    # The writer publishes count before done. Never unlink a file using a count from before it closed.
+    done = struct.unpack_from("<Q", data, HEADER.size - 8)[0]
+    magic, row_bytes, first, count, _ = HEADER.unpack_from(data)
     if magic != b"TTSTREAM":
         raise ValueError(f"{path} is not a flight recorder stream")
     fields = []

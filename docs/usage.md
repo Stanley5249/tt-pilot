@@ -174,7 +174,7 @@ Use `record` for a server, a long run or a command that cannot run in the warm w
 | `--buffer MB` | Set the shared memory budget for core records per process. The default is 256 MiB. |
 | `--note TEXT` | Say what you changed and what you expect. `query` lists it. |
 
-A process that already records, or died before anyone collected, leaves its files in its `TT_METAL_FLIGHT_RECORDER` directory. `tt-warm record --attach DIR` turns them into a recording. When tt-warm itself was killed, `tt-warm record --attach artifacts/recordings/NAME` finishes that recording in place.
+A process that already records, or died before anyone collected, leaves its files in its `TT_METAL_FLIGHT_RECORDER` directory. `tt-warm record --attach DIR` turns them into a recording. Use only one collector per directory. If a child outlives the recorded command, tt-warm leaves its files in the reported directory. When the collector was killed and the recording still has its `spool` link, `tt-warm record --attach artifacts/recordings/NAME` finishes that recording in place.
 
 ### Where the numbers come from
 

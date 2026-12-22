@@ -270,13 +270,18 @@ def _record(args: argparse.Namespace) -> int:
 
 
 def _attach(folder: Path, args: argparse.Namespace) -> int:
-    dead = (folder / "run.json").is_file()  # its collector died, so finish that recording in place
-    spool = (folder / "spool").resolve(strict=True) if dead else folder.resolve()
+    previous = Recording.load(folder / "run.json") if (folder / "run.json").is_file() else None
+    if previous and previous.status != "collector died":
+        raise LookupError(f"{folder} is {previous.status}, only a dead collector can be replaced")
+    spool = (folder / "spool" if previous else folder).resolve()
     if not any(spool.glob("[0-9]*/definitions.jsonl")):
         raise LookupError(f"{spool} holds no flight recorder files")
-    recording = (
-        Recording.load(folder / "run.json") if dead else _create(["attach", str(spool)], args)
-    )
+    recording = previous or _create(["attach", str(spool)], args)
+    if previous:
+        recording.collector_pid = os.getpid()
+        recording.save()
+    else:
+        (recording.path / "spool").symlink_to(spool)
     attach(recording, spool)
     _report(recording)
     return 0

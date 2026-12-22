@@ -65,6 +65,7 @@ def attach(recording: Recording, spool: Path) -> None:
             time.sleep(POLL_SECONDS)
     except KeyboardInterrupt:
         collector.finish(None)  # Ctrl-C is how a user detaches. The process still needs its files.
+        (recording.path / "spool").unlink(missing_ok=True)
         return
     _finish(collector, None)
 
@@ -74,6 +75,12 @@ def _finish(collector: Collector, exit_code: int | None) -> None:
     (collector.recording.path / "spool").unlink(missing_ok=True)
     # The spool may be any folder that a user named, so delete only what a recorder made.
     for definitions in collector.spool.glob("[0-9]*/definitions.jsonl"):
+        if Path("/proc", definitions.parent.name).exists():
+            print(
+                f"tt-warm: process {definitions.parent.name} is still recording in {collector.spool}",
+                file=sys.stderr,
+            )
+            continue
         shutil.rmtree(definitions.parent)
     if not any(collector.spool.iterdir()):
         collector.spool.rmdir()
