@@ -457,3 +457,31 @@ def test_record_leaves_a_live_writers_files(
     _finish(Collector(new_run(), spool), 0)
     assert definitions.exists()
     assert str(spool) in capsys.readouterr().err
+
+
+def test_recovered_collector_answers_flush(process: Process) -> None:
+    recording = new_run()
+    (recording.path / "spool").symlink_to(process.path.parent)
+    recording.collector_pid = 999999999
+    recording.save()
+    process.ops([Op(1, start=1000, cycles=500)])
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"]) as writer:
+        process.path.rename(process.path.with_name(str(writer.pid)))
+        with subprocess.Popen(
+            [sys.executable, "-m", "tt_warm", "record", "--attach", str(recording.path)]
+        ) as collector:
+            try:
+                deadline = time.monotonic() + 10
+                while Recording.find().collector_pid != collector.pid:
+                    assert collector.poll() is None
+                    assert time.monotonic() < deadline
+                    time.sleep(0.05)
+                flush(Recording.find(), timeout=5)
+                assert rows(open_evidence(Recording.find()), "SELECT count(*) FROM cores") == [(2,)]
+            finally:
+                writer.kill()
+                writer.wait()
+                collector.wait(timeout=10)
+    assert collector.returncode == 0
+    assert Recording.find().status == "ended"
+    assert not process.path.parent.exists()

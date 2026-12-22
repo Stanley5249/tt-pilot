@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 from tt_warm import hang
+from tt_warm.client import alive
 from tt_warm.collect import Collector
 from tt_warm.cores import leave_step_core
 from tt_warm.recording import Recording
@@ -60,10 +61,11 @@ def attach(recording: Recording, spool: Path) -> None:
     """Collect from processes that another command started, live or after a crash."""
     collector = Collector(recording, spool)
     try:
-        while any(Path("/proc", process.name).exists() for process in spool.iterdir()):
-            collector.poll()
+        while any(alive(process.name) for process in spool.iterdir() if process.name.isdecimal()):
+            _poll(collector)
             time.sleep(POLL_SECONDS)
     except KeyboardInterrupt:
+        print(f"tt-warm: detached from {spool}", file=sys.stderr)
         collector.finish(None)  # Ctrl-C is how a user detaches. The process still needs its files.
         (recording.path / "spool").unlink(missing_ok=True)
         return
@@ -71,17 +73,20 @@ def attach(recording: Recording, spool: Path) -> None:
 
 
 def _finish(collector: Collector, exit_code: int | None) -> None:
-    collector.finish(exit_code)
-    (collector.recording.path / "spool").unlink(missing_ok=True)
-    # The spool may be any folder that a user named, so delete only what a recorder made.
+    # Only writers already gone before the last poll are safe to remove.
+    finished = []
     for definitions in collector.spool.glob("[0-9]*/definitions.jsonl"):
-        if Path("/proc", definitions.parent.name).exists():
+        if alive(definitions.parent.name):
             print(
                 f"tt-warm: process {definitions.parent.name} is still recording in {collector.spool}",
                 file=sys.stderr,
             )
-            continue
-        shutil.rmtree(definitions.parent)
+        else:
+            finished.append(definitions.parent)
+    collector.finish(exit_code)
+    (collector.recording.path / "spool").unlink(missing_ok=True)
+    for folder in finished:
+        shutil.rmtree(folder)
     if not any(collector.spool.iterdir()):
         collector.spool.rmdir()
 
@@ -93,26 +98,30 @@ FLUSHED = (
 )
 
 
-def follow(recording: Recording, pid: int) -> None:
-    """Collect from a warm worker until it ends. SIGUSR1 asks for every row that it wrote so far."""
-    from tt_warm.client import alive
+def _poll(collector: Collector) -> None:
+    # A request belongs to the recording. Its collector can change during recovery.
+    folder = collector.recording.path
+    request = folder / "flush"
+    if not request.exists():
+        collector.poll()
+        return
+    request.unlink()
+    when = time.monotonic_ns()
+    collector.poll(final=True)
+    temporary = folder / "flushed.tmp"
+    temporary.write_text(str(when), newline="\n")
+    temporary.replace(folder / FLUSHED)
 
+
+def follow(recording: Recording, pid: int) -> None:
+    """Collect from a warm worker until it ends."""
     leave_step_core()  # before DuckDB starts its threads
     spool = (recording.path / "spool").resolve()
     collector = Collector(recording, spool)
     recording.collector_pid = os.getpid()
     recording.save()
-    asked: list[int] = []
-    signal.signal(signal.SIGUSR1, lambda *_: asked.append(time.monotonic_ns()))
     while alive(str(pid)):
-        if asked:
-            # Files that the worker still writes are copied as far as they go; the whole file replaces them later.
-            when = asked[-1]
-            collector.poll(final=True)
-            (recording.path / FLUSHED).write_text(str(when), newline="\n")
-            asked[:] = [a for a in asked if a > when]
-        else:
-            collector.poll()
+        _poll(collector)
         time.sleep(POLL_SECONDS)
     _finish(collector, None)
     if not (recording.path / "definitions").is_dir():
@@ -125,15 +134,16 @@ def flush(recording: Recording, timeout: float = 30) -> None:
     """Wait until the collector of a warm worker has copied every row up to now."""
     if not recording.collector_pid:
         raise LookupError(f"the collector of {recording.path} did not start")
+    if recording.ended_ns is not None or not alive(str(recording.collector_pid)):
+        return
     asked = time.monotonic_ns()
-    try:
-        os.kill(recording.collector_pid, signal.SIGUSR1)
-    except ProcessLookupError:
-        return  # it finished the recording
+    (recording.path / "flush").touch()
     end = time.monotonic() + timeout
     file = recording.path / FLUSHED
     while time.monotonic() < end:
         if file.exists() and int(file.read_text() or 0) >= asked:
+            return
+        if not alive(str(recording.collector_pid)):
             return
         time.sleep(0.05)
     raise LookupError(f"the collector of {recording.path} did not answer for {timeout:g} s")
