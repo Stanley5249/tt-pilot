@@ -1,0 +1,5 @@
+run,recording,output_tokens,bench_wall_s,ttft_p50_s,tpot_p50_ms,all_peak_mib,engine_peak_mib,tt_warm_serving_peak_mib,tt_warm_peak_mib,collector_peak_mb,stop_s,exit_code
+off1,off,16384,138.23,1.182,23.21,5066.8,2776.2,,,,0.97,0
+on1,level 1,16384,138.25,1.265,22.20,5191.2,2963.8,173.4,4051.6,117,5.40,0
+on2,level 1,16384,138.53,1.249,22.73,5123.6,3143.0,172.1,3998.8,119,4.74,0
+off2,off,16384,138.26,1.259,22.70,5090.9,3000.6,,,,0.46,0
