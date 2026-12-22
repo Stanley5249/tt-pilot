@@ -80,6 +80,8 @@ At 1% spread the revised rule still gave a wrong verdict in 8% of the simulation
 
 A benchmark that reported no output once got the same empty note as one whose output matched. The output column now distinguishes missing results from a match. If the benchmark reports only token IDs, a match tells us nothing about differences in the logits.
 
+A training step reports losses, and a change of rounding moves them slightly. With an exact match only, every such change was `different`, whether a loss moved by 0.01% or by half. So `--tolerance` adds `close`, and the table shows the error. The default stays exact, because a refactor should change nothing.
+
 ## Replace Tracy instead of wrapping it
 
 The first version of the analysis launched TT-Metal's Tracy build and checked its output. On a server run the device profiler took 12.5 GB of host memory, wrote 5 GB, needed 80 s to stop and still lost markers. A zone marker costs 8 to 16 bytes, one op writes ten or more per core, and the host must stop the queue to read them. No wrapper can change that.

@@ -1,6 +1,7 @@
 """The warm runner, without a card. Tests of the interpreter need ttnn and torch, so they run in a workload's environment."""
 
 import json
+import math
 import os
 import random
 import shlex
@@ -260,6 +261,29 @@ def test_a_comparison_reports_every_variant(checkout: Path, monkeypatch: pytest.
 @pytest.mark.parametrize(("base", "variant"), [(None, None), (None, [1]), ([1], None)])
 def test_an_output_that_nobody_reported_is_unchecked(base: object, variant: object):
     assert Case(output=variant).against(Case(output=base)) == "unchecked"
+
+
+@pytest.mark.parametrize(
+    ("variant", "tolerance", "expected"),
+    [
+        ([1.0, 2.0], 0.0, "same"),
+        ([1.0, 2.002], 0.0, "different"),
+        ([1.0, 2.002], 0.01, "close"),
+        ([1.0, 2.2], 0.01, "different"),
+        ([1.0, -2.0], 0.01, "different"),
+        ([1.0], 0.01, "different"),
+        ([1.0, "2.0"], 0.01, "different"),
+        ([1.0, math.nan], 0.01, "different"),
+        ([1.0, math.inf], 0.01, "different"),
+    ],
+)
+def test_a_tolerance_accepts_rounding(variant: list[object], tolerance: float, expected: str):
+    assert Case(output=variant).against(Case(output=[1.0, 2.0]), tolerance) == expected
+
+
+def test_a_tolerance_never_excuses_another_token():
+    assert Case(output=[1000]).against(Case(output=[1001]), 0.01) == "different"
+    assert Case(output={"loss": 1.001}).against(Case(output={"loss": 1.0}), 0.01) == "close"
 
 
 def test_a_variant_is_compared_with_the_base_runs_around_it(checkout: Path):

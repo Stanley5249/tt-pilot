@@ -61,8 +61,11 @@ for run in comparison["runs"]:
 | Output | Meaning |
 | --- | --- |
 | `same` | The reported values match exactly. Other results, such as logits when you report tokens, may still differ. |
+| `close` | Only with `--tolerance`. Floating-point numbers differ by at most that relative error, for example a training loss after a change of rounding. A close loss does not prove that the gradients are right. |
 | `different` | The results changed. Judge them with the quality check of your project, such as a KL test, before you take the speed. |
 | `unchecked` | The benchmark reported no `output`, so a faster variant may compute something else. |
+
+`output_error` is the largest relative error of the numbers behind `close` and `different`. It is empty if something else differs, such as a length. Integers must always match, because a token ID next to another is a different token.
 
 All variants of one command share the runs of the base. If those happen to be fast, every variant looks a little slower, so several small changes in the same direction are not several proofs.
 

@@ -10,6 +10,7 @@ as unchecked. `name` tells several lines of one script apart.
 """
 
 import json
+import math
 import os
 import shutil
 import sys
@@ -33,6 +34,26 @@ type Run = Callable[[dict[str, str], Path, float], Ran]
 FIRST_LIMIT, SPARE, FACTOR = 600.0, 45.0, 3.0
 
 
+def largest_error(output: Any, base: Any) -> float:
+    """The largest relative difference between the numbers of two outputs.
+
+    Infinite if anything else differs, such as a string, a length or a NaN.
+    """
+    if isinstance(output, list) and isinstance(base, list) and len(output) == len(base):
+        return max(map(largest_error, output, base), default=0.0)
+    if isinstance(output, dict) and isinstance(base, dict) and output.keys() == base.keys():
+        return max((largest_error(output[key], base[key]) for key in base), default=0.0)
+    if output == base:
+        return 0.0
+    if isinstance(output, float) or isinstance(base, float):
+        try:
+            error = abs(output - base) / max(abs(output), abs(base))
+        except TypeError:
+            return math.inf
+        return error if math.isfinite(error) else math.inf
+    return math.inf
+
+
 @dataclass
 class Case:
     """The runs of one line of the report."""
@@ -40,11 +61,16 @@ class Case:
     ms: list[list[float]] = field(default_factory=list)
     output: Any = None
 
-    def against(self, base: Self) -> str:
-        """Whether the steps computed what those of the base did. Nothing can be said without both outputs."""
+    def against(self, base: Self, tolerance: float = 0.0) -> str:
+        """Whether the steps computed what those of the base did. Nothing can be said without both outputs.
+
+        tolerance: the largest relative error of a floating-point number that still counts as close.
+        """
         if self.output is None or base.output is None:
             return "unchecked"
-        return "same" if self.output == base.output else "different"
+        if self.output == base.output:
+            return "same"
+        return "close" if largest_error(self.output, base.output) <= tolerance else "different"
 
 
 @dataclass
@@ -62,18 +88,22 @@ class Tried:
 class Comparison:
     """Bracket each round of variants with base runs."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - one place gives every option of the command line
         self,
         root: Path,
         run: Run,
         least: decide.Least,
         limit: float | None = None,
         trim_percent: int = 0,
+        *,
+        tolerance: float = 0.0,
     ) -> None:
         """root: the base checkout. least: the smallest change that matters.
 
         limit: seconds that a run may take. Without it, the base's run decides.
+        tolerance: see `Case.against`.
         """
+        self.tolerance = tolerance
         self.trim_percent = trim_percent
         self.root, self.run, self.least = root, run, least
         self.folder = Path(tempfile.mkdtemp(prefix="tt-warm-"))
@@ -121,7 +151,7 @@ class Comparison:
             f"{name} {sum(case.ms[-1]) / len(case.ms[-1]):.3f} ms".strip()
             for name, case in tried.cases.items()
         )
-        if any(c.against(self.base.cases[n]) == "different" for n, c in tried.cases.items()):
+        if any(self._output(tried, name) == "different" for name in tried.cases):
             times += ", OUTPUT DIFFERS"
         seconds = time.monotonic() - self.started
         print(
@@ -129,6 +159,9 @@ class Comparison:
             file=sys.stderr,
             flush=True,
         )
+
+    def _output(self, tried: Tried, name: str) -> str:
+        return tried.cases[name].against(self.base.cases[name], self.tolerance)
 
     def _read(self, tried: Tried) -> None:
         report, log = tried.folder / "report", tried.folder / "log"
@@ -244,6 +277,7 @@ class Comparison:
             "least": self.least.text,
             "max_rounds": rounds,
             "trim_percent": self.trim_percent,
+            "tolerance": self.tolerance,
             "noise_percent": self.least.noise_percent if self.least.adaptive else None,
             "diffs": {tried.name: tried.diff for tried in self.tried},
             "runs": self.history,
@@ -272,14 +306,16 @@ class Comparison:
             if tried.error:
                 out.append({"variant": tried.name, "status": "failed", "note": tried.error})
             for name, change in self.changes(tried).items():
-                row = {"variant": tried.name, "case": name} | self._times(tried.cases[name])
+                row: dict[str, Any] = {"variant": tried.name, "case": name}
+                row |= self._times(tried.cases[name])
                 row["change_ms"] = round(change.ms, 3)
                 if self.least.adaptive:
                     row["margin_ms"] = round(change.margin, 3)
-                row |= {
-                    "output": tried.cases[name].against(self.base.cases[name]),
-                    "runs": len(tried.cases[name].ms),
-                }
+                output = self._output(tried, name)
+                row |= {"output": output, "runs": len(tried.cases[name].ms)}
+                if output in ("close", "different"):
+                    error = largest_error(tried.cases[name].output, self.base.cases[name].output)
+                    row["output_error"] = float(f"{error:.2g}") if math.isfinite(error) else None
                 out.append(row | {"note": "" if tried.diff else "no difference from the base"})
         return out
 

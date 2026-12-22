@@ -158,7 +158,14 @@ def _compare(args: argparse.Namespace) -> int:
             return client.run(argv, limit, env, (folder, file.fileno(), file.fileno()))
 
     since, since_ns = time.time_ns(), time.monotonic_ns()
-    comparison = Comparison(args.tree.resolve(), one, least, args.timeout, args.trim_percent)
+    comparison = Comparison(
+        args.tree.resolve(),
+        one,
+        least,
+        args.timeout,
+        args.trim_percent,
+        tolerance=args.tolerance,
+    )
     try:
         comparison.go(variants, rounds)
     finally:
@@ -335,6 +342,13 @@ def _least(text: str) -> Least:
     return least
 
 
+def _tolerance(text: str) -> float:
+    error = float(text)
+    if not 0 <= error < 1:
+        raise argparse.ArgumentTypeError("use a relative error from 0 up to 1, e.g. 0.001")
+    return error
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tt-warm",
@@ -401,6 +415,13 @@ def _parser() -> argparse.ArgumentParser:
         default=0,
         metavar="0-49",
         help="percent to omit at each end of benchmark step differences (default: 0)",
+    )
+    sub.add_argument(
+        "--tolerance",
+        type=_tolerance,
+        default=0.0,
+        metavar="ERROR",
+        help="call an output close if no floating-point number is further off, e.g. 0.001 (default: 0)",
     )
     sub.add_argument(
         "--rounds",
