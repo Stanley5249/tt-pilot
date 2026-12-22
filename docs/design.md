@@ -50,6 +50,8 @@ With `--least`, `decide.py` chooses which variants to repeat. Its estimate of ti
 
 ## How does a recording explain a change?
 
+The collector copies raw rows, tracks loss and samples host resource use. SQL decodes each recording. [programs.py](../src/tt_warm/programs.py) compares runs using those results and the baseline rounds selected by the benchmark driver.
+
 The host marks each command, variant and round. Within a named phase, tt-warm matches replays by trace and position. A change in trace order can put different work at the same position. In that case tt-warm withholds the program comparison.
 
 A core records its start time, duration, compute counters and NoC traffic. Level 2 adds data movement timing, waits and kernel marks. The device must keep working even if the host falls behind, so a full device buffer overwrites its oldest records.

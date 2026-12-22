@@ -92,7 +92,7 @@ We wrote a recorder for one purpose. One record per op and core holds the sums t
 
 The first recorder folded cores into ops while it collected, and rewrote the run when it finished. A mistake in that code would have damaged evidence that cannot be measured again. It also decided what later questions could ask.
 
-Now the recorder and the collector copy records and count what they leave out. Every join, unit and verdict lives in the SQL files, which only read. We changed the rule of `limit_by` several times while testing it, and old runs showed the new verdict each time.
+Now the recorder and the collector copy records and count what they leave out. SQL derives measurements from the saved rows without changing them. We changed the rule of `limit_by` several times while testing it, and old runs showed the new verdict each time.
 
 The price is a fold on the first question. An earlier version folded in views, so each command paid for its joins again and needed 0.4 to 1.3 s. The fold now writes tables into a DuckDB file beside the recording. The first question to 51.6 million records takes 2.1 s instead of 4.8 s, and the next ones 0.12 to 0.23 s.
 

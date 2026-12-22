@@ -14,9 +14,9 @@ Use the [`tenstorrent` skill](https://github.com/Stanley5249/tt-skills/blob/main
 
 - Only [`worker.py`](src/tt_warm/worker.py) and what it runs may import ttnn or torch. Keep both out of the dependencies, because the workload brings its own.
 - `hang.py` runs inside tt-triage's process and imports only the standard library.
-- The collector copies rows and never interprets them. Put any decoding or rule into the SQL files, where it also applies to old recordings.
+- Keep decoding and per-recording metrics in SQL. Follow the [collection and comparison boundaries](docs/design.md#how-does-a-recording-explain-a-change).
 - Keep a heuristic off by default, or show its result as a [label beside the measured numbers](docs/decisions.md#label-a-heuristic-and-keep-the-numbers-beside-it).
-- Answer a question with a query over the views, so a reader can repeat it with `tt-warm query`.
+- Answer questions about one recording with a query over the views, so a reader can repeat it with `tt-warm query`.
 - Keep unknown values NULL. DuckDB's `greatest` and `least` skip NULL, so guard them with a `CASE`.
 - During `0.x`, remove obsolete fallbacks when replacing commands, configuration or saved formats.
 - Test a rule with the synthetic streams in [`conftest.py`](tests/conftest.py), which needs no device.

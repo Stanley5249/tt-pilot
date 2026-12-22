@@ -200,7 +200,7 @@ For a longer run, use `slow_steps()` to locate delays in the retained replay tim
 
 Chip 1 of an N300 answers through Ethernet at 7 to 27 MB/s. A model that writes more records than that loses some, most of them at busy moments, so averages lean towards quiet ones. `query` warns when a chip lost more than 5%. `coverage` has the counts per chip, and `core_records` per core.
 
-These reads share the Ethernet link with the model. At level 1 a Gemma 4 server took 0.14% longer under `record` and an Inkling 2 Mini server 2.5%. A [later test](experiments/2026-12-22-server-recording.md) of the Gemma 4 server also measured memory and stop time. Do not compare the speed of a recorded server with one that was not recorded.
+These reads share the Ethernet link with the model. The [overhead depends on the workload](decisions.md#record-commands-when-ttnn-supports-it). A [later test](experiments/2026-12-22-server-recording.md) of the Gemma 4 server also measured memory and stop time. Do not compare the speed of a recorded server with one that was not recorded.
 
 On a card with two chips, use v0.83.0-conda.3 or later, which keeps the host queues out of UMD's buffers. With an older build that has the recorder, reading chip 1 can change the results of chip 0. An Inkling 2 Mini server crashed that way after 20 seconds.
 
