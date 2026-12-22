@@ -74,7 +74,7 @@ The reader samples each chip clock between two host clock reads. The analysis in
 
 ### Reading registers
 
-The recorder can also read registers of each chip from the host: the status block of the firmware, the counters of the DRAM tiles and those of the Ethernet links. Nothing extra runs on the chip. The byte counters never reset, so two reads give the exact number of bytes between them, however far apart they are. A counter can wrap after 4 seconds, and the analysis leaves a longer interval unknown.
+The recorder can also read registers of each chip from the host: the status block of the firmware, the counters of the DRAM tiles and those of the Ethernet links. Nothing extra runs on the chip. The counters can wrap. The analysis leaves the byte count unknown when the time from the start of the first read to the end of the second reaches four seconds. A partial sum would understate traffic, so the analysis also withholds rates and bank or link comparisons for the affected direction and window.
 
 ```text
 Host reads counter     10 GB                  16 GB

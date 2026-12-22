@@ -172,3 +172,23 @@ def test_the_timeline_shows_what_nobody_read(process: Process) -> None:
     assert ("C", "chip 0 dram read (GB/s)") in shown
     assert ("M", "thread_name") in shown
     assert sum(e["name"] == "chip stopped answering" for e in events) == 1  # type: ignore[index]
+
+
+def test_wrap_limit_includes_read_uncertainty(process: Process) -> None:
+    workload(process)
+    process.source(0, "dram", ("read",), 100 * MS, noc=0, channel=0, bank=0)
+    process.read_block(0, 0, [1])
+    process.read_block(0, 4_000 * MS - 100, [2])
+    assert ask(process, "SELECT bytes FROM flows") == [(None,)]
+
+
+def test_traffic_with_unknown_interval_does_not_report_partial_rates(process: Process) -> None:
+    workload(process)
+    for bank in (0, 1):
+        process.source(bank, "dram", ("read",), 2_000 * MS, noc=0, channel=0, bank=bank)
+        for at in [10, 110, 4110] if bank == 0 else [10, 2010, 4110]:
+            process.read_block(bank, at * MS, [at * 1000])
+    assert ask(
+        process,
+        "SELECT gb_per_s, busiest_gb_per_s, busiest, unevenness, gaps FROM traffic",
+    ) == [(None, None, None, None, 1)]
