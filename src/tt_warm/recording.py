@@ -7,6 +7,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Self
 
+from tt_warm.client import alive
+
 SECRET = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 
 
@@ -91,7 +93,7 @@ class Recording:
                 if self.exit_code is None
                 else "failed"
             )
-        return "running" if Path(f"/proc/{self.collector_pid}").exists() else "collector died"
+        return "running" if alive(str(self.collector_pid)) else "collector died"
 
     def files(self, stream: str) -> list[Path]:
         """List a stream's Parquet files, oldest first."""

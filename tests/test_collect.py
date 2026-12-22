@@ -313,8 +313,9 @@ def test_names_a_run_whose_collector_died() -> None:
     recording = new_run()
     assert recording.status == "running"
     with subprocess.Popen([sys.executable, "-c", ""]) as gone:
-        pass
-    recording.collector_pid = gone.pid
+        recording.collector_pid = gone.pid
+        os.waitid(os.P_PID, gone.pid, os.WEXITED | os.WNOWAIT)
+        assert recording.status == "collector died"  # a zombie, as long as `compare` runs
     assert recording.status == "collector died"
 
 
