@@ -90,7 +90,7 @@ SENT = f"""
 CREATE TEMP TABLE sent AS
 WITH command AS (
   SELECT pid, start_ns, end_ns, text->>'variant' AS variant, (text->>'round')::INTEGER AS round
-  FROM events WHERE name = 'tt-pilot.command' AND start_ns >= $since AND (text->>'comparison') = '$since' AND (text->>'code')::INTEGER = 0),
+  FROM events WHERE name = 'tt-pilot.command' AND (text->>'code')::INTEGER = 0),
 submitted AS (
   SELECT c.variant, c.round, e.pid, e.thread, e.start_ns FROM events e
   JOIN command c ON e.pid = c.pid AND e.start_ns >= c.start_ns AND e.start_ns < c.end_ns WHERE e.name = 'trace.submit'),
@@ -129,7 +129,6 @@ type Replays = dict[int, dict[str, float]]
 
 def by_command(
     db: duckdb.DuckDBPyConnection,
-    since_ns: int,
     base_rounds: Mapping[str, Collection[int]],
     base: str = "base",
 ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -138,7 +137,7 @@ def by_command(
     ``base_rounds`` has the runs of the base that each variant is compared with. Return one breakdown for each trace
     and chip, and what could not be compared with the reason. ``clock_pct`` says how much faster the chip's clock ran.
     """
-    db.execute(SENT.replace("$since", str(since_ns)))
+    db.execute(SENT)
     order: dict[Run, dict[str, list[int]]] = {}
     for variant, number, phase, ks in db.execute(ORDER).fetchall():
         order.setdefault((variant, number), {})[phase] = ks

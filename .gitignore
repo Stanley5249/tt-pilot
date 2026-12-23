@@ -2,6 +2,3 @@
 .env
 .venv/
 __pycache__/
-
-# Outputs may be directories or symlinks.
-artifacts

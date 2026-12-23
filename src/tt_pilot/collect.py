@@ -10,6 +10,7 @@ import json
 import mmap
 import os
 import resource
+import shutil
 import struct
 import time
 from pathlib import Path
@@ -55,6 +56,12 @@ class Collector:
         self.spool = spool
         self.db = duckdb.connect(config={"threads": 1, "memory_limit": "64MB"})
         self._sampled = 0
+        self._next: dict[
+            tuple[str, str], int
+        ] = {}  # the first row of each stream that is not copied yet
+        self._begin: dict[
+            tuple[str, str], int
+        ] = {}  # the first row of each stream that this flight gets
 
     def poll(self, *, final: bool = False) -> None:
         """Copy finished files, and with ``final`` also what the last ones hold so far."""
@@ -80,6 +87,29 @@ class Collector:
         self.recording.collector_peak_mb = usage.ru_maxrss // 1024
         self.recording.save()
 
+    def hand_over(self, flight: Recording) -> None:
+        """Move what is copied so far to the flight that it belongs to."""
+        self.poll(final=True)
+        self._begin = dict(self._next)
+        for stream in self.recording.path.iterdir():
+            if not stream.is_dir() or stream.is_symlink():
+                continue
+            target = flight.path / stream.name
+            target.mkdir(exist_ok=True)
+            for file in stream.iterdir():
+                if file.suffix == ".parquet":
+                    file.replace(target / file.name)
+                elif file.name == f"{os.getpid()}.jsonl":  # our own samples
+                    with (target / file.name).open("ab") as log:
+                        log.write(file.read_bytes())
+                    file.unlink()
+                else:  # later flights need these names, too
+                    shutil.copy(file, target)
+        for name, rows in self.recording.dropped.items():
+            flight.dropped[name] = flight.dropped.get(name, 0) + rows
+        self.recording.dropped = {}
+        flight.save()
+
     def _copy_rows(self, path: Path, *, final: bool) -> None:
         folder = self.recording.path / path.stem
         pid = int(path.parent.name)
@@ -87,13 +117,17 @@ class Collector:
             rows, first, done = read_stream(path)
         except FileNotFoundError:
             return  # The writer needed the space. The next file's number shows the loss.
-        if not folder.exists():
-            folder.mkdir()
-            self._write(
-                folder / f"{pid}-empty.parquet", pid, rows[:0]
-            )  # tells a reader the columns
-        if len(rows) and (done or final):
-            self._write(folder / f"{pid}-{first:012}.parquet", pid, rows)
+        stream = (path.parent.name, path.stem)
+        begin = self._begin.get(stream, 0)
+        empty = folder / f"{pid}-{begin:012}-empty.parquet"
+        if not empty.exists():  # it tells a reader the columns and the first row to expect
+            folder.mkdir(exist_ok=True)
+            self._write(empty, pid, rows[:0])
+        skip = max(0, begin - first)
+        if done or final:
+            self._next[stream] = first + len(rows)
+            if len(rows) > skip:
+                self._write(folder / f"{pid}-{first + skip:012}.parquet", pid, rows[skip:])
         if done:
             path.unlink(missing_ok=True)
 

@@ -4,7 +4,6 @@ import fcntl
 import json
 import os
 import select
-import shutil
 import signal
 import socket
 import struct
@@ -51,8 +50,6 @@ RECORD = "TT_PILOT_RECORD"
 TOP_LEVEL = 2
 # A worker records every op, but a long session must not fill the disk.
 RECORD_DISK_MB = 2048
-KEEP = 5  # recordings of warm workers; rename one to keep it
-WORKER = ["tt-pilot worker"]  # the command of a warm worker's recording
 
 
 def say(text: str) -> None:
@@ -100,6 +97,7 @@ def connect() -> socket.socket | None:
     try:
         client.connect(str(home() / "socket"))
     except OSError:
+        client.close()
         return None
     return client
 
@@ -242,7 +240,7 @@ def worker() -> tuple[socket.socket, str]:
                 stdout=log,
                 stderr=log,
                 start_new_session=True,
-                cwd="/",
+                cwd=home(),  # tt-metal writes beside it unless its variables name another folder
             )
         (home() / "pid").write_text(str(process.pid), newline="\n")
         if recorder_env:
@@ -260,49 +258,45 @@ def hang_env() -> dict[str, str]:
     return hang.environment(home() / "hang", hang.SECONDS)
 
 
-def _prune(root: Path) -> None:
-    """Delete all but the newest recordings of warm workers, so a day of work stays small."""
-    from tt_pilot.recording import Recording
-
-    ours = []
-    for file in sorted(root.glob("*-warm/run.json")):
-        try:
-            recording = Recording.load(file)
-        except LookupError:  # another version wrote it
-            continue
-        if recording.command == WORKER and recording.status != "running":
-            ours.append(recording.path)
-    for path in ours[: 1 - KEEP]:
-        shutil.rmtree(path)
+def record_level() -> int:
+    """The recorder level that new workers get."""
+    if (level := int(os.environ.get(RECORD, "1"))) > TOP_LEVEL:
+        sys.exit(f"tt-pilot: {RECORD} can be 0 to {TOP_LEVEL}, not {level}")
+    return level
 
 
 def start_recording() -> dict[str, str]:
-    """Make a recording for a new worker and return what turns the recorder on, or nothing when it is off.
+    """Make a folder for what a new worker records and return what turns the recorder on, or nothing when it is off.
 
     A TTNN without the flight recorder ignores the variables, and the collector then removes the empty recording.
     """
     from tt_pilot.record import environment
-    from tt_pilot.recording import Recording, recordings_root
+    from tt_pilot.recording import Recording, state
 
     (home() / "recorder.json").unlink(missing_ok=True)
-    if (level := int(os.environ.get(RECORD, "1"))) > TOP_LEVEL:
-        sys.exit(f"tt-pilot: {RECORD} can be 0 to {TOP_LEVEL}, not {level}")
-    if not level:
+    if not (level := record_level()):
         return {}
-    _prune(recordings_root())
-    recording = Recording.create(WORKER, name="warm", note="", level=level, disk_mb=RECORD_DISK_MB)
-    recording.collector_pid = 0  # the collector writes its own when it starts
+    # The collector moves files from here to the flights, so both are on one disk.
+    workers = state() / "workers"
+    workers.mkdir(mode=0o700, parents=True, exist_ok=True)
+    recording = Recording(
+        Path(tempfile.mkdtemp(dir=workers)),
+        "worker",
+        level=level,
+        disk_mb=RECORD_DISK_MB,
+        collector_pid=0,  # the collector writes its own when it starts
+    )
     recording.save()
-    spool = Path(tempfile.mkdtemp(prefix=f"tt-pilot-{recording.path.name}-", dir="/dev/shm"))
+    spool = Path(tempfile.mkdtemp(prefix="tt-pilot-worker-", dir="/dev/shm"))
     (recording.path / "spool").symlink_to(spool)
     env = environment(spool, level=level)
-    found = {"recording": str(recording.path.resolve()), "env": env}
+    found = {"folder": str(recording.path), "env": env}
     (home() / "recorder.json").write_text(json.dumps(found), newline="\n")
     return env
 
 
 def recorder() -> dict[str, Any]:
-    """The recording of the current worker and its recorder's variables, or nothing."""
+    """Where the collector of the current worker writes and its recorder's variables, or nothing."""
     try:
         return json.loads((home() / "recorder.json").read_text())
     except FileNotFoundError:
@@ -313,7 +307,7 @@ def follow(pid: int) -> None:
     """Start a collector that copies what the worker records until the worker ends."""
     with (home() / "log").open("a") as log:
         subprocess.Popen(  # noqa: S603
-            [sys.executable, "-P", "-m", "tt_pilot.record", recorder()["recording"], str(pid)],
+            [sys.executable, "-P", "-m", "tt_pilot.record", recorder()["folder"], str(pid)],
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=log,
@@ -345,8 +339,9 @@ def run(  # noqa: C901, one exchange with the worker, from the first answer to t
     timeout: float | None = None,
     env: dict[str, str] | None = None,
     files: tuple[int, int, int] = (0, 1, 2),
+    flight: Path | None = None,
 ) -> Ran:
-    """Run a command in the worker."""
+    """Run a command in the worker. What it records goes to the folder of ``flight``."""
     # The worker runs each command in the command's environment, and tt-metal reads its own at the first open.
     common = dict(os.environ) | hang_env()
     answer: dict[str, Any] = {}
@@ -361,6 +356,7 @@ def run(  # noqa: C901, one exchange with the worker, from the first answer to t
         # Only now is the recording known: a new worker has a new one, and the command may open the mesh first.
         mine = common | recorder().get("env", {}) | (env or {})
         message = {"do": "run", "argv": argv, "cwd": str(Path.cwd()), "env": mine}
+        message["flight"] = str(flight) if flight else ""
         answers = ask(message, client, files)
         # The first answer comes when it is our turn. Until then, a worker that dies is not our fault.
         while not select.select([client], [], [], SILENT)[0]:

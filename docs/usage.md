@@ -2,9 +2,9 @@
 
 Run `tt-pilot COMMAND --help` for options. Tables show all rows and full cell values by default. Use `--rows N` to limit a table or `--json` for machine-readable output.
 
-With your existing TTNN, use [run](#run) to repeat a script, [compare](#compare-changes) to test edits and `tt-pilot stop` to release the card. Start with [the benchmark format](#use-your-own-benchmark) if you already have a timing script.
+With your existing TTNN, use [run](#run) to repeat a script, [compare](#compare-changes) to test edits and `tt-pilot stop` to release the card. Each of these commands is a [flight](#look-back-at-a-flight) that you can open later. Start with [the benchmark format](#use-your-own-benchmark) if you already have a timing script.
 
-Program times and [record](#record) need a TTNN build with the flight recorder, such as [TT-Metal v0.83.0-conda.5](https://github.com/Stanley5249/tt-metal/releases/tag/v0.83.0-conda.5). Use [query](#query) to inspect an existing recording.
+Program times and [record](#record) need a TTNN build with the flight recorder, such as [TT-Metal v0.83.0-conda.5](https://github.com/Stanley5249/tt-metal/releases/tag/v0.83.0-conda.5). [query](#query) and [perfetto](perfetto.md) read a flight without them.
 
 ## Words of tt-pilot
 
@@ -12,6 +12,8 @@ The [Tenstorrent glossary](https://github.com/Stanley5249/tt-skills/blob/main/sk
 
 | Word | What it counts |
 | --- | --- |
+| Flight | One `run`, `compare` or `record` command. It has a number and keeps its recording. |
+| Moment | A part of a flight that is worth a look, such as its longest prefill. |
 | Benchmark step | One interval that the script times, a value in the `ms` array of its report. It can include host work and several replays, or none. |
 | Variant | A named set of edits to the base. An empty set gives an unchanged control. |
 | Run | One invocation of the benchmark on the base or a variant. |
@@ -25,6 +27,24 @@ The [Tenstorrent glossary](https://github.com/Stanley5249/tt-skills/blob/main/sk
 ## Run
 
 `tt-pilot run SCRIPT`, `-m MODULE` and `-c CODE` work like `python`. `--tree model/try1` runs the sources of another checkout. Open the card with `ttnn.open_mesh_device`, because `ttnn.open_device` only works with `--fresh`.
+
+## Look back at a flight
+
+tt-pilot numbers every `run`, `compare` and `record` on this machine, from any project.
+
+```sh
+tt-pilot record -- vllm serve MODEL     # says: flight 42
+tt-pilot log                            # lists the flights and the longest wait of each
+tt-pilot perfetto 42                    # opens the timeline at that wait
+tt-pilot query 42 requests              # answers a question with numbers
+tt-pilot diff 41 42                     # compares the steps of two flights
+```
+
+`log` also prints the address of a page with the same list, `http://127.0.0.1:9002`. There a click on a flight or on one of its waits opens the [timeline](perfetto.md). `log` and `perfetto` start this page in the background, and it ends after 12 hours without a visitor. Like the timeline, it only answers this machine. From another one, forward the port with `ssh -L 9002:127.0.0.1:9002 HOST`.
+
+Instead of a number, `latest` is the newest flight, and a path opens [a copied one](#folders-of-flights).
+
+A `run` or `compare` shows its longest wait only after you opened it once, because finding it takes some seconds. A `record` looks for it at the end.
 
 ## Compare changes
 
@@ -46,7 +66,7 @@ tt-pilot compare \
 
 ### Read the measurements
 
-The terminal prints a summary and the path to a JSON file in `artifacts/comparisons/` under the current directory. With `--json`, read the path from `artifact`.
+The terminal prints a summary and the path to `reports.json` in the folder of the flight. With `--json`, read the path from `artifact`.
 
 - `mean_ms` averages all reported durations for that case after warm-up. `fastest_run_ms` and `slowest_run_ms` are the means of single runs, so you can see how far apart the runs are.
 - `change_ms` estimates the change relative to the surrounding base runs. All steps count by default. To trim the lowest and highest 5% of step differences in each run, use `--trim-percent 5`. This affects the benchmark estimate and stopping rule. The means, saved samples and device breakdown keep all observations.
@@ -89,7 +109,7 @@ To check whether a gain holds in fresh processes, alternate the two versions wit
 
 ### Which programs changed
 
-With a flight recorder, `compare` also prints a summary of program times. The device recording is separate from the benchmark reports. Its path appears in the terminal or in the JSON field `note` when available.
+With a flight recorder, `compare` also prints a summary of program times.
 
 ```text
 variant  phase  trace  chip  clock_pct  program                  base_us  base_fastest_run_us  base_slowest_run_us  fastest_run_us  slowest_run_us  change_us
@@ -166,35 +186,34 @@ Give each case a unique name and use the same inputs and step count across varia
 
 Use a new process (`tt-pilot run --fresh`) for the final numbers of a record and for start-up time. TT-Metal's marker profiler must set up the device itself, so run `tt-pilot stop` first.
 
-## Recordings of the warm worker
+### What the worker records
 
-With a TTNN build that supports the flight recorder, the worker requests level 1 by default. Each command produces a `tt-pilot.command` event with its arguments, script exit code and variant. A comparison ID keeps interleaved runs separate. After upgrading, stop any older worker with `tt-pilot stop` so the next one records that ID. `tt-pilot query` lists the recordings, and `latest` is the newest.
+With a TTNN build that supports the flight recorder, the worker records every `run` and `compare` at level 1. Each run of a script is a `tt-pilot.command` event with its arguments, exit code and variant.
 
 | Variable | Meaning |
 | --- | --- |
 | `TT_PILOT_RECORD=0` | Do not record. `compare` then prints no program times. |
 | `TT_PILOT_RECORD=2` | Record at that [level](#record). Another level starts a new worker. |
-| `TT_PILOT_RECORDINGS_DIR` | The folder for recordings instead of `artifacts/recordings`. |
 | `TT_METAL_FLIGHT_RECORDER_READ` | [Read registers](#read-the-chips-registers) during every command. Changing it restarts the worker on the next command. |
 
-A recording takes up to 2 GB. tt-pilot keeps those of the last five workers in a folder. Rename one to keep it.
+A flight of the worker takes up to 2 GB. The command waits about 0.7 s at its end until the flight has all records.
 
 ## Record
 
-Use `record` for a server, a long run or a command that cannot run in the warm worker. `tt-pilot record -- COMMAND` sets the recorder's variables, runs the command and collects until it exits. Ctrl-C reaches the command, and the recording ends when the command does.
+Use `record` for a server, a long run or a command that cannot run in the warm worker. `tt-pilot record -- COMMAND` sets the recorder's variables, runs the command and collects until it exits. If the worker still has the card open, `record` closes it first. Ctrl-C reaches the command, and the recording ends when the command does.
 
 | Option | Use it to |
 | --- | --- |
 | `--level 2` | Also time what data movement kernels wait for, and keep the [marks](#look-inside-a-kernel) that you place in kernels. This makes kernels larger, so compare times at level 1. |
 | `--disk MB` | Set the collection budget, 4096 MiB by default. The collector removes older op records first, then older host events if needed. The query cache can take several GB more and is safe to delete. |
 | `--buffer MB` | Set the shared memory budget for core records per process. The default is 256 MiB. |
-| `--note TEXT` | Say what you changed and what you expect. `query` lists it. |
+| `--note TEXT` | Say what you changed and what you expect. `log` shows it. |
 
-A process that already records, or died before anyone collected, leaves its files in its `TT_METAL_FLIGHT_RECORDER` directory. `tt-pilot record --attach DIR` turns them into a recording. Use only one collector per directory. If a child outlives the recorded command, tt-pilot leaves its files in the reported directory. When the collector was killed and the recording still has its `spool` link, `tt-pilot record --attach artifacts/recordings/NAME` finishes that recording in place.
+A process that already records, or died before anyone collected, leaves its files in its `TT_METAL_FLIGHT_RECORDER` directory. `tt-pilot record --attach DIR` turns them into a flight. Use only one collector per directory. If a child outlives the recorded command, tt-pilot leaves its files in the reported directory. When the collector was killed and the folder of the flight still has its `spool` link, `tt-pilot record --attach FOLDER` finishes that flight in place.
 
 ### Where the numbers come from
 
-Start with `pixi run tt-pilot query NAME health`. The recorder can miss whole records. A missing row and a measured zero have different meanings.
+Start with `pixi run tt-pilot query 42 health`. The recorder can miss whole records. A missing row and a measured zero have different meanings.
 
 | Observation | How it gets there | What to enable |
 | --- | --- | --- |
@@ -264,7 +283,7 @@ If one chip stops answering, its reader ends and the others continue. `health` t
 ### Servers
 
 ```sh
-tt-pilot record --name server -- vllm serve MODEL
+tt-pilot record -- vllm serve MODEL
 ```
 
 Ask questions from another terminal while it runs. A live run is folded in memory each time, so questions take longer than after the run.
@@ -287,7 +306,7 @@ One op can hide a whole pipeline, such as a program that reads weights, multipli
 FLIGHT_POINT(1);  // keeps the time since the op began
 ```
 
-The kernels of a core share the ten numbers, so give each place its own. `query NAME "marks(per := 'scope')"` prints the least, the mean and the most of the cores that set each mark. Without the recorder, or at level 1, the marks compile to nothing. A TTNN build without the recorder does not know them, so take them out before you commit. Marks hold sums and last moments. For the order of events inside a kernel, use TT-Metal's marker profiler with Tracy.
+The kernels of a core share the ten numbers, so give each place its own. `query 42 "marks(per := 'scope')"` prints the least, the mean and the most of the cores that set each mark. Without the recorder, or at level 1, the marks compile to nothing. A TTNN build without the recorder does not know them, so take them out before you commit. Marks hold sums and last moments. For the order of events inside a kernel, use TT-Metal's marker profiler with Tracy.
 
 ### Name parts of a model
 
@@ -317,13 +336,13 @@ A process without TTNN, such as a load generator, can append JSON lines to `<pid
 
 ## Query
 
-`tt-pilot query NAME` lists every table, view and macro with the question that it answers. The view `help` also says how to read each answer. `tt-pilot query NAME VIEW` prints one, and `tt-pilot query NAME "SELECT ..."` runs any SQL of [DuckDB](https://duckdb.org/docs/stable/sql/introduction).
+`tt-pilot query 42` lists every table, view and macro with the question that it answers. The view `help` also says how to read each answer. `tt-pilot query 42 VIEW` prints one, and `tt-pilot query 42 "SELECT ..."` runs any SQL of [DuckDB](https://duckdb.org/docs/stable/sql/introduction).
 
 ```sh
-tt-pilot query NAME "help WHERE name = 'costs'"
-tt-pilot query NAME costs --columns
-tt-pilot query NAME "columns WHERE meaning ILIKE '%semaphore%'"
-tt-pilot query NAME - <<'SQL'
+tt-pilot query 42 "help WHERE name = 'costs'"
+tt-pilot query 42 costs --columns
+tt-pilot query 42 "columns WHERE meaning ILIKE '%semaphore%'"
+tt-pilot query 42 - <<'SQL'
 SELECT label, round(sum(own_ns) / 1e6, 1) AS ms
 FROM ops WHERE trace IS NULL GROUP BY label ORDER BY ms DESC LIMIT 5
 SQL
@@ -344,9 +363,9 @@ SQL
 The macros take named arguments. They look at the costliest trace on chip 0 unless you pass `on_chip := 1` or `of_trace := 4`. `costs` groups by `per := 'op'`, `'label'`, `'scope'` or `'program'`.
 
 ```sh
-tt-pilot query NAME "costs(per := 'scope', on_chip := 1) ORDER BY gap_us DESC"
-tt-pilot query NAME "SELECT label, avg(ns) FROM ops WHERE scope LIKE 'layer 3%' GROUP BY label"
-tt-pilot query NAME "DESCRIBE ops"
+tt-pilot query 42 "costs(per := 'scope', on_chip := 1) ORDER BY gap_us DESC"
+tt-pilot query 42 "SELECT label, avg(ns) FROM ops WHERE scope LIKE 'layer 3%' GROUP BY label"
+tt-pilot query 42 "DESCRIBE ops"
 ```
 
 ```python
@@ -371,9 +390,9 @@ with open_recording("server") as db:
 `limit_by` is a label from rules of thumb. `costs` prints only the most common one. `limits` prints all of them beside the shares that decide them, and takes other thresholds for that query. `help` explains each threshold.
 
 ```sh
-tt-pilot query NAME "limits(per := 'label')"
-tt-pilot query NAME "limits(per := 'label', math_min := 0.4)"
-tt-pilot query NAME "help WHERE name = 'limits'"
+tt-pilot query 42 "limits(per := 'label')"
+tt-pilot query 42 "limits(per := 'label', math_min := 0.4)"
+tt-pilot query 42 "help WHERE name = 'limits'"
 ```
 
 The waits are NULL at level 1. A wait of 0 can also be one that was too short to count. Each time of a core is rounded down to its resolution, and `resolution_cycles` in `ops` is the coarsest one of the op's cores. It is 1 for ops shorter than 65,536 cycles and 256 for one of 10 million.
@@ -395,17 +414,17 @@ Dispatch sends a program's binaries while the one before it still runs, as long 
 
 **Find the core that decides.** An op waits for its last core on either chip, so spare time on average is not enough. `op_cores(PROGRAM)` lists what each core did, last to finish first. At level 2 it also has the time that the two data movement kernels ran and waited. One Wormhole DRAM bank gives at most 24 GB/s to all its readers together, so a core that already reads near that rate cannot take more.
 
-### Compare two recordings
+### Compare two flights
 
 Use this for servers and other runs that `tt-pilot compare` cannot repeat. It lists differences and gives no verdict, because no two runs of a server take the same steps.
 
 ```sh
-tt-pilot compare --recordings a1,a2,a3 b1,b2,b3 --chip 1 --by label
+tt-pilot diff 41,43,45 42,44,46 --chip 1 --by label
 ```
 
-Name several recordings per side when you can. `spread_us` then shows how far apart those of one side are, so you can see whether a change is larger. Servers also differ between starts, so compare two unchanged runs first.
+Name several flights per side when you can. `spread_us` then shows how far apart those of one side are, so you can see whether a change is larger. Servers also differ between starts, so compare two unchanged runs first.
 
-For a benchmark that you can repeat, use `tt-pilot compare` without `--recordings`. It compares the same steps on both sides and judges them by how much the base varies.
+For a benchmark that you can repeat, use `tt-pilot compare`. It compares the same steps on both sides and judges them by how much the base varies.
 
 `change_us` is the time that an op owns plus the gap before it, so the rows of a chip add up to the step. Read both chips. If one chip gets slower, the other one waits for it at the next exchange, and the loss then shows up in an op that you did not touch. The times of an op are empty when its records were lost, because the op may still have run.
 
@@ -414,7 +433,7 @@ For a benchmark that you can repeat, use `tt-pilot compare` without `--recording
 Find the request with the longest time to first token and inspect its longest waits.
 
 ```sh
-pixi run tt-pilot query NAME "SELECT step, wait_ms, chip, replay, complete, sent, ops, slow_op FROM request_steps WHERE request = (SELECT arg_max(request, ttft_ms) FROM requests) ORDER BY wait_ms DESC NULLS LAST LIMIT 5"
+pixi run tt-pilot query 42 "SELECT step, wait_ms, chip, replay, complete, sent, ops, slow_op FROM request_steps WHERE request = (SELECT arg_max(request, ttft_ms) FROM requests) ORDER BY wait_ms DESC NULLS LAST LIMIT 5"
 ```
 
 Read one step at a time. The same wait appears on several rows when a step runs on several chips or submits several replays. The work can serve multiple requests. Do not sum these waits or charge the entire step to one request.
@@ -426,7 +445,7 @@ Read one step at a time. The same wait appears on several rows when a step runs 
 ### Inspect startup
 
 ```sh
-pixi run tt-pilot query NAME startup
+pixi run tt-pilot query 42 startup
 ```
 
 Read `whole` first. A server window ends at warm-up completion, falling back to the first replay submission or recording end. A warm worker has one window per command, including execution. `open chips` covers time from recording start to the first chip opening, including earlier host setup.
@@ -482,10 +501,10 @@ Every event has a name, a thread, a start, up to four numbers `a` to `d` and a t
 | `request.scheduled` | instant | slot, prompt tokens, computed tokens, known tokens | request id |
 | `request.preempted`, `request.released` | instant |  | request id |
 
-## Recording folders
+## Folders of flights
 
-Each recording is a folder `artifacts/recordings/<time>-<name>/`. [Design](design.md#layout-of-a-recording) lists its files. tt-pilot never changes a finished recording. It only adds the `evidence-*.duckdb` file, which you may delete.
+Each flight is a folder `~/.local/state/tt-pilot/flights/NUMBER/`, or below `$XDG_STATE_HOME`. [Design](design.md#layout-of-a-flight) lists its files. tt-pilot never changes the records of a finished flight. It only adds `cache-*` and `trace-*` files, which you may delete.
 
-To share a recording, omit `evidence-*` caches and review request IDs, paths and environment variables first. The first query rebuilds the cache at its new location.
+tt-pilot deletes a flight that nobody opened for three days when another one starts. To keep one, copy its folder and open it by path, such as `tt-pilot query ~/slow-prefill requests`.
 
-Delete a folder to delete its recording.
+To share a flight, omit the `cache-*` and `trace-*` files and review request IDs, paths and environment variables first. The first query builds the cache again.

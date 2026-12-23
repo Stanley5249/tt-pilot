@@ -1,28 +1,29 @@
 # Timeline in Perfetto
 
-`tt-pilot perfetto` shows a recording on one time axis: what each request waited for, what the host did, and what every Tensix core ran. Use it to find where time went. Use [`tt-pilot query`](usage.md#query) when you know the question and want a number.
+`tt-pilot perfetto` shows a [flight](usage.md#look-back-at-a-flight) on one time axis: what each request waited for, what the host did, and what every Tensix core ran. Use it to find where time went. Use [`tt-pilot query`](usage.md#query) when you know the question and want a number.
 
 ```sh
-tt-pilot perfetto                                # the latest recording
-tt-pilot perfetto NAME --from 31.4 --to 32.6     # a part, in seconds after the first event
+tt-pilot perfetto                              # the latest flight
+tt-pilot perfetto 42 --from 31.4 --to 32.6     # a part, in seconds of the flight
 ```
 
-The command prints a link to a page on port 9001 of this machine. The page opens the recording in [Perfetto](https://ui.perfetto.dev) inside your browser and does not upload it. Press Ctrl-C when the page has loaded.
+The command prints a link such as `http://127.0.0.1:9002/42`. The page opens the flight in [Perfetto](https://ui.perfetto.dev) inside your browser and does not upload it. The link works as long as the flight exists, and `All flights` leads to the list.
 
-If your browser runs on another machine, forward the port first. Any free local port works, such as `ssh -L 49001:127.0.0.1:9001 HOST` and then `http://127.0.0.1:49001`.
+If your browser runs on another machine, forward the port first. Any free local port works, such as `ssh -L 49002:127.0.0.1:9002 HOST` and then `http://127.0.0.1:49002`.
 
 ## Overview and parts
 
 A part with up to 4 million ops on cores shows each of them. That is a few seconds of serving. Perfetto needs about half a minute and 4 GB of memory for the largest part.
 
-A longer part becomes an overview. It keeps the requests, engine steps, replays, layers and host events, but replaces the ops with the mean use of each core. The command tells you when this happens. Find the interesting moment in the overview, read its time on the axis, and open that part with `--from` and `--to`. The times are the same in both.
+A longer part becomes an overview. It keeps the requests, engine steps, replays, layers and host events, but replaces the ops with the mean use of each core. The page tells you when this happens. To see the ops of one step, click it in `engine steps` or `replays` and then its link `open_this_part`. You can also read a time on the axis and use `--from` and `--to`. All times count from the start of the flight, here and in `query`.
 
-If the recording has requests, the page starts at the first one. The startup is to the left of it.
+A whole flight opens at its slowest moment, which is the longest single wait of a request. Without requests it is the step that was latest compared with the usual ones of its trace. `tt-pilot query 42 moments` lists the longest wait for each reason.
 
 ## Tracks
 
 | Group | Tracks |
 | --- | --- |
+| `flight` | the command, from its start to its end |
 | `engine PID` | engine steps, one track per request in the order of arrival, and the scheduler's counters |
 | `host process PID` | [host events](usage.md#host-events) and calls of ops, one track per thread, with the memory and CPU use of the process |
 | `chip N` | replays, ops inside their layers, background ops, missing records, and counters |
@@ -136,6 +137,6 @@ Four people chat with a model, and one of them sees the text stop for a third of
 - The clocks of a chip and the host differ by up to `error_us` in the details. Perfetto points an arrow to the slice that starts later, so an arrow inside this error can point backwards.
 - Slices are cut at the ends of the part. Their details still describe all of them.
 - Perfetto draws a counter flat until its next value. A track named `missing ...` marks the times without values or records, so look there before you trust a flat line or an idle chip.
-- Run `tt-pilot query NAME health` to see whether the recording lost data.
+- Run `tt-pilot query 42 health` to see whether the flight lost data.
 
 The same data is in the views `timeline`, `token_times`, `arrows`, `counters` and `chip_use` and the macros `core_times` and `core_use`. An op with its own kernels is called `routed_compute` here and `generic:routed_compute` there.

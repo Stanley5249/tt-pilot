@@ -9,7 +9,7 @@ import pytest
 from conftest import Op, Process, ask, collect, empty_process, rows, workload
 
 from tt_pilot.cli import columns, main
-from tt_pilot.evidence import open_evidence, open_window
+from tt_pilot.evidence import open_evidence
 from tt_pilot.programs import by_command, compare
 from tt_pilot.recording import Recording
 
@@ -301,9 +301,10 @@ def test_perfetto_holds_what_overlaps_the_window(process: Process) -> None:
         ("Op2", 3),
         ("decode", 1),
         ("model.execute", 1),
+        ("record test", 1),  # the flight, which holds every part
         ("replay of trace 0", 1),
     ]
-    assert ("thread_name", 6) in rows(db, shown.format("M"))
+    assert ("thread_name", 7) in rows(db, shown.format("M"))
 
 
 def test_span_selects_the_ops_it_sent(process: Process) -> None:
@@ -442,7 +443,7 @@ def test_compare_shows_the_spread_of_a_side_beside_the_change(tmp_path: Path) ->
     for number, cycles in enumerate((500, 600, 900)):
         other = empty_process(tmp_path / str(number))
         workload(other, step(1, 10_000, cycles, 500))
-        dbs.append(open_evidence(collect(other, str(number))))
+        dbs.append(open_evidence(collect(other)))
     found = compare(dbs[:1], dbs[2:], by="label")
     assert [(row["name"], row["change_us"], row["spread_us"]) for row in found] == [
         ("step", 0.4, None),
@@ -483,7 +484,7 @@ def test_compare_tells_an_unread_op_from_a_removed_one(
             other.capture(program, f"Op{program}DeviceOperation")
         for ops in steps:
             other.replay(ops[:1], records=4 if name == "unread" else None)
-        rows = compare([before], [open_evidence(collect(other, name))], by=by)
+        rows = compare([before], [open_evidence(collect(other))], by=by)
         found.append(next(row for row in rows if "2" in row["name"]))
     assert [(row["new_us"], row["change_us"]) for row in found] == [(None, None), (0, -0.6)]
 
@@ -494,9 +495,7 @@ type Replay = tuple[int, dict[int, int], bool]
 """A trace, the cycles of each program in it, and whether its records arrived."""
 
 
-def run_command(
-    process: Process, variant: str, number: int, comparison: int = 0, **phases: list[Replay]
-) -> None:
+def run_command(process: Process, variant: str, number: int, **phases: list[Replay]) -> None:
     """Record one command of a warm worker. The phase `unnamed` has no name."""
     commands = process.written.get("commands", 0)
     process.written["commands"] = commands + 1
@@ -514,9 +513,7 @@ def run_command(
         at += 50_000
         if phase != "unnamed":
             process.event("tt-pilot.phase", entered, at, text=phase)
-    text = json.dumps(
-        {"variant": variant, "round": number, "code": 0, "comparison": str(comparison)}
-    )
+    text = json.dumps({"variant": variant, "round": number, "code": 0})
     process.event("tt-pilot.command", begin, at + 10_000, text=text)
 
 
@@ -528,12 +525,12 @@ def programs(process: Process, *labels: str, trace: int | None = None) -> None:
 
 
 def explain(process: Process, **rounds: range) -> tuple[list[tuple[object, ...]], list[str]]:
-    found, withheld = by_command(open_evidence(collect(process)), 0, rounds)
+    found, withheld = by_command(open_evidence(collect(process)), rounds)
     names = ("variant", "phase", "program", "change_us")
     return [tuple(row[name] for name in names) for row in found], withheld
 
 
-def test_a_breakdown_adds_up_to_the_step(process: Process, tmp_path: Path) -> None:
+def test_a_breakdown_adds_up_to_the_step(process: Process) -> None:
     programs(process, "A", "B", "C", trace=0)
     # The base's first run compiles and is left out. B gets slower, and C goes.
     for variant, number, b, c in [
@@ -541,15 +538,11 @@ def test_a_breakdown_adds_up_to_the_step(process: Process, tmp_path: Path) -> No
     ]:  # fmt: skip
         ran = {1: 5000, 2: b} | ({3: c} if c else {})
         run_command(process, variant, number, decode=[(0, ran, True)] * 3)
-    recording = collect(process)
-    # The window holds every file here, because all of them were written after time 0.
-    (tmp_path / "window").mkdir()
-    for db in (open_evidence(recording), open_window(recording, 0, tmp_path / "window")):
-        moved, withheld = by_command(db, 0, {"v": range(1, 3)})
-        assert {row["program"]: row["change_us"] for row in moved} == {
-            "step": 0, "B": 2, "C": -2, "A": 0,
-        }  # fmt: skip
-        assert withheld == []
+    moved, withheld = by_command(open_evidence(collect(process)), {"v": range(1, 3)})
+    assert {row["program"]: row["change_us"] for row in moved} == {
+        "step": 0, "B": 2, "C": -2, "A": 0,
+    }  # fmt: skip
+    assert withheld == []
 
 
 def test_identical_code_never_shows_a_change(process: Process) -> None:
@@ -566,7 +559,7 @@ def test_identical_code_never_shows_a_change(process: Process) -> None:
     db = open_evidence(collect(process))
     answered = 0
     for first in range(1, 6):
-        moved, withheld = by_command(db, 0, {"v": range(first, first + 2)})
+        moved, withheld = by_command(db, {"v": range(first, first + 2)})
         assert all(row["change_us"] == 0 for row in moved)
         answered += len(withheld) < 2
     assert rows(db, "SELECT count(*) > 5 FROM steps WHERE NOT complete") == [(True,)]
@@ -584,7 +577,7 @@ def test_runs_that_the_disk_limit_removed_do_not_hide_the_others(
     recording = collect(process)
     recording.dropped["records"] = 100
     recording.save()
-    moved, withheld = by_command(open_evidence(recording), 0, {"v": range(1, 4)})
+    moved, withheld = by_command(open_evidence(recording), {"v": range(1, 4)})
     if gone == 1:
         assert {row["program"]: row["change_us"] for row in moved} == {
             "step": 2, "A": 2,
@@ -641,7 +634,7 @@ def test_the_base_shows_how_much_a_program_varies(process: Process) -> None:
     for number, cycles in enumerate((10_000, 11_000, 10_000, 11_000), start=1):
         run_command(process, "base", number, decode=[(0, {1: cycles}, True)] * 3)
     run_command(process, "v", 0, decode=[(0, {1: 11_000}, True)] * 3)
-    found, withheld = by_command(open_evidence(collect(process)), 0, {"v": range(1, 5)})
+    found, withheld = by_command(open_evidence(collect(process)), {"v": range(1, 5)})
     assert not withheld
     assert found[1]["change_us"] == 0.5
     assert (found[1]["base_fastest_run_us"], found[1]["base_slowest_run_us"]) == (10, 11)
@@ -672,7 +665,7 @@ def test_a_comparison_shows_that_the_clock_changed(process: Process) -> None:
     process.capture(1, "AOperation")
     for variant, number in (("base", 0), ("base", 1), ("base", 2), ("v", 0)):
         run_command(process, variant, number, decode=[(0, {1: 50_000}, True)] * 2)
-    moved, _ = by_command(open_evidence(collect(process)), 0, {"v": range(1, 3)})
+    moved, _ = by_command(open_evidence(collect(process)), {"v": range(1, 3)})
     assert {(row["program"], row["clock_pct"], row["change_us"]) for row in moved} == {
         ("step", -9.09, 5), ("A", -9.09, 5),
     }  # fmt: skip
@@ -708,9 +701,9 @@ def test_a_moved_recording_gives_the_same_answers(process: Process, tmp_path: Pa
     before = rows(open_evidence(recording), query)
     moved = tmp_path / "elsewhere"
     shutil.copytree(recording.path, moved)
-    assert [file.name for file in moved.glob("evidence-*")]
+    assert [file.name for file in moved.glob("cache-*")]
     assert rows(open_evidence(Recording.load(moved / "run.json")), query) == before
-    assert len(list(moved.glob("evidence-*"))) == 1  # the copied cache named the old path
+    assert len(list(moved.glob("cache-*"))) == 1  # the copied cache named the old path
 
 
 def test_startup_counts_overlapping_parts_once(process: Process) -> None:
@@ -766,7 +759,7 @@ def test_an_op_on_several_chip_ranges_takes_the_widest_program_with_the_lowest_n
 
 
 def ask_built(recording: Recording) -> list[tuple[object, ...]]:
-    for old in recording.path.glob("evidence-*"):
+    for old in recording.path.glob("cache-*"):
         old.unlink()
     db = open_evidence(recording)
     try:
@@ -852,14 +845,3 @@ def test_resumed_prefill_waits_for_output_tokens_already_known(process: Process)
     db = open_evidence(collect(process))
     assert rows(db, "SELECT ready_ns FROM tokens ORDER BY step") == [(4,), (None,), (10,)]
     assert rows(db, "SELECT output FROM requests") == [(2,)]
-
-
-def test_overlapping_comparisons_do_not_share_base_runs(process: Process) -> None:
-    programs(process, "A", trace=0)
-    run_command(process, "base", 1, decode=[(0, {1: 5000}, True)] * 3)
-    run_command(process, "base", 1, comparison=1, decode=[(0, {1: 9000}, True)] * 3)
-    run_command(process, "v", 0, decode=[(0, {1: 7000}, True)] * 3)
-    run_command(process, "base", 2, decode=[(0, {1: 5000}, True)] * 3)
-    found, withheld = explain(process, v=range(1, 3))
-    assert not withheld
-    assert ("v", "decode", "A", 2) in found

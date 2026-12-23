@@ -1,28 +1,59 @@
-"""Recording folders: where a recording lives, and what it says about itself."""
+"""Flights and their recordings: where they live, and what they say about themselves.
 
+A flight is one command of a user: ``run``, ``compare`` or ``record``. All flights of this machine share one folder and one
+count, so a number finds a flight from any project.
+"""
+
+import contextlib
 import json
 import os
+import shlex
+import shutil
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Self
+from typing import Any, Self
 
 from tt_pilot.client import alive
 
 SECRET = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 
 
-def recordings_root() -> Path:
-    """Return the folder that holds all runs."""
-    return Path(os.environ.get("TT_PILOT_RECORDINGS_DIR", "artifacts/recordings")).expanduser()
+IDLE_DAYS = 3  # after which a flight goes
+
+
+def state() -> Path:
+    """Return the folder of what tt-pilot keeps on this machine."""
+    root = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
+    return Path(root) / "tt-pilot"
+
+
+def flights() -> list[Path]:
+    """Return the folders of all flights, the newest last."""
+    return sorted((state() / "flights").glob("[0-9]*"), key=lambda path: int(path.name))
+
+
+def expire() -> None:
+    """Delete the flights that nobody opened for some days. The newest one stays, because the next number follows it."""
+    oldest = time.time() - IDLE_DAYS * 86400
+    for path in flights()[:-1]:
+        with contextlib.suppress(LookupError, OSError):  # another version may have written it
+            if Recording.load(path / "run.json").status == "running":
+                continue
+        # Opening a flight writes its cache, so the folder changes.
+        if path.exists() and path.stat().st_mtime < oldest:
+            shutil.rmtree(path, ignore_errors=True)
 
 
 @dataclass
 class Recording:
-    """One recording on disk. Every field but ``path`` is in its run.json."""
+    """One flight and what was recorded of it. Every field but ``path`` is in its run.json."""
 
     path: Path
+    kind: str = "record"
+    """The subcommand, or ``worker`` for what a worker recorded and no flight has yet."""
     command: list[str] = field(default_factory=list)
+    directory: str = field(default_factory=lambda: str(Path.cwd()))
     note: str = ""
     level: int = 1
     disk_mb: int = 0
@@ -36,15 +67,27 @@ class Recording:
     environment: dict[str, str] = field(default_factory=dict)
     dropped: dict[str, int] = field(default_factory=dict)
     """Rows that the disk limit removed from each stream."""
+    result: str = ""
+    """What a comparison found."""
+    moments: list[dict[str, Any]] = field(default_factory=list)
+    """The view ``moments``, the slowest one first. A flight has them once its cache is built."""
 
     @classmethod
-    def create(cls, command: list[str], *, name: str, note: str, level: int, disk_mb: int) -> Self:
-        """Make an empty recording folder."""
-        ending = f"-{name}" if name else ""
-        while (path := recordings_root() / f"{time.strftime('%Y%m%d-%H%M%S')}{ending}").exists():
-            time.sleep(0.1)  # another one began in this second
-        recording = cls(path, command, note, level, disk_mb)
-        recording.path.mkdir(parents=True)
+    def create(
+        cls, kind: str, command: list[str], *, note: str = "", level: int, disk_mb: int
+    ) -> Self:
+        """Begin a flight with the next number."""
+        expire()
+        (state() / "flights").mkdir(mode=0o700, parents=True, exist_ok=True)
+        number = int(paths[-1].name) + 1 if (paths := flights()) else 1
+        while True:
+            path = state() / "flights" / str(number)
+            try:
+                path.mkdir()
+                break
+            except FileExistsError:  # another flight began just now
+                number += 1
+        recording = cls(path, kind, command, note=note, level=level, disk_mb=disk_mb)
         recording.environment = {
             key: value
             for key, value in sorted(os.environ.items())
@@ -55,17 +98,16 @@ class Recording:
 
     @classmethod
     def find(cls, name: str = "latest") -> Self:
-        """Resolve a path, a folder name, a unique part of one, or ``latest``."""
-        if (direct := Path(name) / "run.json").is_file():
-            return cls.load(direct)
-        files = sorted(recordings_root().glob("*/run.json"))
-        matches = files[-1:] if name == "latest" else [f for f in files if name in f.parent.name]
-        if len(matches) != 1:
-            recent = ", ".join(f.parent.name for f in (matches or files)[-8:]) or "none"
-            raise LookupError(
-                f"{name!r} matches {len(matches)} runs in {recordings_root()}; recent: {recent}"
-            )
-        return cls.load(matches[0])
+        """Resolve the number of a flight, ``latest``, or the path of a copied one."""
+        paths = flights()
+        found = {path.name: path for path in paths}
+        if name == "latest" and paths:
+            return cls.load(paths[-1] / "run.json")
+        path = found.get(name, Path(name))
+        if not (path / "run.json").is_file():
+            recent = ", ".join(path.name for path in paths[-8:]) or "none"
+            raise LookupError(f"no flight {name}, the newest are: {recent}")
+        return cls.load(path / "run.json")
 
     @classmethod
     def load(cls, file: Path) -> Self:
@@ -81,6 +123,19 @@ class Recording:
         temporary = self.path / "run.json.tmp"
         temporary.write_text(json.dumps(content, indent=2) + "\n", newline="\n")
         temporary.replace(self.path / "run.json")
+
+    @property
+    def headline(self) -> str:
+        """What to look at first."""
+        if self.result or not self.moments:
+            return self.result
+        slowest = self.moments[0]
+        return f"{slowest['what']} {slowest['ms']:,.1f} ms at {slowest['at_s']:.2f} s"
+
+    @property
+    def title(self) -> str:
+        """The command as the user typed it."""
+        return shlex.join([self.kind, *self.command])
 
     @property
     def status(self) -> str:

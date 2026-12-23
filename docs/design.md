@@ -107,20 +107,24 @@ The collector reads the column descriptions and copies each finished file to Par
 
 See [why capture uses separate files](decisions.md#keep-live-recordings-in-parts) for the single-file alternatives.
 
+A warm worker runs the commands of many flights, and one collector follows it. The collector writes to a folder of its own. When a flight ends, or a command of another flight begins, it copies all rows up to that moment and [moves the files](../src/tt_pilot/handover.py) to the flight. Each row therefore belongs to exactly one flight. If the worker dies, the flight that was running gets the rest. An `-empty` file names the columns of a stream and the number of the first row that the flight may have, so a query can tell a lost row from one of an earlier flight.
+
 DuckDB reads Parquet directly. The first query after a run builds a DuckDB cache for derived results so repeated queries can skip the work of combining cores into operations. Its name depends on the run, SQL and DuckDB version. Keep the original recording to apply new analysis to old data. The cache alone cannot replace the raw records or a hang report.
 
-## Layout of a recording
+## Layout of a flight
 
-| Path                      | Contents                                                            |
-| ------------------------- | ------------------------------------------------------------------- |
-| `records/`, `replays/`    | Per-core operations and per-chip trace executions                   |
-| `events/`, `captures/`    | Host events, with events during trace capture kept separately       |
-| `clocks/`, `telemetry/`   | Clock samples and reader counters                                   |
-| `readings/`               | Words that the host read from registers, with the time of each read |
-| `definitions/<pid>.jsonl` | Strings, operations, chips and registers referenced by ID           |
-| `events/<pid>.jsonl`      | Events from processes without TTNN and from the collector           |
-| `run.json`                | Command, environment, outcome, collection costs and deletion counts |
-| `hang/`                   | Timeout report and raw tt-triage output                             |
-| `evidence-<hash>.duckdb`  | Rebuildable query cache                                             |
+| Path | Contents |
+| --- | --- |
+| `records/`, `replays/` | Per-core operations and per-chip trace executions |
+| `events/`, `captures/` | Host events, with events during trace capture kept separately |
+| `clocks/`, `telemetry/` | Clock samples and reader counters |
+| `readings/` | Words that the host read from registers, with the time of each read |
+| `definitions/<pid>.jsonl` | Strings, operations, chips and registers referenced by ID |
+| `events/<pid>.jsonl` | Events from processes without TTNN and from the collector |
+| `run.json` | Command, environment, outcome, longest waits, collection costs and deletion counts |
+| `reports.json` | What the benchmark reported to `compare` |
+| `hang/` | Timeout report and raw tt-triage output |
+| `cache-<hash>.duckdb` | Rebuildable query cache |
+| `trace-<hash>.json.gz` | Rebuildable timeline for Perfetto |
 
 When a chip stops answering, keep reading the others. Save the observed waits and which chips answered before any reset. A wait identifies where progress stopped. Establishing the cause takes a separate investigation.

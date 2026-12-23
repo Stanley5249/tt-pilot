@@ -259,8 +259,8 @@ class Comparison:
             )
         )
 
-    def save(self, argv: list[str], rounds: int) -> Path:
-        """Save the evidence outside the temporary source copies before device analysis."""
+    def save(self, folder: Path, argv: list[str], rounds: int) -> Path:
+        """Save the reports outside the temporary source copies before device analysis."""
         reasons = {}
         for tried in self.tried:
             if tried.error:
@@ -283,18 +283,9 @@ class Comparison:
             "runs": self.history,
             "stopped": reasons,
         }
-        directory = Path("artifacts/comparisons")
-        directory.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            dir=directory,
-            prefix=time.strftime("%Y%m%d-%H%M%S-"),
-            suffix=".json",
-            delete=False,
-            newline="\n",
-        ) as file:
-            json.dump(data, file)
-            return Path(file.name)
+        file = folder / "reports.json"
+        file.write_text(json.dumps(data), newline="\n")
+        return file
 
     def rows(self) -> list[dict[str, Any]]:
         """One row per variant and case."""

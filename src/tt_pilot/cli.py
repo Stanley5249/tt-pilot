@@ -1,4 +1,4 @@
-"""The tt-pilot command: run, compare, record, query, perfetto and stop."""
+"""The tt-pilot command."""
 
 import argparse
 import contextlib
@@ -6,33 +6,34 @@ import json
 import os
 import re
 import sys
-import tempfile
 import time
+from collections.abc import Generator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import duckdb
 
-from tt_pilot import client, hang, perfetto
+from tt_pilot import client, hang, perfetto, server
 from tt_pilot.compare import Comparison
 from tt_pilot.compare import __doc__ as compare_help
 from tt_pilot.decide import NOISE_PERCENT, Least
-from tt_pilot.evidence import open_evidence, open_recording, open_window
+from tt_pilot.evidence import open_evidence, open_recording
+from tt_pilot.handover import hand_over
 from tt_pilot.programs import by_command
 from tt_pilot.programs import compare as compare_recordings
-from tt_pilot.record import BUFFER_MB, attach, flush, record
-from tt_pilot.recording import Recording, recordings_root
+from tt_pilot.record import BUFFER_MB, attach, record
+from tt_pilot.recording import Recording, flights, state
 from tt_pilot.variants import EditError, Variant, grid
-from tt_pilot.worker import COMPARISON
 
 DISK_MB = 4096  # five minutes of a busy server
 FAIR = 95  # percent of the records below which averages may mislead
+LOG_ROWS = 20
 type Rows = list[dict[str, Any]]
 
 LIST = """
 SELECT if(len(parameters) > 0, name || '(' || array_to_string(parameters, ', ') || ')', name) AS name, question FROM help"""
-RECORDING_HELP = "path, name, part of a name, or latest"
+FLIGHT_HELP = "number, latest, or the path of a copied flight"
 
 
 # -- output ------------------------------------------------------------------------------------
@@ -109,8 +110,7 @@ def show(rows: Rows, args: argparse.Namespace) -> None:
 
 
 def _report(recording: Recording) -> None:
-    """Say where a recording is and what is wrong with it. The command's own exit code matters more."""
-    print(f"tt-pilot: {recording.path} ({recording.size() / 2**20:.1f} MB)", file=sys.stderr)
+    """Say what a flight shows first and what is wrong with it. The command's own exit code matters more."""
     try:
         for row in fetch(open_evidence(recording), "health WHERE level <> 'ok'"):
             print(
@@ -119,6 +119,8 @@ def _report(recording: Recording) -> None:
             )
     except (LookupError, duckdb.Error) as error:
         print(f"tt-pilot: bad: {str(error).splitlines()[0]}", file=sys.stderr)
+    slowest = f", slowest: {recording.headline}" if recording.headline else ""
+    client.say(f"flight {recording.path.name}, {recording.size() / 2**20:.1f} MB{slowest}")
 
 
 # -- commands ----------------------------------------------------------------------------------
@@ -140,15 +142,35 @@ def _run(args: argparse.Namespace) -> int:
         client.stop()
         os.environ.update(env)
         os.execv(sys.executable, [sys.executable, *argv])  # noqa: S606
-    return client.run(argv, args.timeout, env).code
+    with _flight("run", argv) as flight:
+        flight.exit_code = client.run(argv, args.timeout, env, flight=flight.path).code
+    return flight.exit_code
+
+
+@contextlib.contextmanager
+def _flight(kind: str, argv: list[str]) -> Generator[Recording]:
+    """Begin a flight of the warm worker, and give it its records at the end."""
+    flight = Recording.create(
+        kind, argv, level=client.record_level(), disk_mb=client.RECORD_DISK_MB
+    )
+    try:
+        yield flight
+    finally:
+        flight.exit_code = 1 if flight.exit_code is None else flight.exit_code
+        flight.ended_ns = time.monotonic_ns()
+        flight.save()
+        if folder := client.recorder().get("folder"):
+            try:
+                hand_over(Path(folder))
+            except LookupError as error:
+                client.say(str(error))
+        client.say(f"flight {flight.path.name}")
 
 
 def _compare(args: argparse.Namespace) -> int:
-    if args.recordings:
-        return _compare_recordings(args)
     argv = args.argv[args.argv[:1] == ["--"] :]
     if not argv:
-        raise LookupError("nothing to run: give -- SCRIPT ARGUMENTS, or --recordings BASE NEW")
+        raise LookupError("nothing to run: give -- SCRIPT ARGUMENTS")
     least = replace(args.least, noise_percent=args.noise_percent)
     rounds = least.rounds(args.rounds)
     variants = [Variant(name, tuple(edits)) for name, *edits in args.tries]
@@ -160,11 +182,11 @@ def _compare(args: argparse.Namespace) -> int:
             return client.run(
                 argv,
                 limit,
-                env | {COMPARISON: str(since_ns)},
+                env,
                 (folder, file.fileno(), file.fileno()),
+                flight.path,
             )
 
-    since, since_ns = time.time_ns(), time.monotonic_ns()
     comparison = Comparison(
         args.tree.resolve(),
         one,
@@ -173,22 +195,26 @@ def _compare(args: argparse.Namespace) -> int:
         args.trim_percent,
         tolerance=args.tolerance,
     )
-    try:
-        comparison.go(variants, rounds)
-    finally:
-        os.close(folder)
-    artifact = comparison.save(argv, rounds)
+    with _flight("compare", argv) as flight:
+        try:
+            comparison.go(variants, rounds)
+        finally:
+            os.close(folder)
+        artifact = comparison.save(flight.path, argv, rounds)
+        flight.exit_code = int(any(t.error for t in (comparison.base, *comparison.tried)))
+        rows = comparison.rows()
+        flight.result = _summary(rows)
     print(f"tt-pilot: benchmark reports in {artifact}", file=sys.stderr, flush=True)
-    rows = comparison.rows()
     seconds = time.monotonic() - comparison.started
     beside = {
         tried.name: comparison.base_rounds(tried) for tried in comparison.tried if not tried.error
     }
-    moved, withheld, note = _programs(since, since_ns, {} if comparison.base.error else beside)
+    moved, withheld, note = _programs(flight.path, {} if comparison.base.error else beside)
     if args.json:
         print(
             json.dumps(
                 {
+                    "flight": int(flight.path.name),
                     "artifact": str(artifact),
                     "variants": rows,
                     "programs": moved,
@@ -224,45 +250,46 @@ def _compare(args: argparse.Namespace) -> int:
     return 0
 
 
-def _programs(
-    since: int, since_ns: int, base_rounds: dict[str, range]
-) -> tuple[Rows, list[str], str]:
-    """What changed per program in the commands since then, what cannot be told, and a note about the recording."""
+def _summary(rows: Rows) -> str:
+    """The change of each variant, for the list of flights."""
+    changes = []
+    for row in rows:
+        if (ms := row.get("change_ms")) is None:
+            continue
+        usual = row["mean_ms"] - ms
+        case = f" {row['case']}" if row["case"] else ""
+        changes.append(f"{row['variant']}{case} {ms:+g} ms ({100 * ms / usual:+.1f}%)")
+    changes += [f"{row['variant']} failed" for row in rows if row.get("status") == "failed"]
+    return ", ".join(changes)
+
+
+def _programs(path: Path, base_rounds: dict[str, range]) -> tuple[Rows, list[str], str]:
+    """What changed per program in a comparison, what cannot be told, and a note about the recording."""
     if not base_rounds:
         return [], [], "no successful comparison for program times"
-    found = client.recorder()
-    if not found:
+    recording = Recording.load(path / "run.json")
+    if not recording.level:
         return [], [], f"no recording, so no program times: {client.RECORD}=0"
-    recording = Recording.load(Path(found["recording"]) / "run.json")
-    time.sleep(0.5)  # the recorder reads the chips every 50 ms, and chip 1 through Ethernet
+    if not (path / "definitions").is_dir():
+        return [], [], "this TTNN has no flight recorder, so no program times"
     try:
-        flush(recording)
-        recording = Recording.load(recording.path / "run.json")
-        if not (recording.path / "definitions").is_dir():
-            return [], [], "this TTNN has no flight recorder, so no program times"
-        with tempfile.TemporaryDirectory() as folder:
-            # A second of margin for the clocks of files and of the host.
-            db = open_window(recording, since - 10**9, Path(folder))
-            moved, withheld = by_command(db, since_ns, base_rounds)
-            db.close()
+        db = open_evidence(recording)
+        moved, withheld = by_command(db, base_rounds)
+        db.close()
     except (LookupError, duckdb.Error) as error:
         return [], [], f"no program times: {str(error).splitlines()[0]}"
-    note = f"program times are in {recording.path}"
+    note = f"program times are in flight {path.name}"
     if lost := ", ".join(f"{n} {stream}" for stream, n in recording.dropped.items()):
         note += f". The disk limit removed {lost}, the oldest first, so it may lack early runs. Check the benchmark reports separately"
     return moved, withheld, note
 
 
-def _compare_recordings(args: argparse.Namespace) -> int:
-    base, new = ([open_recording(name) for name in side.split(",")] for side in args.recordings)
+def _diff(args: argparse.Namespace) -> int:
+    base, new = (
+        [open_recording(name) for name in side.split(",")] for side in (args.base, args.new)
+    )
     show(compare_recordings(base, new, chip=args.chip, by=args.by), args)
     return 0
-
-
-def _create(command: list[str], args: argparse.Namespace) -> Recording:
-    return Recording.create(
-        command, name=args.name, note=args.note, level=args.level, disk_mb=args.disk
-    )
 
 
 def _record(args: argparse.Namespace) -> int:
@@ -271,14 +298,22 @@ def _record(args: argparse.Namespace) -> int:
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         raise LookupError("give a command after --, or --attach FOLDER")
+    if worker := client.status():
+        what = "after its command" if worker["running"] else "first"
+        client.say(f"the card is open for `tt-pilot run`, so close it {what}")
+        client.stop()
     recording = _create(command, args)
-    print(f"tt-pilot: recording {recording.path}", file=sys.stderr, flush=True)
+    print(f"tt-pilot: flight {recording.path.name}", file=sys.stderr, flush=True)
     code = record(recording, command, args.buffer)
     if (report := recording.path / "hang" / hang.REPORT).exists():
         print(f"tt-pilot: a program hung, see {report}", file=sys.stderr)
         print(json.loads(report.read_text())["summary"], file=sys.stderr)
     _report(recording)
     return code
+
+
+def _create(command: list[str], args: argparse.Namespace) -> Recording:
+    return Recording.create("record", command, note=args.note, level=args.level, disk_mb=args.disk)
 
 
 def _attach(folder: Path, args: argparse.Namespace) -> int:
@@ -300,10 +335,8 @@ def _attach(folder: Path, args: argparse.Namespace) -> int:
 
 
 def _query(args: argparse.Namespace) -> int:
-    if args.recording is None:
-        return _list(args)
     query = sys.stdin.read().strip() if args.query == "-" else args.query
-    db = open_recording(args.recording)
+    db = open_recording(args.flight)
     if args.columns:
         show(columns(db, query or "columns"), args)
         return 0
@@ -318,51 +351,56 @@ def _query(args: argparse.Namespace) -> int:
 
 
 def _perfetto(args: argparse.Namespace) -> int:
-    recording = Recording.find(args.recording)
-    with tempfile.TemporaryDirectory() as folder:
-        db = open_evidence(recording)
-        trace = perfetto.export(
-            db, Path(folder) / perfetto.TRACE, from_s=getattr(args, "from"), to_s=args.to
+    flight = Recording.find(args.flight)
+    if flight.path not in flights():
+        raise LookupError(f"copy {flight.path} to {state() / 'flights'}/NUMBER to open it")
+    begin, end = getattr(args, "from"), args.to
+    # Made here, so that its errors and its wait are in the terminal.
+    _, trace = perfetto.trace(flight, begin, end, server.ADDRESS)
+    part = "&".join(
+        f"{name}={at:g}" for name, at in (("from", begin), ("to", end)) if at is not None
+    )
+    print(f"{server.ensure()}/{flight.path.name}{'?' * bool(part)}{part}")
+    if trace.left_out:
+        client.say(
+            f"this is an overview, because Perfetto opens {trace.left_out / 1e6:.0f} million ops on cores too slowly. "
+            "Pick a shorter time with --from and --to to see each op, or click the link of a step"
         )
-        db.close()
-        with perfetto.server(Path(folder), recording.path.name, trace) as server:
-            print(f"http://127.0.0.1:{perfetto.PORT}", flush=True)
-            if trace.left_out:
-                print(
-                    f"tt-pilot: this is an overview, because Perfetto opens {trace.left_out / 1e6:.0f} million ops on cores too slowly. "
-                    "Pick a shorter time with --from and --to to see each op",
-                    file=sys.stderr,
-                )
-            print("tt-pilot: press Ctrl-C when the page has loaded", file=sys.stderr, flush=True)
-            with contextlib.suppress(KeyboardInterrupt):
-                server.serve_forever()
     return 0
 
 
-def _list(args: argparse.Namespace) -> int:
+def _log(args: argparse.Namespace) -> int:
     rows: Rows = []
     other = 0
-    for file in sorted(recordings_root().glob("*/run.json")):
+    for path in reversed(flights()):
         try:
-            recording = Recording.load(file)
+            flight = Recording.load(path / "run.json")
         except LookupError:
             other += 1
             continue
+        except FileNotFoundError:  # it began just now
+            continue
         rows.append(
             {
-                "recording": recording.path.name,
-                "status": recording.status,
-                "seconds": round((recording.ended_ns - recording.started_ns) / 1e9, 1)
-                if recording.ended_ns
+                "flight": int(path.name),
+                "started": time.strftime(
+                    "%m-%d %H:%M", time.localtime(flight.started_realtime_ns / 1e9)
+                ),
+                "project": Path(flight.directory).name,
+                "status": flight.status,
+                "seconds": round((flight.ended_ns - flight.started_ns) / 1e9, 1)
+                if flight.ended_ns
                 else None,
-                "mb": round(recording.size() / 2**20, 1),
-                "note": recording.note,
-                "command": " ".join(recording.command),
+                "command": flight.title,
+                "result": flight.headline,
+                "note": flight.note,
             }
         )
     show(rows, args)
     if other:
-        print(f"{other} more recordings are from another version", file=sys.stderr)
+        client.say(f"{other} more flights are from another version")
+    if not args.json:
+        client.say(f"see them at {server.ensure()}")
     return 0
 
 
@@ -388,17 +426,49 @@ def _tolerance(text: str) -> float:
     return error
 
 
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="tt-pilot",
-        description="Compare the speed and output of Tenstorrent workloads between edits.",
-    )
-    commands = parser.add_subparsers(required=True, metavar="COMMAND")
+GUIDE = """Find out why a Tenstorrent workload is slow, and time what you change.
+
+Use the card
+  run       run a script, a module or code with the card kept open
+  compare   time edits against the current code
+  record    record any command, such as a server
+  stop      close the card
+
+Look back
+  log       list the flights and their slowest moments
+  query     ask one flight with SQL
+  perfetto  open one flight on a timeline
+  diff      compare two flights
+
+Each run, compare and record is a flight with a number. `tt-pilot COMMAND --help` explains a command."""
+
+
+def _output(rows: int = 0) -> argparse.ArgumentParser:
     output = argparse.ArgumentParser(add_help=False)
     output.add_argument("--json", action="store_true", help="print JSON")
-    output.add_argument("--rows", type=int, default=0, help="limit table rows (default: all)")
+    output.add_argument(
+        "--rows", type=int, default=rows, help=f"limit table rows (default: {rows or 'all'})"
+    )
+    return output
 
-    sub = commands.add_parser("run", help="run a Python script, -m MODULE or -c CODE on the card")
+
+def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915, one place for the whole command line
+    parser = argparse.ArgumentParser(
+        prog="tt-pilot",
+        usage="tt-pilot COMMAND ...",
+        description=GUIDE,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        add_help=False,
+    )
+    parser.add_argument("-h", "--help", action="help", help=argparse.SUPPRESS)
+    commands = parser.add_subparsers(
+        required=True, metavar="COMMAND", prog="tt-pilot", help=argparse.SUPPRESS
+    )
+    output = _output()
+
+    sub = commands.add_parser(
+        "run", description="Run a script, a module or code with the card kept open."
+    )
     sub.add_argument("--timeout", type=float, help="seconds until the command is interrupted")
     sub.add_argument("--fresh", action="store_true", help="use a new process, as plain python does")
     sub.add_argument("--tree", type=Path, help="a checkout whose src comes first on the path")
@@ -410,7 +480,6 @@ def _parser() -> argparse.ArgumentParser:
     sub = commands.add_parser(
         "compare",
         parents=[output],
-        help="time changes of a source tree, or compare two recordings",
         description=compare_help,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -472,28 +541,14 @@ def _parser() -> argparse.ArgumentParser:
         type=float,
         help="seconds that a run may take (three times the base's and 45 more)",
     )
-    sub.add_argument(
-        "--recordings",
-        nargs=2,
-        metavar=("BASE", "NEW"),
-        help="compare two recordings instead, or two groups separated by commas",
-    )
-    sub.add_argument("--chip", type=int, default=0, help="with --recordings: the chip")
-    sub.add_argument(
-        "--by",
-        choices=("op", "label", "scope"),
-        default="op",
-        help="with --recordings: what a row is",
-    )
     sub.add_argument("argv", nargs=argparse.REMAINDER, help="-- SCRIPT ARGUMENTS")
     sub.set_defaults(action=_compare)
 
     sub = commands.add_parser(
         "record",
-        help="record a command (requires TTNN with the flight recorder)",
+        description="Record any command, such as a server. It needs a TTNN with the flight recorder.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    sub.add_argument("--name", default="", help="suffix of the recording's folder")
     sub.add_argument("--note", default="", help="what you changed, and what you expect")
     sub.add_argument(
         "--level",
@@ -516,13 +571,18 @@ def _parser() -> argparse.ArgumentParser:
         "--attach",
         type=Path,
         metavar="FOLDER",
-        help="collect from a process that already records or died: its TT_METAL_FLIGHT_RECORDER, or a recording whose collector died",
+        help="collect from a process that already records or died: its TT_METAL_FLIGHT_RECORDER, or the folder of a flight whose collector died",
     )
     sub.add_argument("command", nargs=argparse.REMAINDER, help="-- COMMAND [ARGS...]")
     sub.set_defaults(action=_record)
 
-    sub = commands.add_parser("query", parents=[output], help="query existing flight recorder data")
-    sub.add_argument("recording", nargs="?", help=RECORDING_HELP)
+    sub = commands.add_parser(
+        "log", parents=[_output(LOG_ROWS)], description="List the flights, the newest first."
+    )
+    sub.set_defaults(action=_log)
+
+    sub = commands.add_parser("query", parents=[output], description="Ask one flight with SQL.")
+    sub.add_argument("flight", help=FLIGHT_HELP)
     sub.add_argument(
         "query",
         nargs="?",
@@ -533,15 +593,26 @@ def _parser() -> argparse.ArgumentParser:
     )
     sub.set_defaults(action=_query)
 
-    sub = commands.add_parser("perfetto", help="open the timeline of a recording in Perfetto")
-    sub.add_argument("recording", nargs="?", default="latest", help=RECORDING_HELP)
+    sub = commands.add_parser("perfetto", description="Open one flight on a timeline.")
+    sub.add_argument("flight", nargs="?", default="latest", help=FLIGHT_HELP)
     sub.add_argument(
-        "--from", type=float, metavar="S", help="start, in seconds after the first event"
+        "--from", type=float, metavar="S", help="start, in seconds after the start of the flight"
     )
-    sub.add_argument("--to", type=float, metavar="S", help="end, in seconds after the first event")
+    sub.add_argument("--to", type=float, metavar="S", help="end, in seconds of the flight")
     sub.set_defaults(action=_perfetto)
 
-    sub = commands.add_parser("stop", help="close the card")
+    sub = commands.add_parser(
+        "diff", parents=[output], description="Compare the steps of two flights."
+    )
+    sub.add_argument("base", help="number of a flight, or several with commas")
+    sub.add_argument("new", help="number of a flight, or several with commas")
+    sub.add_argument("--chip", type=int, default=0, help="the chip (default: 0)")
+    sub.add_argument(
+        "--by", choices=("op", "label", "scope"), default="op", help="what a row is (default: op)"
+    )
+    sub.set_defaults(action=_diff)
+
+    sub = commands.add_parser("stop", description="Close the card.")
     sub.set_defaults(action=_stop)
     return parser
 

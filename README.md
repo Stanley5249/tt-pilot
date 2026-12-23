@@ -1,6 +1,6 @@
 # tt-pilot
 
-Compare the speed and output of a TTNN workload between edits. The worker keeps the card open between commands so you can test another idea without loading the model from scratch.
+Find out why a TTNN workload is slow, and compare its speed and output between edits. The worker keeps the card open between commands so you can test another idea without loading the model from scratch.
 
 ## A Gemma 4 example
 
@@ -62,11 +62,12 @@ pixi run tt-pilot stop
 1. Use `run` to check that the script works. Open the card with `ttnn.open_mesh_device`. Each command imports your project again and reuses the mesh, cached weights and unchanged kernels when possible. Run the command again after saving an edit. Use `run --fresh` for a new process.
 2. Have the benchmark [report step times and outputs](docs/usage.md#use-your-own-benchmark). Keep the inputs fixed. Without an output, the table says `unchecked`.
 3. Use `compare` to try edits in separate copies of `src`. The example replaces `kDepth = 3` in `reader.cpp` with each value in turn. Your files stay unchanged. Check the timings and the reported output before accepting a speedup.
-4. Use `stop` to release the card. The worker also exits after 15 minutes of inactivity.
+4. Use `log` to list what you ran. Each command is a [flight](docs/usage.md#look-back-at-a-flight) with a number. `tt-pilot perfetto 42` opens the timeline of flight 42 at its slowest moment, and `tt-pilot query 42` answers questions about it.
+5. Use `stop` to release the card. The worker also exits after 15 minutes of inactivity.
 
 ## Device profiling
 
-Step times and outputs come from the benchmark. Identifying [which programs changed](docs/usage.md#which-programs-changed) and capturing a run with [record](docs/usage.md#record) require a TTNN build with the flight recorder, such as [TT-Metal v0.83.0-conda.5][recorder]. You can use [query](docs/usage.md#query) to read an existing recording without it.
+Step times and outputs come from the benchmark. Identifying [which programs changed](docs/usage.md#which-programs-changed) and capturing a run with [record](docs/usage.md#record) require a TTNN build with the flight recorder, such as [TT-Metal v0.83.0-conda.5][recorder]. You can open an existing flight without it.
 
 [recorder]: https://github.com/Stanley5249/tt-metal/releases/tag/v0.83.0-conda.5
 

@@ -3,22 +3,24 @@
 import gzip
 import json
 import threading
+import urllib.error
 import urllib.request
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import duckdb
 import pytest
-from conftest import Op, Process, collect, rows
+from conftest import Op, Process, ask, collect, rows
 
-from tt_pilot import perfetto
+from tt_pilot import perfetto, server
 from tt_pilot.evidence import open_evidence
 
 MS = 1_000_000
 type Event = dict[str, Any]
 
-SHOWN = {"calls", "chip_use", "clock", "counters", "cores", "events", "firmware", "flows", "ops", "steps", "telemetry", "timeline", "token_times", "unread"}  # fmt: skip
+SHOWN = {"calls", "chip_use", "clock", "counters", "cores", "events", "firmware", "flows", "moments", "ops", "steps", "telemetry", "timeline", "token_times", "unread"}  # fmt: skip
 HIDDEN = {
     "arrows": "drawn as arrows",
     "chips": "one moment per chip, before its first row",
@@ -29,6 +31,7 @@ HIDDEN = {
     "records": "cores",
     "register_rows": "raw words of the counters",
     "request_steps": "joins tokens and steps, which arrows connect",
+    "reported": "a statistic, and `unread` has its time",
     "requests": "a statistic of the request tracks",
     "run": "one row",
     "sources": "what the host reads",
@@ -197,12 +200,12 @@ def test_times_match_the_recording(served: duckdb.DuckDBPyConnection, tmp_path: 
     events = load(served, tmp_path)
     at = tracks(events)
     shown = sorted((*at[e["tid"]], e["name"], e["ts"], e["dur"]) for e in events if e["ph"] == "X")
-    zero = "(SELECT least(min(start_ns), (SELECT min(start_ns) FROM counters)) FROM timeline)"
     expected = sorted(
         rows(
             served,
-            f"""SELECT owner, track, name, (start_ns - {zero}) / 1e3, (coalesce(end_ns, start_ns) - start_ns) / 1e3 FROM timeline
-            UNION ALL SELECT 'chip ' || chip || ' Tensix cores', 'core ' || x || ',' || y, label, (start_ns - {zero}) / 1e3, (end_ns - start_ns) / 1e3
+            """SELECT 'flight' AS owner, 'command' AS track, 'record test', 0, ended_ns / 1e3 FROM run
+            UNION ALL SELECT owner, track, name, start_ns / 1e3, (coalesce(end_ns, start_ns) - start_ns) / 1e3 FROM timeline
+            UNION ALL SELECT 'chip ' || chip || ' Tensix cores', 'core ' || x || ',' || y, label, start_ns / 1e3, (end_ns - start_ns) / 1e3
             FROM core_times(0, 1e18::BIGINT)""",
         )
     )
@@ -261,7 +264,9 @@ def test_slices_are_cut_at_the_ends_of_the_part(
     served: duckdb.DuckDBPyConnection, tmp_path: Path
 ) -> None:
     events = load(served, tmp_path, from_s=0.004, to_s=0.0195)
-    ends = [(e["ts"], e["ts"] + e["dur"]) for e in events if e["ph"] == "X"]
+    at = tracks(events)
+    parts = [e for e in events if e["ph"] == "X" and at[e["tid"]][0] != "flight"]
+    ends = [(e["ts"], e["ts"] + e["dur"]) for e in parts]
     assert min(start for start, _ in ends) == 4000
     assert max(end for _, end in ends) == 19500
     [request] = [e for e in events if e["name"].startswith("TTFT")]
@@ -310,31 +315,72 @@ def test_a_part_with_too_many_ops_becomes_an_overview(
         process.capture(program, "MatmulDeviceOperation", at=program * 100 + 10)
     process.replay([Op(1, 1 * MS, 1 * MS), Op(2, 3 * MS, 1 * MS)])
     monkeypatch.setattr(perfetto, "MOST", 1)
-    file = tmp_path / perfetto.TRACE
+    file = tmp_path / "trace.json.gz"
     db = open_evidence(collect(process))
-    trace = perfetto.export(db, file, from_s=0.001, to_s=0.005)
+    trace = perfetto.export(db, file, from_s=0.001, to_s=0.005, link="http://here/1")
     assert trace.left_out == 4  # both on two cores
     assert trace.tables == {"cores_overview": "Tensix cores", "layers": "Layers", "host": "Host"}
     events = json.loads(gzip.decompress(file.read_bytes()))
     names = {e["name"] for e in events if e["ph"] == "X"}
-    assert names == {"replay of trace 0", "layer 0"}
+    assert names == {"record test", "replay of trace 0", "layer 0"}
+    [step] = [e for e in events if e["name"] == "replay of trace 0"]
+    assert step["args"]["open_this_part"] == "http://here/1?from=0.0000&to=0.0090"
     assert sum(e["name"] == "core 0,0 in use" for e in events) == 2000
     use = f"SELECT x, in_use_pct FROM core_use({1 * MS}, {5 * MS}, parts := 8) WHERE x = 0"
     assert [value for _, value in rows(db, f"{use} ORDER BY start_ns")] == [100, 100, 0, 0] * 2
 
 
-def test_serves_a_page_with_the_trace_only_to_this_machine(tmp_path: Path) -> None:
-    (tmp_path / perfetto.TRACE).write_bytes(b"trace")
-    trace = perfetto.Exported({"requests": "Requests"}, view=(5, 9), left_out=0)
-    with perfetto.server(tmp_path, "a <run>", trace, port=0) as server:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        host, port = server.server_address[:2]
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as answer:
-            page = answer.read().decode()
-        assert "<title>a &lt;run&gt;</title>" in page
-        assert page.count("RunQueryAndShowTab") == 1
-        assert "&visStart=5&visEnd=9" in page
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/{perfetto.TRACE}") as answer:
-            assert answer.read() == b"trace"
-        server.shutdown()
-    assert host == "127.0.0.1"
+def test_a_flight_opens_at_its_slowest_moment(
+    served: duckdb.DuckDBPyConnection, tmp_path: Path
+) -> None:
+    slowest = "SELECT what, at_s, ms, usual_ms FROM moments LIMIT 2"
+    assert rows(served, slowest) == [("wait for step", 0.01, 10.0, 8.5), ("queue", 0.002, 1.0, 1.0)]
+    file = tmp_path / "trace.json.gz"
+    assert perfetto.export(served, file).view == (
+        5_013_000,
+        24_997_000,
+    )  # half its length around it
+    assert perfetto.export(served, file, from_s=0.001, to_s=0.002).view == (1 * MS, 2 * MS)
+
+
+def test_late_steps_are_the_moments_without_requests(process: Process) -> None:
+    process.open_chip()
+    process.capture(1, "Op1DeviceOperation")
+    for replay in range(1, 12):
+        late = 5 * MS if replay > 10 else 0
+        process.replay([Op(1, replay * MS + late, 500, replay=replay)])
+    assert ask(process, "SELECT what, at_s, ms, usual_ms FROM moments") == [
+        ("step of trace 0", 0.01, 6.0, 1.0)
+    ]
+
+
+@pytest.fixture
+def address() -> Iterator[str]:
+    with server.Server(port=0) as running:
+        threading.Thread(target=running.serve_forever, daemon=True).start()
+        host, port = running.server_address[:2]
+        assert host == "127.0.0.1"
+        yield f"http://127.0.0.1:{port}"
+        running.shutdown()
+
+
+def test_serves_flights_and_nothing_else(served: duckdb.DuckDBPyConnection, address: str) -> None:
+    served.close()
+
+    def get(path: str) -> bytes:
+        with urllib.request.urlopen(address + path) as answer:  # noqa: S310
+            return answer.read()
+
+    [flight] = json.loads(get("/flights"))
+    assert (flight["flight"], flight["command"], flight["status"]) == (1, "record test", "complete")
+    assert flight["moments"][0]["what"] == "wait for step"
+    assert b"<title>" in get("/")
+    assert b"<title>" in get("/1")
+    timeline = json.loads(get("/1/timeline?from=0.001&to=0.02"))
+    assert timeline["title"] == "1 record test"
+    assert "&visStart=1000000&visEnd=20000000" in timeline["address"]
+    assert json.loads(gzip.decompress(get(timeline["trace"])))
+    assert json.loads(get("/1/timeline?from=0.001&to=0.02")) == timeline
+    for path in ("/2", "/1/run.json", "/1/trace-0.json.gz", "/../1", "/1/timeline?from=x"):
+        with pytest.raises(urllib.error.HTTPError, match="404"):
+            get(path)

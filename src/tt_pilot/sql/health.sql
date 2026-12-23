@@ -6,27 +6,34 @@ CREATE MACRO ns_per_cycle() AS (SELECT median(rate) FROM clock);
 
 CREATE MACRO grade(v, note, bad) AS CASE WHEN v > bad THEN 'bad' WHEN v > note THEN 'note' ELSE 'ok' END;
 
--- Each core numbers its records from 0, so the newest one tells how many there must be.
+-- Each core numbers its records from 0, so the newest one tells how many there must be. A warm worker may have opened the
+-- chip for an earlier flight. Its cores and counters then go on from there.
 CREATE TABLE core_records AS
-SELECT session, chip, x, y, max("index")::BIGINT + 1 AS written, count(*) AS stored, written - stored AS missing, min("index")::BIGINT AS first_index
-FROM records JOIN chips USING (pid, opening, chip) GROUP BY ALL;
+SELECT session, chip, x, y, max("index")::BIGINT + 1 - if(any_value(time_ns < started_ns), min("index"), 0)::BIGINT AS written, count(*) AS stored, written - stored AS missing,
+  if(any_value(time_ns < started_ns), 0, min("index"))::BIGINT AS first_index
+FROM records JOIN chips USING (pid, opening, chip), run GROUP BY ALL;
 COMMENT ON TABLE core_records IS
 'Which cores lost records?
 Counts up to the newest record of each core. A first_index above 0 means that the ones before are gone.';
 
 -- Records that were lost came at the busiest moments, so averages without them lean towards quiet ones. Records that the
 -- disk limit removed are the oldest ones, and averages over the rest stay fair.
+CREATE MACRO grown(v, time_ns, opened_ns, started_ns) AS arg_max(v, time_ns)::BIGINT - if(any_value(opened_ns < started_ns), arg_min(v, time_ns), 0)::BIGINT;
+
+CREATE VIEW reported AS
+SELECT t.pid, t.opening, t.chip, any_value(greatest(c.time_ns, started_ns)) AS from_ns, max(t.time_ns)::BIGINT AS seen_ns, any_value(c.cores) AS cores, any_value(c.aiclk_mhz) AS mhz,
+  grown(composed, t.time_ns, c.time_ns, started_ns) AS written, grown("read", t.time_ns, c.time_ns, started_ns) AS "read", grown(invalid, t.time_ns, c.time_ns, started_ns) AS invalid,
+  grown(overwritten, t.time_ns, c.time_ns, started_ns) AS overwritten, grown(busy_cycles, t.time_ns, c.time_ns, started_ns) AS busy_cycles, grown(read_ns, t.time_ns, c.time_ns, started_ns) AS read_ns
+FROM telemetry t JOIN chips c USING (pid, opening, chip), run GROUP BY t.pid, t.opening, t.chip;
+
 CREATE TABLE coverage AS
-WITH last AS (
-  SELECT pid, opening, chip, max(time_ns)::BIGINT AS seen_ns, arg_max(composed, time_ns) AS written, arg_max("read", time_ns) AS "read",
-    arg_max(overwritten, time_ns) + arg_max(invalid, time_ns) AS lost FROM telemetry GROUP BY ALL),
-kept AS (SELECT chip, sum(stored)::BIGINT AS stored FROM core_records GROUP BY chip),
+WITH kept AS (SELECT chip, sum(stored)::BIGINT AS stored FROM core_records GROUP BY chip),
 gone AS (SELECT chip, min(nullif(last_ns, 0)) AS last_ns, arg_min(text, time_ns) AS error FROM definitions WHERE kind = 'unreadable' GROUP BY chip)
-SELECT chip, round(sum(seen_ns - c.time_ns) / 1e9, 1) AS seconds, sum(written)::BIGINT AS written, coalesce(any_value(stored), 0) AS stored,
-  sum(lost)::BIGINT AS lost, round(100 * sum(lost) / nullif(sum(written), 0), 2) AS lost_pct,
+SELECT chip, round(sum(seen_ns - from_ns) / 1e9, 1) AS seconds, sum(written)::BIGINT AS written, coalesce(any_value(stored), 0) AS stored,
+  sum(overwritten + invalid)::BIGINT AS lost, round(100 * sum(overwritten + invalid) / nullif(sum(written), 0), 2) AS lost_pct,
   -- While a command runs, the newest records are read but not in a file yet.
   if((SELECT ended_ns IS NULL AND cardinality(dropped) = 0 FROM run), 0, sum("read")::BIGINT - coalesce(any_value(stored), 0)) AS removed, any_value(last_ns) AS unreadable_since_ns, any_value(error) AS error
-FROM chips c LEFT JOIN last USING (pid, opening, chip) LEFT JOIN kept USING (chip) LEFT JOIN gone USING (chip) GROUP BY chip ORDER BY chip;
+FROM chips c LEFT JOIN reported USING (pid, opening, chip) LEFT JOIN kept USING (chip) LEFT JOIN gone USING (chip) GROUP BY chip ORDER BY chip;
 COMMENT ON TABLE coverage IS
 'How many op records of each chip arrived, were lost or were removed?
 Cores overwrite records before they are read (lost), and the disk limit or a late collector removes others (removed).
@@ -34,16 +41,15 @@ Counts are unknown before the first telemetry report. unreadable_since_ns is whe
 read.';
 
 CREATE VIEW health AS
-WITH last AS (
-  SELECT t.pid, t.opening, t.chip, arg_max(t, t.time_ns) AS t, max(t.time_ns)::BIGINT - any_value(c.time_ns) AS ns, any_value(c.cores) AS cores, any_value(c.aiclk_mhz) AS mhz
-  FROM telemetry t JOIN chips c USING (pid, opening, chip) GROUP BY ALL),
-chip AS (
-  SELECT chip, greatest(sum(t.composed), 1) AS composed, sum(t.invalid) AS invalid,
-    sum(t.busy_cycles) AS busy, sum(t.read_ns) AS read_ns, sum(ns) AS ns, sum(ns / 1e3 * mhz * cores) AS core_cycles FROM last GROUP BY chip),
+WITH chip AS (
+  SELECT chip, greatest(sum(written), 1) AS composed, sum(invalid) AS invalid, sum(busy_cycles) AS busy, sum(read_ns) AS read_ns, sum(seen_ns - from_ns) AS ns,
+    sum((seen_ns - from_ns) / 1e3 * mhz * cores) AS core_cycles FROM reported GROUP BY chip),
+-- A file's name has the number of its first row. An empty file has the number where a part of the stream begins.
 files AS (
-  SELECT split_part(file_name, '/', -2) AS stream, split_part(parse_filename(file_name, true), '-', 1) AS pid,
-    try_cast(split_part(parse_filename(file_name, true), '-', 2) AS BIGINT) + num_rows AS next, num_rows FROM parquet_file_metadata('$RUN/*/*.parquet')),
-missing AS (SELECT sum(n) AS n FROM (SELECT max(next) - sum(num_rows) AS n FROM files GROUP BY stream, pid)),
+  SELECT split_part(file_name, '/', -2) AS stream, parse_filename(file_name, true) AS file, split_part(file, '-', 1) AS pid, split_part(file, '-', 2)::BIGINT AS first, num_rows
+  FROM parquet_file_metadata('$RUN/*/*.parquet')),
+missing AS (SELECT coalesce(sum(n) FILTER (num_rows > 0), 0) AS n FROM (
+  SELECT num_rows, first - lag(first + num_rows) OVER (PARTITION BY stream, pid ORDER BY first, num_rows) AS n FROM files)),
 -- A chip at its power limit can be slow for most of a run, so compare with its fastest readings and not with the median.
 speed AS (SELECT chip, 1e3 / rate AS mhz, length AS ns, quantile_cont(1e3 / rate, 0.99) OVER (PARTITION BY chip) AS full_mhz FROM clock WHERE length > 4e6),
 checks AS (

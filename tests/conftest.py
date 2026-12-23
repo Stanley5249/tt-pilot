@@ -10,6 +10,7 @@ import duckdb
 import numpy as np
 import pytest
 
+from tt_pilot import server
 from tt_pilot.collect import DATA_OFFSET, HEADER, Collector
 from tt_pilot.evidence import open_evidence
 from tt_pilot.recording import Recording
@@ -187,11 +188,11 @@ class Process:
 
 
 @pytest.fixture(autouse=True)
-def runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Point tt-pilot at an empty folder of runs."""
-    root = tmp_path / "runs"
-    monkeypatch.setenv("TT_PILOT_RECORDINGS_DIR", str(root))
-    return root
+def own_folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep tests away from the flights, the worker and the web page of this machine."""
+    monkeypatch.setattr(server, "ensure", lambda: server.ADDRESS)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "runtime"))
 
 
 @pytest.fixture
@@ -215,13 +216,17 @@ def empty_process(tmp_path: Path) -> Process:
     return process
 
 
-def new_run(name: str = "test", disk_mb: int = 0) -> Recording:
-    return Recording.create(["test"], name=name, note="", level=2, disk_mb=disk_mb)
+def new_flight(disk_mb: int = 0) -> Recording:
+    """Begin a flight at host time 0, as the rows of a test do."""
+    flight = Recording.create("record", ["test"], level=2, disk_mb=disk_mb)
+    flight.started_ns = 0
+    flight.save()
+    return flight
 
 
-def collect(process: Process, name: str = "test") -> Recording:
-    """Turn what a process wrote into a finished recording."""
-    recording = new_run(name)
+def collect(process: Process) -> Recording:
+    """Turn what a process wrote into a finished flight."""
+    recording = new_flight()
     Collector(recording, process.path.parent).finish(exit_code=0)
     return recording
 

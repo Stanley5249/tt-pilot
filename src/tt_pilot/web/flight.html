@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Flight</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      font:
+        13px/1.4 system-ui,
+        sans-serif;
+    }
+    body {
+      margin: 0;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      display: flex;
+      gap: 1.5em;
+      padding: 5px 12px;
+      white-space: nowrap;
+      overflow: hidden;
+    }
+    #title {
+      font-family: ui-monospace, monospace;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    a {
+      color: light-dark(#0b57d0, #a8c7fa);
+    }
+    main {
+      flex: 1;
+      display: grid;
+    }
+    main > * {
+      grid-area: 1 / 1;
+    }
+    #state {
+      place-self: center;
+      max-width: 70ch;
+      padding: 1em;
+      white-space: pre-wrap;
+    }
+    iframe {
+      border: 0;
+      width: 100%;
+      height: 100%;
+      visibility: hidden;
+    }
+  </style>
+  <header><a href="/">All flights</a><span id="title"></span><span id="note"></span></header>
+  <main>
+    <p id="state">Reading the flight. The first time takes up to a minute.</p>
+    <iframe></iframe>
+  </main>
+  <script>
+    const ui = "https://ui.perfetto.dev";
+    const frame = document.querySelector("iframe");
+    const state = document.querySelector("#state");
+
+    /** Perfetto takes a trace once it answers PING. */
+    function ready() {
+      return new Promise((resolve) => {
+        const ping = setInterval(() => frame.contentWindow.postMessage("PING", ui), 100);
+        addEventListener("message", function pong(event) {
+          if (event.source !== frame.contentWindow || event.data !== "PONG") return;
+          removeEventListener("message", pong);
+          clearInterval(ping);
+          resolve();
+        });
+      });
+    }
+
+    async function answer(address) {
+      const found = await fetch(address);
+      if (!found.ok) throw new Error(await found.text());
+      return found;
+    }
+
+    async function open() {
+      const made = await (await answer(`${location.pathname}/timeline${location.search}`)).json();
+      document.title = made.title;
+      document.querySelector("#title").textContent = made.title;
+      if (made.left_out)
+        document.querySelector("#note").textContent =
+          `Overview without ${(made.left_out / 1e6).toFixed(0)} million ops on cores. Click a step and its link open_this_part to see them.`;
+      state.textContent = "Loading the timeline into Perfetto.";
+      frame.src = made.address;
+      const trace = answer(made.trace).then((found) => found.arrayBuffer());
+      await new Promise((resolve) => (frame.onload = resolve));
+      const [buffer] = await Promise.all([trace, ready()]);
+      frame.style.visibility = "visible";
+      state.remove();
+      frame.contentWindow.postMessage({ perfetto: { buffer, title: made.title } }, ui, [buffer]);
+    }
+
+    open().catch((error) => (state.textContent = error.message));
+  </script>
+</html>

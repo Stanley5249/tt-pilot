@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width" />
+  <title>tt-pilot flights</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      font:
+        14px/1.45 system-ui,
+        sans-serif;
+      --quiet: light-dark(#5f6368, #9aa0a6);
+      --line: light-dark(#e3e5e8, #35373b);
+      --link: light-dark(#0b57d0, #a8c7fa);
+      --bad: light-dark(#b3261e, #f2b8b5);
+    }
+    body {
+      margin: 0 auto;
+      padding: 20px 28px 60px;
+      max-width: 1500px;
+    }
+    header {
+      display: flex;
+      gap: 12px;
+      align-items: baseline;
+      margin-bottom: 8px;
+    }
+    h1 {
+      font-size: 20px;
+      margin: 0 auto 0 0;
+    }
+    input,
+    select {
+      font: inherit;
+      padding: 4px 8px;
+    }
+    input {
+      width: 22em;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    th {
+      text-align: left;
+      font-weight: 500;
+      color: var(--quiet);
+    }
+    th,
+    td {
+      padding: 6px 14px 6px 0;
+      border-bottom: 1px solid var(--line);
+      vertical-align: top;
+    }
+    .number {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .day th {
+      padding-top: 22px;
+      color: inherit;
+      font-weight: 600;
+    }
+    tbody tr:not(.day):hover {
+      background: light-dark(#f5f7fa, #26282c);
+    }
+    a {
+      color: var(--link);
+      text-decoration: none;
+    }
+    a:hover,
+    a:focus-visible {
+      text-decoration: underline;
+    }
+    .command {
+      font-family: ui-monospace, monospace;
+      font-size: 13px;
+      overflow-wrap: anywhere;
+    }
+    .quiet {
+      color: var(--quiet);
+    }
+    .bad {
+      color: var(--bad);
+    }
+    .moment {
+      display: block;
+      white-space: nowrap;
+    }
+  </style>
+  <header>
+    <h1>Flights</h1>
+    <input
+      id="search"
+      type="search"
+      placeholder="Search commands, notes and results"
+      aria-label="Search"
+    />
+    <select id="project" aria-label="Project">
+      <option value="">All projects</option>
+    </select>
+  </header>
+  <table>
+    <thead>
+      <tr>
+        <th class="number">Flight</th>
+        <th>Started</th>
+        <th class="number">Length</th>
+        <th>Project</th>
+        <th>Command</th>
+        <th>Longest waits</th>
+      </tr>
+    </thead>
+    <tbody></tbody>
+  </table>
+  <p id="empty" class="quiet" hidden></p>
+  <script>
+    const body = document.querySelector("tbody");
+    const search = document.querySelector("#search");
+    const project = document.querySelector("#project");
+    const empty = document.querySelector("#empty");
+    let flights = [];
+    let shown = "";
+
+    function make(tag, text = "", name = "") {
+      const element = document.createElement(tag);
+      element.textContent = text;
+      element.className = name;
+      return element;
+    }
+
+    function link(address, text) {
+      const element = make("a", text);
+      element.href = address;
+      return element;
+    }
+
+    function time(ms) {
+      if (ms >= 60_000) return `${Math.floor(ms / 60_000)} min ${Math.floor((ms / 1000) % 60)} s`;
+      return ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${ms.toFixed(1)} ms`;
+    }
+
+    function day(started) {
+      const today = new Date().setHours(0, 0, 0, 0);
+      const days = Math.round((today - new Date(started).setHours(0, 0, 0, 0)) / 86_400_000);
+      return (
+        ["Today", "Yesterday"][days] ??
+        new Date(started).toLocaleDateString("en", {
+          weekday: "long",
+          month: "long",
+          day: "numeric",
+        })
+      );
+    }
+
+    /** The part around a moment, with half of its length on each side. */
+    function part(flight, { start_ns, end_ns }) {
+      const margin = Math.max((end_ns - start_ns) / 2, 5e6);
+      const at = (ns) => (Math.max(0, ns - flight.started_ns) / 1e9).toFixed(4);
+      return `/${flight.flight}?from=${at(start_ns - margin)}&to=${at(end_ns + margin)}`;
+    }
+
+    function waits(flight) {
+      const cell = make("td");
+      if (flight.hung)
+        cell.append(
+          link(`/${flight.flight}/hang`, "a program hung: where the cores wait"),
+          make("br"),
+        );
+      if (flight.result) cell.append(make("div", flight.result));
+      for (const moment of flight.result ? [] : flight.moments.slice(0, 3)) {
+        const line = make("span", "", "moment");
+        line.append(
+          link(part(flight, moment), `${moment.what} ${time(moment.ms)}`),
+          make("span", ` usually ${time(moment.usual_ms)}`, "quiet"),
+        );
+        cell.append(line);
+      }
+      if (!cell.childNodes.length)
+        cell.append(
+          make(
+            "span",
+            flight.status === "running"
+              ? "known when it ends"
+              : flight.recorded
+                ? "open it to see them"
+                : "no device records",
+            "quiet",
+          ),
+        );
+      return cell;
+    }
+
+    function row(flight) {
+      const line = make("tr");
+      const number = make("td", "", "number");
+      number.append(link(`/${flight.flight}`, flight.flight));
+      const command = make("td", "", "command");
+      command.append(link(`/${flight.flight}`, flight.command));
+      if (flight.note) command.append(make("div", flight.note, "quiet"));
+      const length = make("td", time(1000 * flight.seconds), "number");
+      if (flight.status === "failed" || flight.status === "collector died")
+        length.append(make("div", flight.status, "bad"));
+      if (flight.status === "running") length.append(make("div", "running", "quiet"));
+      const folder = make("td", flight.project);
+      folder.title = flight.directory;
+      const clock = new Date(flight.started).toLocaleTimeString("en", {
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      });
+      line.append(number, make("td", clock), length, folder, command, waits(flight));
+      return line;
+    }
+
+    function draw() {
+      const words = search.value.toLowerCase().split(/\s+/);
+      const found = flights.filter((flight) => {
+        const text = JSON.stringify(flight).toLowerCase();
+        return (
+          (!project.value || flight.project === project.value) &&
+          words.every((word) => text.includes(word))
+        );
+      });
+      const rows = [];
+      let last = "";
+      for (const flight of found) {
+        if (day(flight.started) !== last) {
+          const heading = make("th", (last = day(flight.started)));
+          heading.colSpan = 6;
+          const line = make("tr", "", "day");
+          line.append(heading);
+          rows.push(line);
+        }
+        rows.push(row(flight));
+      }
+      body.replaceChildren(...rows);
+      empty.hidden = found.length > 0;
+      empty.textContent = flights.length
+        ? "No flight matches."
+        : "No flights yet. Start one with tt-pilot record -- COMMAND.";
+    }
+
+    async function update() {
+      if (!document.hidden) {
+        const text = await (await fetch("/flights")).text();
+        if (text !== shown) {
+          flights = JSON.parse((shown = text));
+          const names = [...new Set(flights.map((flight) => flight.project))].sort();
+          const chosen = project.value;
+          project.replaceChildren(
+            new Option("All projects", ""),
+            ...names.map((name) => new Option(name)),
+          );
+          project.value = names.includes(chosen) ? chosen : "";
+          draw();
+        }
+      }
+    }
+
+    search.oninput = project.onchange = draw;
+    update();
+    setInterval(() => update().catch(() => {}), 2000);
+  </script>
+</html>

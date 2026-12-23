@@ -88,6 +88,19 @@ engine took the request off the batch, so its next step computes the prompt agai
 finished it, and the engine had not read the token. They may run the next step by then, which counts for the next token
 only from the moment of the read. no chip times: the recording lacks the end of the step on the chips.';
 
+-- Every flight has a decode and a prefill, so the longest of each kind of wait says more than the longest waits of all.
+CREATE VIEW moments AS
+WITH waits AS (
+  SELECT part AS what, (end_ns - start_ns) / 1e6 AS ms, median(ms) OVER (PARTITION BY part) AS usual_ms, start_ns, end_ns FROM token_times WHERE part <> 'no chip times' AND end_ns IS NOT NULL),
+late AS (
+  SELECT 'step of trace ' || trace AS what, ms, usual_ms, start_ns, (start_ns + 1e6 * ms)::BIGINT AS end_ns FROM slow_steps() WHERE NOT EXISTS (FROM token_times))
+SELECT what, round((start_ns - (SELECT started_ns FROM run)) / 1e9, 3) AS at_s, round(ms, 1) AS ms, round(usual_ms, 1) AS usual_ms, start_ns, end_ns
+FROM (FROM waits UNION ALL FROM late) QUALIFY row_number() OVER (PARTITION BY what ORDER BY ms DESC, start_ns) = 1 ORDER BY ms DESC, what;
+COMMENT ON VIEW moments IS
+'Where should I look first?
+Has the longest wait of a request for each reason, or without requests the latest step of each trace. `tt-pilot log` shows
+the first row, and `tt-pilot perfetto` opens there.';
+
 -- An op adds its share of the chip when it starts and takes it away when it ends, so ops that overlap add up.
 CREATE VIEW chip_use AS
 WITH size AS (SELECT session, chip, count(DISTINCT (x, y)) AS cores FROM cores JOIN chips USING (pid, opening, chip) GROUP BY ALL),
@@ -221,7 +234,7 @@ Divides the time into equal parts and gives the mean of each. Use core_times for
 
 -- One event of the Trace Event Format per row. A viewer needs an outer slice before its inner ones, and a slice before
 -- the arrows that touch it, and the start of an arrow before its end. Perfetto rejects a row whose ts or dur is null.
-CREATE MACRO perfetto(from_ns, to_ns, overview := false) AS TABLE
+CREATE MACRO perfetto(from_ns, to_ns, overview := false, link := '') AS TABLE
 WITH shown AS (
   -- A slice that crosses the ends of the part is cut there. Its details still describe all of it.
   SELECT owner, track, replace(name, 'generic:', '') AS name, greatest(start_ns, from_ns) AS start_ns, -- short enough for a small slice
@@ -247,7 +260,7 @@ values AS (
 tracks AS (
   SELECT owner, track, dense_rank() OVER (ORDER BY owner) AS pid, 100 + row_number() OVER (ORDER BY owner, track IN ('engine steps', 'replays') DESC, track = 'ops' DESC, track = 'background ops' DESC,
     try_cast(regexp_extract(track, '\d+') AS BIGINT), try_cast(regexp_extract(track, ',(\d+)$', 1) AS BIGINT), track) AS tid
-  FROM (SELECT DISTINCT owner, track FROM shown UNION SELECT DISTINCT owner, track FROM used UNION SELECT DISTINCT owner, '' FROM values)),
+  FROM (SELECT 'flight' AS owner, 'command' AS track UNION SELECT DISTINCT owner, track FROM shown UNION SELECT DISTINCT owner, track FROM used UNION SELECT DISTINCT owner, '' FROM values)),
 linked AS (
   SELECT kind, owner, track, start_ns, to_owner, to_track, end_ns FROM arrows WHERE NOT (overview AND kind = 'send')
   UNION ALL SELECT 'last core', 'chip ' || o.chip, if(o.limit_by = 'background', 'background ops', 'ops'), o.start_ns, c.owner, c.track, greatest(c.start_ns, o.start_ns)
@@ -255,14 +268,19 @@ linked AS (
 joined AS (
   SELECT a.*, row_number() OVER () AS id, f.pid, f.tid, t.pid AS to_pid, t.tid AS to_tid
   FROM linked a JOIN tracks f USING (owner, track) JOIN tracks t ON t.owner = a.to_owner AND t.track = a.to_track WHERE a.start_ns >= from_ns AND a.end_ns <= to_ns),
-origin AS (SELECT least((SELECT min(start_ns) FROM timeline), (SELECT min(start_ns) FROM counters)) AS zero_ns),
+origin AS (SELECT started_ns AS zero_ns FROM run),
 rows AS (
   SELECT 'M' AS ph, pid, tid, 'process_name' AS name, NULL::BIGINT AS at_ns, NULL::BIGINT AS dur_ns, NULL::BIGINT AS id, {name: owner}::JSON AS args FROM tracks
   UNION ALL SELECT 'M', pid, tid, 'process_sort_index', NULL, NULL, NULL,
-    {sort_index: CASE WHEN owner LIKE 'engine%' THEN 1 WHEN owner LIKE 'host process%' THEN 2 WHEN owner LIKE '%cores' THEN 4 WHEN owner LIKE 'chip%' THEN 3 ELSE 5 END}::JSON FROM tracks
+    {sort_index: CASE WHEN owner = 'flight' THEN 0 WHEN owner LIKE 'engine%' THEN 1 WHEN owner LIKE 'host process%' THEN 2 WHEN owner LIKE '%cores' THEN 4 WHEN owner LIKE 'chip%' THEN 3 ELSE 5 END}::JSON FROM tracks
   UNION ALL SELECT 'M', pid, tid, 'thread_name', NULL, NULL, NULL, {name: track}::JSON FROM tracks WHERE track <> ''
   UNION ALL SELECT 'M', pid, tid, 'thread_sort_index', NULL, NULL, NULL, {sort_index: tid}::JSON FROM tracks WHERE track <> ''
-  UNION ALL SELECT 'X', pid, tid, name, start_ns, end_ns - start_ns, NULL, detail FROM shown JOIN tracks USING (owner, track)
+  -- Perfetto starts its axis at the first event, so this slice makes its times those of the flight, whatever the part.
+  UNION ALL SELECT 'X', pid, tid, concat_ws(' ', kind, array_to_string(command, ' ')), started_ns, greatest(coalesce(ended_ns, 0), to_ns) - started_ns, NULL, {note: note}::JSON
+    FROM run JOIN tracks ON owner = 'flight'
+  UNION ALL SELECT 'X', pid, tid, name, start_ns, end_ns - start_ns, NULL, if(overview AND link <> '' AND track IN ('engine steps', 'replays'),
+      json_merge_patch(detail, json_object('open_this_part', format('{}?from={:.4f}&to={:.4f}', link, greatest(0, (start_ns - started_ns) / 1e9 - 0.005), (end_ns - started_ns) / 1e9 + 0.005))), detail)
+    FROM shown JOIN tracks USING (owner, track), run
   UNION ALL SELECT 'X', pid, tid, replace(label, 'generic:', ''), start_ns, end_ns - start_ns, NULL,
     {program: program, replay: replay, cycles: cycles, fpu: fpu, sfpu: sfpu, unpacker: unpacker, packer: packer, noc_read_bytes: 32 * noc_read, noc_write_bytes: 32 * noc_write, brisc: brisc, brisc_buffer: brisc_buffer,
      brisc_semaphore: brisc_semaphore, ncrisc: ncrisc, ncrisc_buffer: ncrisc_buffer, ncrisc_semaphore: ncrisc_semaphore, marks: if(list_max(marks) > 0, marks, NULL)}::JSON FROM used JOIN tracks USING (owner, track)

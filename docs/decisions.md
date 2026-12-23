@@ -60,7 +60,7 @@ The price is disk: about 5 MB/s with Gemma 4. A recording keeps its newest 2 GB,
 
 ## Compare recordings of servers without a rule
 
-An option that paired two recordings replay by replay did the work of `compare` by hand, so we removed it. `compare --recordings` stays for servers, where no two runs take the same steps. It had a t test and a column that called a change real. Two starts of the same server often differ by more than that test allowed, so it now lists differences and the spread of each side.
+An option that paired two recordings replay by replay did the work of `compare` by hand, so we removed it. `diff` stays for servers, where no two runs take the same steps. It had a t test and a column that called a change real. Two starts of the same server often differ by more than that test allowed, so it now lists differences and the spread of each side.
 
 ## How host noise affects adaptive stopping
 
@@ -224,7 +224,7 @@ An earlier version had 17 commands. `gains`, `explain`, `layers`, `ops` and `gap
 
 ## Show the timeline in Perfetto
 
-We wanted to follow one slow token from its request to the cores. Perfetto already draws nested slices, counters and arrows, and it accepts a file from a page that holds it in a frame. So `tt-pilot perfetto` is one SQL macro, one page and a small file server. A link with the address of the file was shorter, but Perfetto reads local files only from port 9001, so it failed behind a forwarded port.
+We wanted to follow one slow token from its request to the cores. Perfetto already draws nested slices, counters and arrows, and it accepts a file from a page that holds it in a frame. So `tt-pilot perfetto` is one SQL macro and one page of a small server. A link with the address of the file was shorter, but Perfetto reads local files only from port 9001, so it failed behind a forwarded port.
 
 We gave up control of the view. Perfetto chooses the direction of an arrow, and it cannot compare two recordings side by side or draw a map of the chip. A plugin could, but Perfetto loads only the plugins that it was built with, so we would have to host a fork. A separate page of our own can draw the map later.
 
@@ -245,3 +245,13 @@ We replayed the rule of `compare` on the disturbed runs before we changed it. Tw
 tt-pilot once ran vLLM in the warm process. Servers start only a few times per session, and changes to vLLM broke the hooks. Use `tt-pilot record` to run a server in its own process.
 
 One benchmark read notes from an earlier comparison, changing the work it measured. Save reports outside the benchmark's input tree and never feed them into later runs automatically.
+
+## Number every command
+
+Recordings used to live in `artifacts/recordings` of each project, with a time and an optional name. Three projects needed links, ignore rules and a cleaner for that folder, and a question about yesterday started with a search for the right path. Now each command of a user is a flight with a number, in one folder for the machine. The number is short enough to type and works from any project.
+
+The worker's recording used to hold all its commands, so a query about one of them had to filter by time. The collector now moves the finished files to the flight when the command ends. A file belongs to one flight, so nothing needs a filter, but each command waits about 0.7 s until its last records arrived. Counters that go on from an earlier flight are the exception: the SQL subtracts their first value.
+
+The list has one thing to look at per flight, the longest wait. We compute it when the query cache is built and never in the background, because a scan of millions of ops would disturb the next benchmark.
+
+The page uses the server of Python's standard library. It has six addresses and no state, so a web framework would only add a dependency to the environment of the workload.

@@ -18,12 +18,12 @@ from pathlib import Path
 from typing import Any
 
 from tt_pilot import CorruptError, deadline, hang
-from tt_pilot.client import users
+from tt_pilot.client import recorder, users
+from tt_pilot.handover import claim
 
 IDLE = float(os.environ.get("TT_PILOT_IDLE_SECONDS", "900"))
 # The host span around each command, and what `tt-pilot compare` tells it about the command.
 COMMAND, VARIANT, ROUND = "tt-pilot.command", "TT_PILOT_VARIANT", "TT_PILOT_ROUND"
-COMPARISON = "TT_PILOT_COMPARISON"
 
 
 @dataclass
@@ -49,6 +49,8 @@ class Worker:
         self.jobs: queue.Queue[Job | None] = queue.Queue()
         self.current: Job | None = None
         self.recorder: Any = None
+        found = recorder().get("folder")
+        self.folder = Path(found) if found else None  # where the collector writes
         self.lock = threading.Lock()  # of `current` and the signals to the main thread
         threading.Thread(target=self._accept, name="tt-pilot", daemon=True).start()
 
@@ -150,8 +152,6 @@ class Worker:
         env = job.request["env"]
         text = {"argv": job.request["argv"][:20], "code": code}
         text |= {"variant": env.get(VARIANT, ""), "round": int(env.get(ROUND, -1))}
-        if COMPARISON in env:
-            text["comparison"] = env[COMPARISON]
         self.recorder.span(COMMAND, began, self.recorder.now_ns(), text=json.dumps(text))
 
     def _run(self, job: Job, resident: Any, interpreter: Any) -> bool:  # noqa: PLR0915, one command from start to cleanup
@@ -164,6 +164,9 @@ class Worker:
             _send(job.client, {"begin": True})
         begin = time.perf_counter()
         started = time.time()
+        if self.folder and (flight := job.request["flight"]):
+            with contextlib.suppress(LookupError):  # the client says when the records are missing
+                claim(self.folder, Path(flight))
         resident.begin()
         resident.watch(float(job.request["env"].get("TT_PILOT_HANG", hang.SECONDS)))
         report = self.address.with_name("hang") / hang.REPORT

@@ -250,7 +250,7 @@ def test_a_comparison_reports_every_variant(checkout: Path, monkeypatch: pytest.
     assert rows["output"]["output"] == "different"
     assert rows["depth = 4"]["output"] == "same"
     assert rows["nothing"]["note"] == "no difference from the base"
-    saved = json.loads(comparison.save(["bench.py"], 4).read_text())
+    saved = json.loads(comparison.save(checkout, ["bench.py"], 4).read_text())
     assert saved["stopped"]["half"] == "failed"
     failed = next(r for r in saved["runs"] if r["variant"] == "half")
     assert failed["exit_code"] == 1
@@ -322,15 +322,15 @@ def test_a_variant_is_compared_with_the_base_runs_around_it(checkout: Path):
 def test_compare_prints_what_it_could_not_compare(
     checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ):
-    def run(_argv: object, limit: float, env: dict[str, str], files: tuple[int, ...]) -> client.Ran:
+    def run(
+        _argv: object, limit: float, env: dict[str, str], files: tuple[int, ...], _flight: Path
+    ) -> client.Ran:
         with os.fdopen(os.dup(files[1])) as log:
             return fake_run(env, Path(f"/proc/self/fd/{log.fileno()}"), limit)
 
     asked: list[dict[str, range]] = []
 
-    def programs(
-        _since: int, _since_ns: int, beside: dict[str, range]
-    ) -> tuple[list[object], list[str], str]:
+    def programs(_path: Path, beside: dict[str, range]) -> tuple[list[object], list[str], str]:
         asked.append(beside)
         return [], ["depth = 4, trace 1 on chip 0: why"], "a note"
 

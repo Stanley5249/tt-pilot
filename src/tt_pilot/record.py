@@ -13,6 +13,7 @@ from tt_pilot import hang
 from tt_pilot.client import alive
 from tt_pilot.collect import Collector
 from tt_pilot.cores import leave_step_core
+from tt_pilot.handover import FLIGHT, REQUEST
 from tt_pilot.recording import Recording
 
 POLL_SECONDS = 0.25
@@ -62,7 +63,7 @@ def attach(recording: Recording, spool: Path) -> None:
     collector = Collector(recording, spool)
     try:
         while any(alive(process.name) for process in spool.iterdir() if process.name.isdecimal()):
-            _poll(collector)
+            collector.poll()
             time.sleep(POLL_SECONDS)
     except KeyboardInterrupt:
         print(f"tt-pilot: detached from {spool}", file=sys.stderr)
@@ -93,60 +94,35 @@ def _finish(collector: Collector, exit_code: int | None) -> None:
 
 # -- a warm worker ---------------------------------------------------------------------------
 
-FLUSHED = (
-    "flushed"  # a file in the recording: the monotonic time of the last request that it answered
-)
-
-
-def _poll(collector: Collector) -> None:
-    # A request belongs to the recording. Its collector can change during recovery.
-    folder = collector.recording.path
-    request = folder / "flush"
-    if not request.exists():
-        collector.poll()
-        return
-    request.unlink()
-    when = time.monotonic_ns()
-    collector.poll(final=True)
-    temporary = folder / "flushed.tmp"
-    temporary.write_text(str(when), newline="\n")
-    temporary.replace(folder / FLUSHED)
-
 
 def follow(recording: Recording, pid: int) -> None:
-    """Collect from a warm worker until it ends."""
+    """Collect from a warm worker until it ends, and give each flight its part."""
     leave_step_core()  # before DuckDB starts its threads
-    spool = (recording.path / "spool").resolve()
-    collector = Collector(recording, spool)
+    collector = Collector(recording, (recording.path / "spool").resolve())
     recording.collector_pid = os.getpid()
     recording.save()
+    request = recording.path / REQUEST
     while alive(str(pid)):
-        _poll(collector)
+        if request.exists():
+            _hand_over(collector)
+            request.unlink()
+        else:
+            collector.poll()
         time.sleep(POLL_SECONDS)
     _finish(collector, None)
-    if not (recording.path / "definitions").is_dir():
-        shutil.rmtree(
-            recording.path
-        )  # its TTNN has no flight recorder, or it never opened the card
+    _hand_over(collector)
+    shutil.rmtree(recording.path)
 
 
-def flush(recording: Recording, timeout: float = 30) -> None:
-    """Wait until the collector of a warm worker has copied every row up to now."""
-    if not recording.collector_pid:
-        raise LookupError(f"the collector of {recording.path} did not start")
-    if recording.ended_ns is not None or not alive(str(recording.collector_pid)):
+def _hand_over(collector: Collector) -> None:
+    file = collector.recording.path / FLIGHT
+    try:
+        flight = Recording.load(Path(file.read_text()) / "run.json")
+    except (OSError, LookupError):  # no command since the last flight, or its folder is gone
         return
-    asked = time.monotonic_ns()
-    (recording.path / "flush").touch()
-    end = time.monotonic() + timeout
-    file = recording.path / FLUSHED
-    while time.monotonic() < end:
-        if file.exists() and int(file.read_text() or 0) >= asked:
-            return
-        if not alive(str(recording.collector_pid)):
-            return
-        time.sleep(0.05)
-    raise LookupError(f"the collector of {recording.path} did not answer for {timeout:g} s")
+    collector.hand_over(flight)
+    if flight.ended_ns:
+        file.unlink()
 
 
 if __name__ == "__main__":
