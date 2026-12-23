@@ -24,14 +24,14 @@ If the recording has requests, the page starts at the first one. The startup is 
 | Group | Tracks |
 | --- | --- |
 | `engine PID` | engine steps, one track per request in the order of arrival, and the scheduler's counters |
-| `host process PID` | host events and calls, one track per thread, with the memory and CPU use of the process |
+| `host process PID` | [host events](usage.md#host-events) and calls of ops, one track per thread, with the memory and CPU use of the process |
 | `chip N` | replays, ops inside their layers, background ops, missing records, and counters |
 | `chip N Tensix cores` | one track per core: its ops, or its use in an overview |
 | `host` | free memory |
 
 Perfetto adds a number of its own to the name of a group or track. Ignore it.
 
-Click the arrow beside a group to open or close it. Zoom with Ctrl and the mouse wheel or with `W` and `S`, and move with `A` and `D`. Click a slice to see its details, and press `F` to zoom to it.
+Click the arrow beside a group to open or close it. Zoom with Ctrl and the mouse wheel or with `W` and `S`, and move with `A` and `D`. Click a slice to see its details, and press `F` to zoom to it. A narrow slice shows only the first letters of its name, so zoom in to read it.
 
 ## Follow a request
 
@@ -50,7 +50,7 @@ The upper slice of a request covers its life and shows its TTFT and TPOT. The sl
 
 A third row appears inside a step with several kinds of work. `untraced ops` are ops that the host sent one by one, and `replay of trace N` is one execution of a Metal trace.
 
-One step serves all running requests, so the same step appears on several request tracks. The track `engine steps` shows it once.
+One step serves all running requests, so the same step appears on several request tracks and in several rows of `Longest waits`. The track `engine steps` shows it once.
 
 The engine sends the next step before it reads the token of the last one. The chips can therefore work on the next step during `wait for read`. That step shows on the request only from the moment of the read, but its full length is on `engine steps`.
 
@@ -64,7 +64,7 @@ The tabs at the bottom are statistics of what the page shows. In `Requests` and 
 | Longest waits | What were the 100 longest single waits? |
 | Waits | What did all requests together wait for? |
 | Engine steps | How long do steps with and without a prefill chunk take? |
-| Layers | Which layer takes the most time on the chip? `gap_us` is the mean idle time around its ops. |
+| Layers | Which layer takes the most time on the chip? `gap_us` is the idle time of the chip before its ops, for one run of the layer. |
 | Ops | Which op takes the most time, on how many cores, and [what limits it](usage.md#what-limits-an-op)? |
 | Tensix cores | Which cores are busy, and which are idle? |
 
@@ -76,7 +76,7 @@ The box at the top runs SQL on the same data when the text starts with `:`.
 
 ## Follow an op to its cores
 
-Click an op on the `ops` track. Its details name the tensors, the kernels, the number of cores and [what limited it](usage.md#what-limits-an-op). An arrow named `last core` leads to the core that finished last. That core decided when the op ended, so compare it with the other cores of the op.
+The `ops` track of a chip has two rows. The upper one shows layers and the lower one shows ops, which are often too short to see until you zoom in. Click an op. Its details name the tensors, the kernels, the number of cores and [what limited it](usage.md#what-limits-an-op). `own_us` is how far the op moved the end of the step, and `gap_us` is the idle time before it. An arrow named `last core` leads to the core that finished last. That core decided when the op ended, so compare it with the other cores of the op.
 
 The details of a core slice are in cycles of the chip clock, which is about 1000 cycles per microsecond on Wormhole:
 
@@ -116,9 +116,9 @@ A counter shares the time with the op above it. That alone does not prove that t
 
 Four people chat with a model, and one of them sees the text stop for a third of a second.
 
-1. The tab `Longest waits` has a `wait for read` of 345 ms at the top. Click its `id`.
+1. Open the tab `Longest waits`. Long prefill chunks come first, which is normal. Below them is a `wait for read` of 345 ms. Click its `id`, and press `F`.
 2. The slice sits right after a step. The token was ready on the chip, and nobody collected it for 345 ms.
-3. Look at the `host process` track below. During that time, `model.execute` of the next step is running. The next step holds a prefill chunk, and its ops are not in a trace, so the host sends them one by one.
+3. Look at the `host process` below the requests, at the same time. `model.execute` fills the wait. Click it. Its `step` is one higher, so the engine was sending the next step. That step holds a prefill chunk, and its ops are not in a trace, so the host sends them one by one.
 4. The token waited for the host to send the prefill of somebody else. A faster chip would not have helped.
 
 ## What to trust

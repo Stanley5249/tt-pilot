@@ -104,7 +104,7 @@ def export(
 
 
 def address(trace: Exported) -> str:
-    """Return the page of Perfetto with the commands that open the tables and the request tracks."""
+    """Return the page of Perfetto with the commands that open the tables and all groups but the cores."""
     commands = [
         {
             "id": "dev.perfetto.RunQueryAndShowTab",
@@ -113,7 +113,10 @@ def address(trace: Exported) -> str:
         for name, title in trace.tables.items()
     ]
     commands.append(
-        {"id": "dev.perfetto.ExpandTracksByRegex", "args": [r"^(engine|chip) \d+( \d+)?$"]}
+        {
+            "id": "dev.perfetto.ExpandTracksByRegex",
+            "args": [r"^(engine|host process|chip) \d+( \d+)?$"],
+        }
     )
     view = f"&visStart={trace.view[0]}&visEnd={trace.view[1]}" if trace.view else ""
     return f"{UI}/#!/?startupCommands={quote(json.dumps(commands), safe='')}{view}"
