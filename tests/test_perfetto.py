@@ -19,7 +19,7 @@ from tt_pilot.evidence import open_evidence
 MS = 1_000_000
 type Event = dict[str, Any]
 
-SHOWN = {"calls", "clock", "counters", "cores", "events", "firmware", "flows", "ops", "steps", "telemetry", "timeline", "tokens", "unread"}  # fmt: skip
+SHOWN = {"calls", "clock", "counters", "cores", "events", "firmware", "flows", "ops", "steps", "telemetry", "timeline", "token_times", "unread"}  # fmt: skip
 HIDDEN = {
     "arrows": "drawn as arrows",
     "chips": "one moment per chip, before its first row",
@@ -36,6 +36,7 @@ HIDDEN = {
     "step_work": "joins events and steps, which arrows connect",
     "whole_replays": "a part of steps",
     "window_steps": "a statistic",
+    "tokens": "token_times",
     "windows": "the commands and phases of events",
 }
 
@@ -52,9 +53,10 @@ def served(process: Process) -> duckdb.DuckDBPyConnection:
     process.event("request.arrived", 2 * MS, args=(100,), text="a")
     process.event("request.scheduled", 3 * MS, args=(0, 100, 0, 100), text="a")
     for step, at in ((1, 10 * MS), (2, 20 * MS)):
+        prompt = (0, 1, 100) if step == 1 else (1, 0, 0)
         row = "0:0-100" if step == 1 else "0:100-101d"
         process.event("scheduler.schedule", at - 2000, at - 1500, (1, 0, 0, step + 1))
-        process.event("model.execute", at - 1000, at + 5000, (step, 0, 1, 100), text=row)
+        process.event("model.execute", at - 1000, at + 5000, (step, *prompt), text=row)
         process.event("runner.read_tokens", at + 6000, at + 9000, (step,))
         for chip in (0, 1):
             ops = [Op(p, at + 1000 * p, 900, replay=step, chip=chip) for p in (1, 2)]
@@ -100,16 +102,49 @@ def test_shows_every_row(served: duckdb.DuckDBPyConnection, tmp_path: Path) -> N
         served,
         """SELECT (SELECT count(*) FROM events WHERE name <> 'process') + (SELECT count(*) FROM calls), (SELECT count(*) FROM ops),
         (SELECT count(*) FROM steps), (SELECT count(*) FROM unread), (SELECT count(*) FROM cores),
-        (SELECT count(*) FROM requests) + (SELECT count(ready_ns) FROM tokens)""",
+        (SELECT count(*) FROM token_times)""",
     )
     assert slices["thread"] == host
     assert slices["ops"] + slices["background"] == ops == 9
-    assert slices["steps"] == steps == 4
+    assert slices["traces"] == steps == 4
     assert slices["unread"] == unread
     assert slices["core"] == cores == 18
-    assert slices["request"] == requests == 3
+    assert slices["request"] == requests
     values = rows(served, "SELECT count(*) FROM counters WHERE value IS NOT NULL")
     assert [(sum(e["ph"] == "C" for e in events),)] == values
+
+
+def test_a_request_shows_what_it_waited_for(served: duckdb.DuckDBPyConnection) -> None:
+    ms = f"round((start_ns - {10 * MS}) / 1e3, 1), round((end_ns - {10 * MS}) / 1e3, 1)"
+    assert rows(served, f"SELECT step, part, {ms} FROM token_times ORDER BY start_ns") == [
+        (None, "queue", -8000.0, -7000.0),
+        (1, "wait for chip", -7000.0, 1.0),
+        (1, "prefill", 1.0, 2.9),
+        (1, "wait for read", 2.9, 9.0),
+        (2, "wait for chip", 9.0, 10001.0),
+        (2, "decode", 10001.0, 10002.9),
+        (2, "wait for read", 10002.9, 10009.0),
+    ]
+
+
+def test_a_step_with_other_prompts_shows_both_parts(process: Process) -> None:
+    process.open_chip()
+    process.capture(1, "DecodeDeviceOperation")
+    process.capture(9, "PromptDeviceOperation", trace=None, at=10 * MS)
+    process.event("request.scheduled", 1 * MS, args=(0, 100, 0, 100), text="a")
+    process.event("model.execute", 2 * MS, 3 * MS, (1, 0, 1, 100), text="0:0-100")
+    process.event("model.execute", 9 * MS, 12 * MS, (2, 1, 1, 50), text="0:100-101d 1:0-50")
+    process.ops([Op(9, 10 * MS + 500, 700, replay=0)])
+    process.replay([Op(1, 11 * MS, 900, replay=1)])
+    process.event("runner.read_tokens", 40 * MS, 41 * MS, (2,))
+    db = open_evidence(collect(process))
+    shown = f"SELECT name, (start_ns - {10 * MS}) / 1e3, (end_ns - {10 * MS}) / 1e3 FROM timeline"
+    assert rows(db, f"{shown} WHERE owner LIKE 'engine%' AND start_ns > {3 * MS} ORDER BY ALL") == [
+        ("decode + prefill of others", 0.5, 1000.9),
+        ("trace 0", 1000.0, 1000.9),
+        ("untraced ops", 0.501, 1.2),
+        ("wait for read", 1000.9, 31000.0),
+    ]
 
 
 def test_times_match_the_recording(served: duckdb.DuckDBPyConnection, tmp_path: Path) -> None:
@@ -149,10 +184,10 @@ def test_arrows_lead_from_the_schedule_to_the_chip_and_the_token(
     found = Counter((s["name"], at[ends[s["id"]]["tid"]]) for s in starts)
     assert found == {
         ("schedule", ("process 4242", "thread 1")): 2,
-        ("submit", ("chip 0", "steps")): 2,
-        ("submit", ("chip 1", "steps")): 2,
+        ("submit", ("chip 0", "traces")): 2,
+        ("submit", ("chip 1", "traces")): 2,
         ("send", ("chip 0", "ops")): 1,
-        ("token", ("engine 4242", "request a")): 2,
+        ("token", ("engine 4242", "request 1 (a)")): 2,
     }
     for start in starts:
         end = ends[start["id"]]
@@ -163,13 +198,13 @@ def test_arrows_lead_from_the_schedule_to_the_chip_and_the_token(
         if start["name"] == "submit":  # the engine step holds its submissions
             assert {"model.execute", "trace.submit"} <= around(start)
         if start["name"] == "token":
-            assert around(end) <= {"prefill", "decode"}
+            assert around(end) & {"prefill", "decode"}
 
 
 def test_window_leaves_out_the_rest(served: duckdb.DuckDBPyConnection, tmp_path: Path) -> None:
     events = load(served, tmp_path, from_s=0.0195, to_s=0.0205)
     at = tracks(events)
-    assert {e["args"]["replay"] for e in events if at.get(e["tid"], "")[1:] == ("steps",) and e["ph"] == "X"} == {2}  # fmt: skip
+    assert {e["args"]["replay"] for e in events if at.get(e["tid"], "")[1:] == ("traces",) and e["ph"] == "X"} == {2}  # fmt: skip
 
 
 def test_a_step_without_an_end_still_shows(process: Process, tmp_path: Path) -> None:

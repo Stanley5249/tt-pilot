@@ -443,18 +443,37 @@ tt-pilot perfetto NAME --from 31.4 --to 32.6 --cores
 
 The command prints a link to a page on port 9001 of this machine. The page opens the recording in [Perfetto](https://ui.perfetto.dev) inside your browser and does not upload it. Press Ctrl-C when the page has loaded. If your browser runs on another machine, forward the port first. Any free local port works, such as `ssh -L 49001:127.0.0.1:9001 HOST` and then `http://127.0.0.1:49001`.
 
-| Group          | Tracks                                                                    |
-| -------------- | ------------------------------------------------------------------------- |
-| `chip N`       | trace replays, ops, background programs, times that nobody read, counters |
-| `chip N cores` | the op on each core, with `--cores`                                       |
-| `process PID`  | host events and the calls that sent ops, per thread                       |
-| `engine PID`   | queue, prefill and each token of a request, and the scheduler's counters  |
+| Group | Tracks |
+| --- | --- |
+| `engine PID` | what each request waited for, in the order of arrival, and the scheduler's counters |
+| `process PID` | host events and the calls that sent ops, per thread |
+| `chip N` | trace replays, ops, background programs, times that nobody read, counters |
+| `chip N cores` | the op on each core, with `--cores` |
 
-Click a slice to see its arrows and its details. To find out why a token was slow, click it, follow its arrow to `model.execute`, and open the calls and submissions inside that step. Their arrows lead to the ops and replays on the chip. Perfetto points an arrow to the slice that starts later, so an arrow can point the other way when the token started to wait before its engine step.
+Read a request from left to right. Each slice names what the request waited for:
+
+| Slice | Meaning |
+| --- | --- |
+| `queue` | the scheduler had not started the request |
+| `wait for chip` | the chips had not started the next step |
+| `prefill`, `decode` | the chips ran the step |
+| `decode + prefill of others` | the chips ran one step with this request's token and prompts of other requests, one after the other |
+| `wait for read` | the chips were done, but the engine had not read the token |
+| `no chip times` | the recording lacks the end of the step on the chips |
+
+A step belongs to all its requests, so the same step appears on several request tracks. That does not mean the chips ran it several times. If a step has ops outside traces and replays, the slices below show the time of each.
+
+Click a slice to see its arrows and its details. An arrow leads from `scheduler.schedule` to `model.execute`, and from there to the requests, the calls' ops and the replays of the step. Perfetto points an arrow to the slice that starts later. The clocks of a chip and the host differ by up to `error_us`, so the arrow of a replay can point backwards by that much.
+
+To add up what the requests waited for, use the same rows in SQL:
+
+```sh
+tt-pilot query NAME "SELECT part, count(*) AS n, sum(end_ns - start_ns) / 1e6 AS ms FROM token_times GROUP BY part ORDER BY ms DESC"
+```
 
 A core slice shows when one core ran its part of an op. Its details hold the times of the kernels in cycles, because the recorder does not know when a kernel started. The core tracks add about 0.6 million slices for each second of Gemma 4 prefill. The browser holds the whole file in memory, so `--cores` needs `--to`.
 
-The same data is in the views `timeline`, `arrows` and `counters` and the macro `core_times`. Perfetto can also run SQL on what it shows.
+The same data is in the views `timeline`, `token_times`, `arrows` and `counters` and the macro `core_times`. Perfetto can also run SQL on what it shows.
 
 Compare `timeline.error_ns` with the separation between events. Zero denotes a host timestamp on the recording clock. NULL means the bound is unknown. `counters` reports rates over intervals and samples at their read times. Overlap alone cannot attribute a counter to one op.
 
