@@ -17,7 +17,7 @@ INCLUDE = re.compile(rb'^[ \t]*#[ \t]*include[ \t]+(?:"([^"\n]+)"|(<)|(\S))', re
 def store() -> Path:
     """The folder of all versions."""
     cache = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
-    return Path(cache) / "tt-warm" / "kernels"
+    return Path(cache) / "tt-pilot" / "kernels"
 
 
 def closure(source: Path) -> dict[Path, bytes]:

@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from importlib.util import find_spec
 from pathlib import Path
 
-# Seconds without progress after which a program of the warm worker counts as hung. A run sets its own with TT_WARM_HANG.
+# Seconds without progress after which a program of the warm worker counts as hung. A run sets its own with TT_PILOT_HANG.
 SECONDS = 10.0
 SCRIPTS = (
     "dump_callstacks",
@@ -42,7 +42,7 @@ FRAME = re.compile(r"#\d+ (?:0x[0-9A-Fa-f]+ in )?(\S+) \(\) at (\S+) (\d+):\d+")
 
 def command(folder: Path) -> str:
     """The value of TT_METAL_DISPATCH_TIMEOUT_COMMAND_TO_EXECUTE. tt-metal runs it with `system`."""
-    # -I: the PYTHONPATH of a run may hold another tt_warm. The path names this one, which imports no other module.
+    # -I: the PYTHONPATH of a run may hold another tt_pilot. The path names this one, which imports no other module.
     return shlex.join([sys.executable, "-I", str(Path(__file__).resolve()), str(folder)])
 
 
@@ -55,11 +55,11 @@ def environment(folder: Path, seconds: float) -> dict[str, str]:
     return {name: os.environ.get(name, value) for name, value in wanted.items()}
 
 
-STORE = "tt-warm/kernels/"
+STORE = "tt-pilot/kernels/"
 
 
 def origins(folder: Path) -> dict[str, tuple[str, str]]:
-    """The copy and the source of each kernel that `tt_warm.kernels.freeze` copied, by `_key`."""
+    """The copy and the source of each kernel that `tt_pilot.kernels.freeze` copied, by `_key`."""
     found: dict[str, tuple[str, str]] = {}
     file = folder / "kernels.jsonl"
     if file.exists():
@@ -237,7 +237,7 @@ LIMIT = 90  # seconds for each attempt
 # tt-triage asks the process that hung which programs it runs, so nothing can be read after that process has ended.
 ENDED = (
     "no program of tt-metal runs on this host, so nothing says what the card did. "
-    "Read a hang before its process ends: set TT_METAL_OPERATION_TIMEOUT_SECONDS, or start the process with tt-warm record"
+    "Read a hang before its process ends: set TT_METAL_OPERATION_TIMEOUT_SECONDS, or start the process with tt-pilot record"
 )
 
 
@@ -321,7 +321,7 @@ def main() -> None:
     tmp.write_text(json.dumps(report, indent=1), newline="\n")
     tmp.replace(folder / REPORT)
     # The command's own output may be captured, as pytest does, so the client prints the summary.
-    sys.stderr.write(f"tt-warm: a program made no progress, see {folder / REPORT}\n")
+    sys.stderr.write(f"tt-pilot: a program made no progress, see {folder / REPORT}\n")
     sys.stderr.flush()
 
 

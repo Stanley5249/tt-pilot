@@ -18,11 +18,11 @@ from typing import Any
 
 import ttnn
 
-from tt_warm import CorruptError, kernels
-from tt_warm.checksum import Range, checksum
-from tt_warm.client import users
-from tt_warm.cores import step_core
-from tt_warm.deadline import deadline
+from tt_pilot import CorruptError, kernels
+from tt_pilot.checksum import Range, checksum
+from tt_pilot.client import users
+from tt_pilot.cores import step_core
+from tt_pilot.deadline import deadline
 
 type FileKey = tuple[str, int, int, int]
 
@@ -117,7 +117,7 @@ class Resident:
             self.frozen[source] = str(kernels.freeze(path)) if local else source
             self.stats.kernels.add(self.frozen[source])
             if local:
-                # A hang report names the source, not the copy, see `tt_warm.hang`.
+                # A hang report names the source, not the copy, see `tt_pilot.hang`.
                 with self.marker.with_name("kernels.jsonl").open("a") as file:
                     file.write(json.dumps([self.frozen[source], source]) + "\n")
         return self.frozen[source]
@@ -144,7 +144,7 @@ class Resident:
         return self.mesh
 
     def watch(self, seconds: float) -> None:
-        """Count a program as hung after `seconds` without progress, 0 for never. See `tt_warm.hang`."""
+        """Count a program as hung after `seconds` without progress, 0 for never. See `tt_pilot.hang`."""
         self.hang = seconds
         if self.mesh is not None:
             ttnn.device.SetOperationTimeoutSeconds(self.mesh, seconds)

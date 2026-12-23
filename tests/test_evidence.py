@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 from conftest import Op, Process, ask, collect, empty_process, rows, workload
 
-from tt_warm.cli import columns, main
-from tt_warm.evidence import open_evidence, open_window
-from tt_warm.programs import by_command, compare
-from tt_warm.recording import Recording
+from tt_pilot.cli import columns, main
+from tt_pilot.evidence import open_evidence, open_window
+from tt_pilot.programs import by_command, compare
+from tt_pilot.recording import Recording
 
 
 def step(replay: int, at: int, *cycles: int, gap: int = 100) -> list[Op]:
@@ -480,7 +480,7 @@ def test_compare_tells_an_unread_op_from_a_removed_one(
     assert [(row["new_us"], row["change_us"]) for row in found] == [(None, None), (0, -0.6)]
 
 
-# -- the programs of tt-warm compare ---------------------------------------------------------------
+# -- the programs of tt-pilot compare ---------------------------------------------------------------
 
 type Replay = tuple[int, dict[int, int], bool]
 """A trace, the cycles of each program in it, and whether its records arrived."""
@@ -505,11 +505,11 @@ def run_command(
             process.replay(ops, trace=trace, read=read)
         at += 50_000
         if phase != "unnamed":
-            process.event("tt-warm.phase", entered, at, text=phase)
+            process.event("tt-pilot.phase", entered, at, text=phase)
     text = json.dumps(
         {"variant": variant, "round": number, "code": 0, "comparison": str(comparison)}
     )
-    process.event("tt-warm.command", begin, at + 10_000, text=text)
+    process.event("tt-pilot.command", begin, at + 10_000, text=text)
 
 
 def programs(process: Process, *labels: str, trace: int | None = None) -> None:

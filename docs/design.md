@@ -1,6 +1,6 @@
 # Design
 
-A benchmark can answer "Did this edit make the model faster, and did the output change?" with the TTNN it already uses. To find which device programs account for a change, tt-warm also needs a TTNN build with the flight recorder.
+A benchmark can answer "Did this edit make the model faster, and did the output change?" with the TTNN it already uses. To find which device programs account for a change, tt-pilot also needs a TTNN build with the flight recorder.
 
 ```text
 compare -> worker -> benchmark -> step times and outputs -> comparison
@@ -12,7 +12,7 @@ compare -> worker -> benchmark -> step times and outputs -> comparison
 
 ## What does one decode step produce?
 
-In this example, a benchmark times one decode step. It runs a saved sequence of TTNN commands once on two chips. [Words of tt-warm](usage.md#words-of-tt-warm) says what a step, an op and a record count.
+In this example, a benchmark times one decode step. It runs a saved sequence of TTNN commands once on two chips. [Words of tt-pilot](usage.md#words-of-tt-pilot) says what a step, an op and a record count.
 
 ```text
 Time ------------------------------------------------------>
@@ -31,7 +31,7 @@ The worker runs one Python command at a time. Each command gets its own argument
 
 | Resource | When the worker can reuse it |
 | --- | --- |
-| Python packages | The environment and the tt-warm version match. If a class survives cleanup and its source changes, the worker restarts. |
+| Python packages | The environment and the tt-pilot version match. If a class survives cleanup and its source changes, the worker restarts. |
 | Mesh | The next call to `open_mesh_device` requests the same configuration. |
 | Weights | The same file loads onto the open mesh with default options. The worker checks cached weights after each command. |
 | Compiled kernels | The source and local headers have the same contents, even in another copy of the project. |
@@ -50,9 +50,9 @@ With `--least`, `decide.py` chooses which variants to repeat. Its estimate of ti
 
 ## How does a recording explain a change?
 
-The collector copies raw rows, tracks loss and samples host resource use. SQL decodes each recording. [programs.py](../src/tt_warm/programs.py) compares runs using those results and the baseline rounds selected by the benchmark driver.
+The collector copies raw rows, tracks loss and samples host resource use. SQL decodes each recording. [programs.py](../src/tt_pilot/programs.py) compares runs using those results and the baseline rounds selected by the benchmark driver.
 
-The host marks each command, variant and round. Within a named phase, tt-warm matches replays by trace and position. A change in trace order can put different work at the same position. In that case tt-warm withholds the program comparison.
+The host marks each command, variant and round. Within a named phase, tt-pilot matches replays by trace and position. A change in trace order can put different work at the same position. In that case tt-pilot withholds the program comparison.
 
 A core records its start time, duration, compute counters and NoC traffic. Level 2 adds data movement timing, waits and kernel marks. The device must keep working even if the host falls behind, so a full device buffer overwrites its oldest records.
 
@@ -84,13 +84,13 @@ Host reads counter     10 GB                  16 GB
 Ops on the chip        A B C D E A B C D E A B C D
 ```
 
-The 6 GB are exact for the interval. Which op moved them is unknown, because the interval holds many ops. Each reading keeps the host time before and after the read, the raw words and the address. The [SQL files](../src/tt_warm/sql) turn them into bytes, degrees and watts, so a wrong unit can be fixed later without a new run.
+The 6 GB are exact for the interval. Which op moved them is unknown, because the interval holds many ops. Each reading keeps the host time before and after the read, the raw words and the address. The [SQL files](../src/tt_pilot/sql) turn them into bytes, degrees and watts, so a wrong unit can be fixed later without a new run.
 
 See [why the host reads the registers](decisions.md#read-registers-from-the-host) instead of a program on the chip.
 
 ## Why does one recording contain several files?
 
-tt-warm gives TT-Metal a temporary directory under `/dev/shm`, a memory-backed filesystem on Linux. Each process writes a separate sequence of files for each kind of data. Here one operation runs on 42 cores of chip 0. The file boundary is illustrative.
+tt-pilot gives TT-Metal a temporary directory under `/dev/shm`, a memory-backed filesystem on Linux. Each process writes a separate sequence of files for each kind of data. Here one operation runs on 42 cores of chip 0. The file boundary is illustrative.
 
 ```text
 One process

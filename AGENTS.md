@@ -1,4 +1,4 @@
-# tt-warm agent rules
+# tt-pilot agent rules
 
 Use the [`tenstorrent` skill](https://github.com/Stanley5249/tt-skills/blob/main/skills/tenstorrent/SKILL.md) for hardware access, recovery and how to read device performance.
 
@@ -7,16 +7,16 @@ Use the [`tenstorrent` skill](https://github.com/Stanley5249/tt-skills/blob/main
 - Cover the first steps in the [README](README.md), and workflows, event names and metric limits in [Usage](docs/usage.md). Readers must be able to finish a task without the skill.
 - Read [Design](docs/design.md) before changing the worker, collection or the views. State the rules any implementation must keep.
 - Keep tradeoffs and failures in [Decisions](docs/decisions.md) while they affect future choices. Drop obsolete advice.
-- `COMMENT ON` in the [SQL files](src/tt_warm/sql) is the only description of a table, view or macro. Its first line is the question that it answers, and the other lines say how to read the answer. [`columns.sql`](src/tt_warm/sql/columns.sql) defines each column once, and again for a view where it means something else. Link to `help` or `--columns` from the docs instead of repeating a column or threshold.
+- `COMMENT ON` in the [SQL files](src/tt_pilot/sql) is the only description of a table, view or macro. Its first line is the question that it answers, and the other lines say how to read the answer. [`columns.sql`](src/tt_pilot/sql/columns.sql) defines each column once, and again for a view where it means something else. Link to `help` or `--columns` from the docs instead of repeating a column or threshold.
 - The stream format belongs to tt-metal's `stream.hpp` and `hostdev/flight_recorder.h`. Give a field a new name when its meaning changes.
 
 ## Constraints
 
-- Only [`worker.py`](src/tt_warm/worker.py) and what it runs may import ttnn or torch. Keep both out of the dependencies, because the workload brings its own.
+- Only [`worker.py`](src/tt_pilot/worker.py) and what it runs may import ttnn or torch. Keep both out of the dependencies, because the workload brings its own.
 - `hang.py` runs inside tt-triage's process and imports only the standard library.
 - Keep decoding and per-recording metrics in SQL. Follow the [collection and comparison boundaries](docs/design.md#how-does-a-recording-explain-a-change).
 - Keep a heuristic off by default, or show its result as a [label beside the measured numbers](docs/decisions.md#label-a-heuristic-and-keep-the-numbers-beside-it).
-- Answer questions about one recording with a query over the views, so a reader can repeat it with `tt-warm query`.
+- Answer questions about one recording with a query over the views, so a reader can repeat it with `tt-pilot query`.
 - Keep unknown values NULL. DuckDB's `greatest` and `least` skip NULL, so guard them with a `CASE`.
 - During `0.x`, remove obsolete fallbacks when replacing commands, configuration or saved formats.
 - Test a rule with the synthetic streams in [`conftest.py`](tests/conftest.py), which needs no device.

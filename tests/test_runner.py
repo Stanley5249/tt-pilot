@@ -14,11 +14,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from tt_warm import cli, client, deadline, decide, hang, kernels, phase, scope
-from tt_warm.compare import Case, Comparison
-from tt_warm.cores import leave_step_core, step_core
-from tt_warm.interpreter import Interpreter
-from tt_warm.variants import EditError, Variant, grid, make
+from tt_pilot import cli, client, deadline, decide, hang, kernels, phase, scope
+from tt_pilot.compare import Case, Comparison
+from tt_pilot.cores import leave_step_core, step_core
+from tt_pilot.interpreter import Interpreter
+from tt_pilot.variants import EditError, Variant, grid, make
 
 # -- kernels ---------------------------------------------------------------------------
 
@@ -85,7 +85,7 @@ def test_edits_change_the_copy_alone(checkout: Path, tmp_path: Path):
 
 
 def test_the_difference_leaves_out_what_the_copy_leaves_out(checkout: Path, tmp_path: Path):
-    tree(checkout, src__tt_warm__cli_hpp="old;\n")
+    tree(checkout, src__tt_pilot__cli_hpp="old;\n")
     caches = [checkout / "src/p/__pycache__", checkout / "src/__pycache__"]
     for cache in caches:
         cache.mkdir()
@@ -214,12 +214,12 @@ def fake_run(env: dict[str, str], log: Path, limit: float) -> client.Ran:
         return client.Ran(1)
     if "wide = 5" in text:  # only the first case works
         row = {"name": "x", "ms": [4.0] * 50, "output": False}
-        Path(env["TT_WARM_REPORT"]).write_text(json.dumps(row) + "\n")
+        Path(env["TT_PILOT_REPORT"]).write_text(json.dumps(row) + "\n")
         return client.Ran(1)
     depth = float(text.split("depth = ")[1].split(";")[0])
     steps = 49 if "wide = 9" in text else 50
     row = {"name": "x", "ms": [depth] * steps, "output": "wide = 3" in text}
-    Path(env["TT_WARM_REPORT"]).write_text(json.dumps(row) + "\n")
+    Path(env["TT_PILOT_REPORT"]).write_text(json.dumps(row) + "\n")
     return client.Ran(0, mesh_reused=True, weights_loaded=0)
 
 
@@ -291,7 +291,7 @@ def test_a_variant_is_compared_with_the_base_runs_around_it(checkout: Path):
     ran: list[tuple[str, int]] = []
 
     def drift(env: dict[str, str], log: Path, _limit: float) -> client.Ran:
-        variant, number = env["TT_WARM_VARIANT"], int(env["TT_WARM_ROUND"])
+        variant, number = env["TT_PILOT_VARIANT"], int(env["TT_PILOT_ROUND"])
         log.touch()
         ran.append((variant, number))
         ms = {
@@ -300,7 +300,7 @@ def test_a_variant_is_compared_with_the_base_runs_around_it(checkout: Path):
             "late": 10.03 + 10 * (number > 0),
         }
         row = {"ms": [ms[variant]] * 50, "output": 0}
-        Path(env["TT_WARM_REPORT"]).write_text(json.dumps(row) + "\n")
+        Path(env["TT_PILOT_REPORT"]).write_text(json.dumps(row) + "\n")
         return client.Ran(0)
 
     comparison = Comparison(checkout, drift, least=decide.Least("0.3%"))
@@ -392,7 +392,7 @@ def test_names_are_spans_of_the_recorder(monkeypatch: pytest.MonkeyPatch):
         pass
     with scope("layer 3"):
         pass
-    assert spans == [("tt-warm.phase", 5, 5, "decode"), ("scope", 5, 5, "layer 3")]
+    assert spans == [("tt-pilot.phase", 5, 5, "decode"), ("scope", 5, 5, "layer 3")]
 
 
 # -- the interpreter -------------------------------------------------------------------
@@ -554,7 +554,7 @@ Dev,Loc,CB,Kind,Address,Size,Page Size,Size (pages),Pushed,Popped,Occupancy
 
 
 def test_a_hang_report_names_the_source_line(tmp_path: Path):
-    copy = tmp_path / "tt-warm/kernels/0123/copy.cpp"
+    copy = tmp_path / "tt-pilot/kernels/0123/copy.cpp"
     copy.parent.mkdir(parents=True)
     copy.write_text("void kernel_main() {\n    cb_wait_front(CB_TAPS, TAPS + 1);\n}\n")
     tables = hang._sections(TRIAGE.replace("COPY", str(copy)))
@@ -655,7 +655,7 @@ def test_restart_names_changed_variables_without_values(monkeypatch: pytest.Monk
     monkeypatch.setenv("HF_TOKEN", "old")
     old = client.identity()
     monkeypatch.setenv("HF_TOKEN", "new")
-    monkeypatch.setenv("TT_WARM_REPORT", "unused")
+    monkeypatch.setenv("TT_PILOT_REPORT", "unused")
     assert client.changed(old) == "HF_TOKEN"
 
 
@@ -667,4 +667,4 @@ def test_an_upgrade_replaces_the_worker(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(client, "version", newer)
     assert client.identity() != old
-    assert client.changed(old) == "tt-warm version"
+    assert client.changed(old) == "tt-pilot version"

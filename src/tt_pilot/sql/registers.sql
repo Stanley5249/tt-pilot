@@ -70,8 +70,8 @@ Give the host time in ns, such as readings_at(437553508021714).';
 -- A window is a phase of a command, or else the command, or else the whole recording.
 CREATE VIEW windows AS
 WITH command AS (
-  SELECT pid, start_ns, end_ns, text->>'variant' AS variant, (text->>'round')::INTEGER AS round FROM events WHERE name = 'tt-warm.command' AND text LIKE '{%'),
-phase AS (SELECT pid, start_ns, end_ns, text AS phase FROM events WHERE name = 'tt-warm.phase'),
+  SELECT pid, start_ns, end_ns, text->>'variant' AS variant, (text->>'round')::INTEGER AS round FROM events WHERE name = 'tt-pilot.command' AND text LIKE '{%'),
+phase AS (SELECT pid, start_ns, end_ns, text AS phase FROM events WHERE name = 'tt-pilot.phase'),
 parts AS (
   SELECT c.variant, c.round, p.phase, coalesce(p.pid, c.pid) AS pid, greatest(p.start_ns, c.start_ns) AS from_ns, least(p.end_ns, coalesce(c.end_ns, p.end_ns)) AS to_ns
   FROM phase p LEFT JOIN command c ON c.pid = p.pid AND p.start_ns BETWEEN c.start_ns AND c.end_ns

@@ -4,7 +4,7 @@ import sys
 from collections.abc import Generator
 from contextlib import AbstractContextManager, contextmanager
 
-PHASE = "tt-warm.phase"
+PHASE = "tt-pilot.phase"
 
 
 class CorruptError(RuntimeError):
@@ -26,7 +26,7 @@ def _span(event: str, name: str) -> Generator[None]:
 
 
 def phase(name: str) -> AbstractContextManager[None]:
-    """Name a part of a benchmark, so that `tt-warm compare` shows its traces under that name."""
+    """Name a part of a benchmark, so that `tt-pilot compare` shows its traces under that name."""
     return _span(PHASE, name)
 
 

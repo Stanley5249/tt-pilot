@@ -4,7 +4,7 @@ import pytest
 from conftest import Op, Process, ask, collect, rows, workload
 from test_evidence import step
 
-from tt_warm.evidence import open_evidence
+from tt_pilot.evidence import open_evidence
 
 MS = 1_000_000
 # fmt: off

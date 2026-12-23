@@ -1,4 +1,4 @@
-# tt-warm
+# tt-pilot
 
 Compare the speed and output of a TTNN workload between edits. The worker keeps the card open between commands so you can test another idea without loading the model from scratch.
 
@@ -6,13 +6,13 @@ Compare the speed and output of a TTNN workload between edits. The worker keeps 
 
 Does a deeper read buffer help decode? On a Wormhole N300d with TTNN 0.83.0+conda.5, we changed `DOWN_DEPTH` to 4 for a batch of four. We also ran an unchanged copy, `same`, to see how much equal code varies.
 
-The [tt-models][models] project includes tt-warm and the [decode benchmark][decode]. Run `pixi install` there and follow the [Gemma 4 download instructions][gemma] for the original BF16 checkpoint. Leave the server stopped so the benchmark can open the card.
+The [tt-models][models] project includes tt-pilot and the [decode benchmark][decode]. Run `pixi install` there and follow the [Gemma 4 download instructions][gemma] for the original BF16 checkpoint. Leave the server stopped so the benchmark can open the card.
 
 ```sh
-pixi run tt-warm compare --rounds 2 --try same \
+pixi run tt-pilot compare --rounds 2 --try same \
     --try 'depth 4' 'feed_forward.py:("DOWN_DEPTH", "2" if self.apart else "1")=>("DOWN_DEPTH", "4")' \
     -- scripts/bench/decode.py --batches 4 --kind greedy
-pixi run tt-warm stop
+pixi run tt-pilot stop
 ```
 
 ```text
@@ -33,30 +33,30 @@ The eight runs took 63 seconds, including the first one, which loads the model a
 
 ## Install
 
-On Linux with Python 3.12 or 3.13, add the [release wheel][release] to the same environment as your workload, TTNN and PyTorch. The CLI starts the worker with its own Python interpreter. Run `pixi run tt-warm` from your project or use `uv run tt-warm` in a uv project.
+On Linux with Python 3.12 or 3.13, add the [release wheel][release] to the same environment as your workload, TTNN and PyTorch. The CLI starts the worker with its own Python interpreter. Run `pixi run tt-pilot` from your project or use `uv run tt-pilot` in a uv project.
 
 For Pixi, add one dependency to your project's `pyproject.toml`.
 
 ```toml
 [tool.pixi.pypi-dependencies]
-tt-warm = { url = "https://github.com/Stanley5249/tt-warm/releases/download/v0.1.1/tt_warm-0.1.1-py3-none-any.whl" }
+tt-pilot = { url = "https://github.com/Stanley5249/tt-pilot/releases/download/v0.2.0/tt_pilot-0.2.0-py3-none-any.whl" }
 ```
 
-Run `pixi install` and check `pixi run tt-warm --help`. Commit the manifest and lockfile together. The wheel includes dependencies for [timeout diagnostics](docs/usage.md#what-to-trust). Keep any version pins your TTNN build needs for tt-triage.
+Run `pixi install` and check `pixi run tt-pilot --help`. Commit the manifest and lockfile together. The wheel includes dependencies for [timeout diagnostics](docs/usage.md#what-to-trust). Keep any version pins your TTNN build needs for tt-triage.
 
 [models]: https://github.com/Stanley5249/tt-models
 [decode]: https://github.com/Stanley5249/tt-models/blob/main/scripts/bench/decode.py
 [gemma]: https://github.com/Stanley5249/tt-models/blob/main/README.md#quick-start
-[release]: https://github.com/Stanley5249/tt-warm/releases/tag/v0.1.1
+[release]: https://github.com/Stanley5249/tt-pilot/releases/tag/v0.2.0
 
 ## Try your own workload
 
 Run these commands from your project, replacing the example paths and edit with yours. The benchmark and model sources come from your project.
 
 ```sh
-pixi run tt-warm run bench.py
-pixi run tt-warm compare --grid 'reader.cpp:kDepth = 3=>kDepth = {}' 2 4 5 -- bench.py
-pixi run tt-warm stop
+pixi run tt-pilot run bench.py
+pixi run tt-pilot compare --grid 'reader.cpp:kDepth = 3=>kDepth = {}' 2 4 5 -- bench.py
+pixi run tt-pilot stop
 ```
 
 1. Use `run` to check that the script works. Open the card with `ttnn.open_mesh_device`. Each command imports your project again and reuses the mesh, cached weights and unchanged kernels when possible. Run the command again after saving an edit. Use `run --fresh` for a new process.
@@ -73,7 +73,7 @@ Step times and outputs come from the benchmark. Identifying [which programs chan
 ## Learn more
 
 - [Usage](docs/usage.md) covers every command, the recorder's options and how to read the numbers.
-- The [Tenstorrent glossary](https://github.com/Stanley5249/tt-skills/blob/main/skills/tenstorrent/references/glossary.md) explains tokens, traces and replays. [Words of tt-warm](docs/usage.md#words-of-tt-warm) adds what the benchmark and recorder count.
+- The [Tenstorrent glossary](https://github.com/Stanley5249/tt-skills/blob/main/skills/tenstorrent/references/glossary.md) explains tokens, traces and replays. [Words of tt-pilot](docs/usage.md#words-of-tt-pilot) adds what the benchmark and recorder count.
 - [Design](docs/design.md) shows how the parts fit and the rules a change must keep.
 - [Decisions](docs/decisions.md) explains tradeoffs and what we dropped.
 - [Contributing](CONTRIBUTING.md) lists the checks.

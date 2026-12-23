@@ -17,13 +17,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from tt_warm import CorruptError, deadline, hang
-from tt_warm.client import users
+from tt_pilot import CorruptError, deadline, hang
+from tt_pilot.client import users
 
-IDLE = float(os.environ.get("TT_WARM_IDLE_SECONDS", "900"))
-# The host span around each command, and what `tt-warm compare` tells it about the command.
-COMMAND, VARIANT, ROUND = "tt-warm.command", "TT_WARM_VARIANT", "TT_WARM_ROUND"
-COMPARISON = "TT_WARM_COMPARISON"
+IDLE = float(os.environ.get("TT_PILOT_IDLE_SECONDS", "900"))
+# The host span around each command, and what `tt-pilot compare` tells it about the command.
+COMMAND, VARIANT, ROUND = "tt-pilot.command", "TT_PILOT_VARIANT", "TT_PILOT_ROUND"
+COMPARISON = "TT_PILOT_COMPARISON"
 
 
 @dataclass
@@ -50,14 +50,16 @@ class Worker:
         self.current: Job | None = None
         self.recorder: Any = None
         self.lock = threading.Lock()  # of `current` and the signals to the main thread
-        threading.Thread(target=self._accept, name="tt-warm", daemon=True).start()
+        threading.Thread(target=self._accept, name="tt-pilot", daemon=True).start()
 
     # -- clients, in threads of their own ------------------------------------------
 
     def _accept(self) -> None:
         while True:
             client, _ = self.server.accept()
-            threading.Thread(target=self._talk, args=(client,), name="tt-warm", daemon=True).start()
+            threading.Thread(
+                target=self._talk, args=(client,), name="tt-pilot", daemon=True
+            ).start()
 
     def _talk(self, client: socket.socket) -> None:
         data, files, _, _ = socket.recv_fds(client, 1 << 20, 3)
@@ -91,8 +93,8 @@ class Worker:
         """Run commands until nobody sends one for a while."""
         import ttnn
 
-        from tt_warm.device import Resident
-        from tt_warm.interpreter import Interpreter
+        from tt_pilot.device import Resident
+        from tt_pilot.interpreter import Interpreter
 
         resident = Resident(self.address.with_name("open"))
         resident.install()
@@ -142,7 +144,7 @@ class Worker:
                 return
 
     def _span(self, job: Job, began: int, code: int) -> None:
-        """Mark the time of a command in the recording, with what tt-warm compare ran."""
+        """Mark the time of a command in the recording, with what tt-pilot compare ran."""
         if not (self.recorder and self.recorder.enabled()):
             return
         env = job.request["env"]
@@ -163,13 +165,13 @@ class Worker:
         begin = time.perf_counter()
         started = time.time()
         resident.begin()
-        resident.watch(float(job.request["env"].get("TT_WARM_HANG", hang.SECONDS)))
+        resident.watch(float(job.request["env"].get("TT_PILOT_HANG", hang.SECONDS)))
         report = self.address.with_name("hang") / hang.REPORT
         stop = threading.Event()
         threading.Thread(
             target=self._interrupt_after_hang,
             args=(job, report, started, stop),
-            name="tt-warm",
+            name="tt-pilot",
             daemon=True,
         ).start()
         with _terminal(job.files):

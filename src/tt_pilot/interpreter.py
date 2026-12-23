@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 # The worker's own threads.
-IDLE_THREADS = ("tt-warm",)
+IDLE_THREADS = ("tt-pilot",)
 
 
 class Interpreter:

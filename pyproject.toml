@@ -1,6 +1,6 @@
 [project]
-name = "tt-warm"
-version = "0.1.1"
+name = "tt-pilot"
+version = "0.2.0"
 description = "Compare the speed and output of Tenstorrent workloads between edits"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.scripts]
-tt-warm = "tt_warm.cli:main"
+tt-pilot = "tt_pilot.cli:main"
 
 [dependency-groups]
 dev = ["pyrefly>=1.5.2,<2", "pytest>=9.2.0,<10", "ruff>=0.17.6,<0.18"]
@@ -27,7 +27,7 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 # checksum.cpp is a kernel that the warm worker builds on the card.
-source-include = ["src/tt_warm/*.cpp", "src/tt_warm/sql/*.sql"]
+source-include = ["src/tt_pilot/*.cpp", "src/tt_pilot/sql/*.sql"]
 
 [tool.pyrefly]
 project-includes = ["src", "tests"]
@@ -66,7 +66,7 @@ convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
 # A command line, a report and the worker's log
-"src/tt_warm/{cli,compare,hang,interpreter,record,worker}.py" = ["T201"]
+"src/tt_pilot/{cli,compare,hang,interpreter,record,worker}.py" = ["T201"]
 "tests/**" = ["ANN", "D", "INP001", "PLR2004", "S101", "S311", "S603", "SLF001"]
 
 [tool.ruff.format]

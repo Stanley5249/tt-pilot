@@ -459,19 +459,8 @@ wheels = [
 ]
 
 [[package]]
-name = "tt-umd"
-version = "0.9.12"
-source = { registry = "https://pypi.org/simple" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/d0/ab/40e2bfba1e44a542731535baf94ad394ad4817b7ed831cee6f05848fcb97/tt_umd-0.9.12-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:ccc3ebce3f5c8c99daf0579f78722c868ae60a188f362f6aeaf070d72c54a833", size = 2325168, upload-time = "2026-09-28T11:29:11.956Z" },
-    { url = "https://files.pythonhosted.org/packages/ae/72/9908d8b0f44e523a85c3c81f3a1a560cf2df037b1aa4ff17930602306cc1/tt_umd-0.9.12-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:35292b974d21ab4cb8c5e63f909a36fe3e00211c7aa3416d4ec9f3a0ada94e55", size = 2623074, upload-time = "2026-09-28T11:29:13.713Z" },
-    { url = "https://files.pythonhosted.org/packages/8e/5d/17767cd83d66f660bb0ab8ec333a2d478006f84ef0e4157009a73ce28444/tt_umd-0.9.12-cp313-cp313-manylinux_2_28_aarch64.whl", hash = "sha256:16649990852890ca03afa112e1a0ff92486e0bd85d45006366933f9759cb04d4", size = 2324736, upload-time = "2026-09-28T11:29:15.825Z" },
-    { url = "https://files.pythonhosted.org/packages/9c/ca/15a0ffb5b5fa2faf9dab4787019f6ce3f5b17fa4ca824fb5043cfe6e2b2f/tt_umd-0.9.12-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:b4ad70f49dde80083fa34404578bd92b7679af9aea34dbf66328976aedc74526", size = 2623018, upload-time = "2026-09-28T11:29:17.295Z" },
-]
-
-[[package]]
-name = "tt-warm"
-version = "0.1.1"
+name = "tt-pilot"
+version = "0.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "duckdb" },
@@ -502,6 +491,17 @@ dev = [
     { name = "pyrefly", specifier = ">=1.5.2,<2" },
     { name = "pytest", specifier = ">=9.2.0,<10" },
     { name = "ruff", specifier = ">=0.17.6,<0.18" },
+]
+
+[[package]]
+name = "tt-umd"
+version = "0.9.12"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d0/ab/40e2bfba1e44a542731535baf94ad394ad4817b7ed831cee6f05848fcb97/tt_umd-0.9.12-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:ccc3ebce3f5c8c99daf0579f78722c868ae60a188f362f6aeaf070d72c54a833", size = 2325168, upload-time = "2026-09-28T11:29:11.956Z" },
+    { url = "https://files.pythonhosted.org/packages/ae/72/9908d8b0f44e523a85c3c81f3a1a560cf2df037b1aa4ff17930602306cc1/tt_umd-0.9.12-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:35292b974d21ab4cb8c5e63f909a36fe3e00211c7aa3416d4ec9f3a0ada94e55", size = 2623074, upload-time = "2026-09-28T11:29:13.713Z" },
+    { url = "https://files.pythonhosted.org/packages/8e/5d/17767cd83d66f660bb0ab8ec333a2d478006f84ef0e4157009a73ce28444/tt_umd-0.9.12-cp313-cp313-manylinux_2_28_aarch64.whl", hash = "sha256:16649990852890ca03afa112e1a0ff92486e0bd85d45006366933f9759cb04d4", size = 2324736, upload-time = "2026-09-28T11:29:15.825Z" },
+    { url = "https://files.pythonhosted.org/packages/9c/ca/15a0ffb5b5fa2faf9dab4787019f6ce3f5b17fa4ca824fb5043cfe6e2b2f/tt_umd-0.9.12-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:b4ad70f49dde80083fa34404578bd92b7679af9aea34dbf66328976aedc74526", size = 2623018, upload-time = "2026-09-28T11:29:17.295Z" },
 ]
 
 [[package]]

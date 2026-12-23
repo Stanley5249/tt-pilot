@@ -1,4 +1,4 @@
-"""The tt-warm command: run, compare, record, query and stop."""
+"""The tt-pilot command: run, compare, record, query and stop."""
 
 import argparse
 import json
@@ -13,17 +13,17 @@ from typing import Any
 
 import duckdb
 
-from tt_warm import client, hang
-from tt_warm.compare import Comparison
-from tt_warm.compare import __doc__ as compare_help
-from tt_warm.decide import NOISE_PERCENT, Least
-from tt_warm.evidence import open_evidence, open_recording, open_window
-from tt_warm.programs import by_command
-from tt_warm.programs import compare as compare_recordings
-from tt_warm.record import BUFFER_MB, attach, flush, record
-from tt_warm.recording import Recording, recordings_root
-from tt_warm.variants import EditError, Variant, grid
-from tt_warm.worker import COMPARISON
+from tt_pilot import client, hang
+from tt_pilot.compare import Comparison
+from tt_pilot.compare import __doc__ as compare_help
+from tt_pilot.decide import NOISE_PERCENT, Least
+from tt_pilot.evidence import open_evidence, open_recording, open_window
+from tt_pilot.programs import by_command
+from tt_pilot.programs import compare as compare_recordings
+from tt_pilot.record import BUFFER_MB, attach, flush, record
+from tt_pilot.recording import Recording, recordings_root
+from tt_pilot.variants import EditError, Variant, grid
+from tt_pilot.worker import COMPARISON
 
 DISK_MB = 4096  # five minutes of a busy server
 FAIR = 95  # percent of the records below which averages may mislead
@@ -109,15 +109,15 @@ def show(rows: Rows, args: argparse.Namespace) -> None:
 
 def _report(recording: Recording) -> None:
     """Say where a recording is and what is wrong with it. The command's own exit code matters more."""
-    print(f"tt-warm: {recording.path} ({recording.size() / 2**20:.1f} MB)", file=sys.stderr)
+    print(f"tt-pilot: {recording.path} ({recording.size() / 2**20:.1f} MB)", file=sys.stderr)
     try:
         for row in fetch(open_evidence(recording), "health WHERE level <> 'ok'"):
             print(
-                f"tt-warm: {row['level']}: {row['check']} = {row['value']}, {row['meaning']}",
+                f"tt-pilot: {row['level']}: {row['check']} = {row['value']}, {row['meaning']}",
                 file=sys.stderr,
             )
     except (LookupError, duckdb.Error) as error:
-        print(f"tt-warm: bad: {str(error).splitlines()[0]}", file=sys.stderr)
+        print(f"tt-pilot: bad: {str(error).splitlines()[0]}", file=sys.stderr)
 
 
 # -- commands ----------------------------------------------------------------------------------
@@ -177,7 +177,7 @@ def _compare(args: argparse.Namespace) -> int:
     finally:
         os.close(folder)
     artifact = comparison.save(argv, rounds)
-    print(f"tt-warm: benchmark reports in {artifact}", file=sys.stderr, flush=True)
+    print(f"tt-pilot: benchmark reports in {artifact}", file=sys.stderr, flush=True)
     rows = comparison.rows()
     seconds = time.monotonic() - comparison.started
     beside = {
@@ -212,12 +212,12 @@ def _compare(args: argparse.Namespace) -> int:
             show(moved, args)
         if withheld:
             print("\nProgram times that could not be compared:", *withheld, sep="\n  ")
-        print(f"tt-warm: {note}", file=sys.stderr)
+        print(f"tt-pilot: {note}", file=sys.stderr)
     if comparison.base.error:
-        print(f"tt-warm: the base failed, {comparison.base.error}", file=sys.stderr)
+        print(f"tt-pilot: the base failed, {comparison.base.error}", file=sys.stderr)
         return 1
     if any(tried.error for tried in comparison.tried):
-        print(f"tt-warm: logs are in {comparison.folder}", file=sys.stderr)
+        print(f"tt-pilot: logs are in {comparison.folder}", file=sys.stderr)
         return 1
     comparison.close()
     return 0
@@ -271,10 +271,10 @@ def _record(args: argparse.Namespace) -> int:
     if not command:
         raise LookupError("give a command after --, or --attach FOLDER")
     recording = _create(command, args)
-    print(f"tt-warm: recording {recording.path}", file=sys.stderr, flush=True)
+    print(f"tt-pilot: recording {recording.path}", file=sys.stderr, flush=True)
     code = record(recording, command, args.buffer)
     if (report := recording.path / "hang" / hang.REPORT).exists():
-        print(f"tt-warm: a program hung, see {report}", file=sys.stderr)
+        print(f"tt-pilot: a program hung, see {report}", file=sys.stderr)
         print(json.loads(report.read_text())["summary"], file=sys.stderr)
     _report(recording)
     return code
@@ -310,7 +310,7 @@ def _query(args: argparse.Namespace) -> int:
     lost = "SELECT chip, lost_pct FROM coverage WHERE lost_pct > ? ORDER BY chip"
     for chip, pct in db.execute(lost, [100 - FAIR]).fetchall() if query else ():
         print(
-            f"tt-warm: chip {chip} lost {pct}% of its op records, most of them at busy moments, so averages may mislead",
+            f"tt-pilot: chip {chip} lost {pct}% of its op records, most of them at busy moments, so averages may mislead",
             file=sys.stderr,
         )
     return 0
@@ -367,7 +367,7 @@ def _tolerance(text: str) -> float:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="tt-warm",
+        prog="tt-pilot",
         description="Compare the speed and output of Tenstorrent workloads between edits.",
     )
     commands = parser.add_subparsers(required=True, metavar="COMMAND")
@@ -521,7 +521,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return args.action(args)
     except (LookupError, EditError, duckdb.Error) as error:
-        print(f"tt-warm: {error}", file=sys.stderr)
+        print(f"tt-pilot: {error}", file=sys.stderr)
         return 2
     except BrokenPipeError:
         return 0

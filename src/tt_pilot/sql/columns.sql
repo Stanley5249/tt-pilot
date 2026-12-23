@@ -2,7 +2,7 @@
 -- What the columns mean
 -- ---------------------------------------------------------------------------------------------------------------
 
--- A name has one meaning, except in the views of the second list. `tt-warm query RECORDING VIEW --columns` picks the right
+-- A name has one meaning, except in the views of the second list. `tt-pilot query RECORDING VIEW --columns` picks the right
 -- one. A test fails when a view in `help` has a column without a meaning, or when no view needs a row.
 CREATE TABLE columns (name VARCHAR, "view" VARCHAR, meaning VARCHAR);
 INSERT INTO columns (name, meaning) VALUES
@@ -24,7 +24,7 @@ INSERT INTO columns (name, meaning) VALUES
   ('slot', 'Row of the request in the engine''s batch.'),
   ('variant', 'Variant that the warm worker ran, NULL outside compare.'),
   ('round', 'Round of the comparison.'),
-  ('phase', 'Part that the workload named with tt_warm.phase, or `recording` for all of it.'),
+  ('phase', 'Part that the workload named with tt_pilot.phase, or `recording` for all of it.'),
   ('what', 'The group that the row adds up, as `per` asked.'),
   ('label', 'Name of the op. A generic op takes the name of its compute kernel.'),
   ('scope', 'Named scopes around the op when its trace was captured, outermost first.'),

@@ -55,7 +55,7 @@ def make(variant: Variant, root: Path, target: Path) -> str:
 
 
 # The tools come from the base. A variant that held its own copy would run that old copy, which may lack options.
-TOOLS = ("tt_warm",)
+TOOLS = ("tt_pilot",)
 
 
 def _copy(root: Path, target: Path) -> None:

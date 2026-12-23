@@ -1,4 +1,4 @@
-# Maintenance recipes. Running and comparing workloads is the tt-warm command.
+# Maintenance recipes. Running and comparing workloads is the tt-pilot command.
 
 set minimum-version := "1.58.0"
 

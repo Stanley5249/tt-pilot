@@ -9,11 +9,11 @@ import tempfile
 import time
 from pathlib import Path
 
-from tt_warm import hang
-from tt_warm.client import alive
-from tt_warm.collect import Collector
-from tt_warm.cores import leave_step_core
-from tt_warm.recording import Recording
+from tt_pilot import hang
+from tt_pilot.client import alive
+from tt_pilot.collect import Collector
+from tt_pilot.cores import leave_step_core
+from tt_pilot.recording import Recording
 
 POLL_SECONDS = 0.25
 
@@ -37,7 +37,7 @@ def environment(spool: Path, *, level: int, buffer_mb: int = BUFFER_MB) -> dict[
 
 def record(recording: Recording, command: list[str], buffer_mb: int = BUFFER_MB) -> int:
     """Run ``command``, collect into ``recording``, and return the exit code."""
-    spool = Path(tempfile.mkdtemp(prefix=f"tt-warm-{recording.path.name}-", dir="/dev/shm"))
+    spool = Path(tempfile.mkdtemp(prefix=f"tt-pilot-{recording.path.name}-", dir="/dev/shm"))
     (recording.path / "spool").symlink_to(spool)
     recorder = environment(spool, level=recording.level, buffer_mb=buffer_mb)
     recorder |= hang.environment(recording.path.resolve() / "hang", HANG_SECONDS)
@@ -65,7 +65,7 @@ def attach(recording: Recording, spool: Path) -> None:
             _poll(collector)
             time.sleep(POLL_SECONDS)
     except KeyboardInterrupt:
-        print(f"tt-warm: detached from {spool}", file=sys.stderr)
+        print(f"tt-pilot: detached from {spool}", file=sys.stderr)
         collector.finish(None)  # Ctrl-C is how a user detaches. The process still needs its files.
         (recording.path / "spool").unlink(missing_ok=True)
         return
@@ -78,7 +78,7 @@ def _finish(collector: Collector, exit_code: int | None) -> None:
     for definitions in collector.spool.glob("[0-9]*/definitions.jsonl"):
         if alive(definitions.parent.name):
             print(
-                f"tt-warm: process {definitions.parent.name} is still recording in {collector.spool}",
+                f"tt-pilot: process {definitions.parent.name} is still recording in {collector.spool}",
                 file=sys.stderr,
             )
         else:

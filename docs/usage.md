@@ -1,14 +1,14 @@
 # Usage
 
-Run `tt-warm COMMAND --help` for options. Tables show all rows and full cell values by default. Use `--rows N` to limit a table or `--json` for machine-readable output.
+Run `tt-pilot COMMAND --help` for options. Tables show all rows and full cell values by default. Use `--rows N` to limit a table or `--json` for machine-readable output.
 
-With your existing TTNN, use [run](#run) to repeat a script, [compare](#compare-changes) to test edits and `tt-warm stop` to release the card. Start with [the benchmark format](#use-your-own-benchmark) if you already have a timing script.
+With your existing TTNN, use [run](#run) to repeat a script, [compare](#compare-changes) to test edits and `tt-pilot stop` to release the card. Start with [the benchmark format](#use-your-own-benchmark) if you already have a timing script.
 
 Program times and [record](#record) need a TTNN build with the flight recorder, such as [TT-Metal v0.83.0-conda.5](https://github.com/Stanley5249/tt-metal/releases/tag/v0.83.0-conda.5). Use [query](#query) to inspect an existing recording.
 
-## Words of tt-warm
+## Words of tt-pilot
 
-The [Tenstorrent glossary](https://github.com/Stanley5249/tt-skills/blob/main/skills/tenstorrent/references/glossary.md) covers shared words, such as decode step, program and replay. These belong to tt-warm:
+The [Tenstorrent glossary](https://github.com/Stanley5249/tt-skills/blob/main/skills/tenstorrent/references/glossary.md) covers shared words, such as decode step, program and replay. These belong to tt-pilot:
 
 | Word | What it counts |
 | --- | --- |
@@ -24,14 +24,14 @@ The [Tenstorrent glossary](https://github.com/Stanley5249/tt-skills/blob/main/sk
 
 ## Run
 
-`tt-warm run SCRIPT`, `-m MODULE` and `-c CODE` work like `python`. `--tree model/try1` runs the sources of another checkout. Open the card with `ttnn.open_mesh_device`, because `ttnn.open_device` only works with `--fresh`.
+`tt-pilot run SCRIPT`, `-m MODULE` and `-c CODE` work like `python`. `--tree model/try1` runs the sources of another checkout. Open the card with `ttnn.open_mesh_device`, because `ttnn.open_device` only works with `--fresh`.
 
 ## Compare changes
 
-`tt-warm compare` copies `src`, applies one change per variant, runs all of them and saves the benchmark reports. Put variants in one command to share the base runs.
+`tt-pilot compare` copies `src`, applies one change per variant, runs all of them and saves the benchmark reports. Put variants in one command to share the base runs.
 
 ```sh
-tt-warm compare \
+tt-pilot compare \
     --grid 'ff_reader.cpp:kDepth = 3=>kDepth = {}' 2 4 5 \
     --try no-barrier no-barrier.patch \
     --try both 'ff_reader.cpp:kDepth = 3=>kDepth = 4' 'routes.py:STEPS = 40000=>STEPS = 80000' \
@@ -85,7 +85,7 @@ for run in comparison["runs"]:
 
 All variants of one command share the runs of the base. If those happen to be fast, every variant looks a little slower, so several small changes in the same direction are not several proofs.
 
-To check whether a gain holds in fresh processes, alternate the two versions with `tt-warm run --fresh`. A single pair of runs can hide how much startup conditions vary.
+To check whether a gain holds in fresh processes, alternate the two versions with `tt-pilot run --fresh`. A single pair of runs can hide how much startup conditions vary.
 
 ### Which programs changed
 
@@ -109,20 +109,20 @@ This excerpt compares Gemma 4 decode with an unchanged copy (`same`) and with a 
 Name the parts of a benchmark, so the table can tell a prefill trace from a decode trace:
 
 ```python
-from tt_warm import phase
+from tt_pilot import phase
 
 with phase("decode"):
     ...  # replay the trace
 ```
 
-`trace` then counts the traces of that phase in the order in which they first ran. Without names, it counts those of the whole run. Outside tt-warm, `phase` does nothing.
+`trace` then counts the traces of that phase in the order in which they first ran. Without names, it counts those of the whole run. Outside tt-pilot, `phase` does nothing.
 
 `compare` also lists what it could not compare, and why. `--json` has the same list in `withheld`. It does not mean "no change":
 
 - Too few runs have a full record of a trace. Let the benchmark take more steps. With dozens of variants, the runs outgrow the 2 GB of the worker's recording and the oldest ones go, so compare fewer at once.
 - The variant replayed other traces than the base, or in another order.
 
-Only traced programs appear, so a benchmark without traces gets a timing and output comparison and no program times. The table needs a TTNN with the flight recorder, and tt-warm says when it is missing.
+Only traced programs appear, so a benchmark without traces gets a timing and output comparison and no program times. The table needs a TTNN with the flight recorder, and tt-pilot says when it is missing.
 
 ### Use your own benchmark
 
@@ -132,7 +132,7 @@ Append one JSON line per case after timing the steps. For example, if `step_ms` 
 import json
 import os
 
-if path := os.getenv("TT_WARM_REPORT"):
+if path := os.getenv("TT_PILOT_REPORT"):
     with open(path, "a", encoding="utf-8") as report:
         print(json.dumps({"name": "4 users", "ms": step_ms, "output": tokens}), file=report)
 ```
@@ -141,12 +141,12 @@ Give each case a unique name and use the same inputs and step count across varia
 
 ### What to trust
 
-- **Timing.** `tt-warm` puts the host thread and TTNN's reader on one fast core. Runs of the same code then differ by about 0.001 ms on Gemma 4 and 0.02 ms on Inkling 2, against 0.1 ms or more in plain processes. Absolute times therefore differ a little from those of a plain process or a server. Compare only times from `tt-warm`.
+- **Timing.** `tt-pilot` puts the host thread and TTNN's reader on one fast core. Runs of the same code then differ by about 0.001 ms on Gemma 4 and 0.02 ms on Inkling 2, against 0.1 ms or more in plain processes. Absolute times therefore differ a little from those of a plain process or a server. Compare only times from `tt-pilot`.
 - **Isolation.** After each command, traces, sub-devices and programs are removed. If device memory is still in use, the next command gets a new process. A checksum over all weights detects a command that wrote to them. That command fails with exit code 70.
-- **Hangs.** On TTNN builds with dispatch timeout support, a program whose cores make no progress for 10 s counts as hung. Set another limit with `TT_WARM_HANG=3`, or `0` for none. tt-metal then runs tt-triage while the cores still wait, the command ends, and `tt-warm` prints where the cores wait, by kernel, RISC-V and source line, and which circular buffers hold pages:
+- **Hangs.** On TTNN builds with dispatch timeout support, a program whose cores make no progress for 10 s counts as hung. Set another limit with `TT_PILOT_HANG=3`, or `0` for none. tt-metal then runs tt-triage while the cores still wait, the command ends, and `tt-pilot` prints where the cores wait, by kernel, RISC-V and source line, and which circular buffers hold pages:
 
   ```text
-  tt-warm: a program hung, see /run/user/1000/tt-warm/hang/report.json, so the next command gets a new process
+  tt-pilot: a program hung, see /run/user/1000/tt-pilot/hang/report.json, so the next command gets a new process
   running: op 8 GenericOpDeviceOperation on 16 cores
   where the cores wait:
     sum_add_compute trisc0, 16 cores: model/try1/src/.../kernels/sum_add_compute.cpp:12 in cb_wait_front
@@ -160,28 +160,28 @@ Give each case a unique name and use the same inputs and step count across varia
 
   Run tt-triage only when you are ready to stop the workload. On Wormhole and Blackhole, [some checks halt cores and leave them halted](https://github.com/tenstorrent/tt-metal/blob/v0.83.0/tools/triage/tt-triage.md#scripts-that-change-device-state). Even a passing `check_noc_status` can prevent the mesh from closing. Wait for the process to exit before resetting the card.
 
-  TTNN supplies tt-triage. [Install tt-warm](../README.md#install) in the same environment to get its debugging dependencies. When a remote chip does not answer, tt-warm runs tt-triage again for the chips on PCIe alone. The report lists the chips that answered and does not guess why the other one is silent.
+  TTNN supplies tt-triage. [Install tt-pilot](../README.md#install) in the same environment to get its debugging dependencies. When a remote chip does not answer, tt-pilot runs tt-triage again for the chips on PCIe alone. The report lists the chips that answered and does not guess why the other one is silent.
 
 - **Failures.** After a crash or a hang, the next command resets the card and starts a new process, which takes about 14 s. A command that hangs on the host ends after `--timeout` and 10 s more. Without a timeout, the next client ends a process that has not answered for 5 minutes.
 
-Use a new process (`tt-warm run --fresh`) for the final numbers of a record and for start-up time. TT-Metal's marker profiler must set up the device itself, so run `tt-warm stop` first.
+Use a new process (`tt-pilot run --fresh`) for the final numbers of a record and for start-up time. TT-Metal's marker profiler must set up the device itself, so run `tt-pilot stop` first.
 
 ## Recordings of the warm worker
 
-With a TTNN build that supports the flight recorder, the worker requests level 1 by default. Each command produces a `tt-warm.command` event with its arguments, script exit code and variant. A comparison ID keeps interleaved runs separate. After upgrading, stop any older worker with `tt-warm stop` so the next one records that ID. `tt-warm query` lists the recordings, and `latest` is the newest.
+With a TTNN build that supports the flight recorder, the worker requests level 1 by default. Each command produces a `tt-pilot.command` event with its arguments, script exit code and variant. A comparison ID keeps interleaved runs separate. After upgrading, stop any older worker with `tt-pilot stop` so the next one records that ID. `tt-pilot query` lists the recordings, and `latest` is the newest.
 
 | Variable | Meaning |
 | --- | --- |
-| `TT_WARM_RECORD=0` | Do not record. `compare` then prints no program times. |
-| `TT_WARM_RECORD=2` | Record at that [level](#record). Another level starts a new worker. |
-| `TT_WARM_RECORDINGS_DIR` | The folder for recordings instead of `artifacts/recordings`. |
+| `TT_PILOT_RECORD=0` | Do not record. `compare` then prints no program times. |
+| `TT_PILOT_RECORD=2` | Record at that [level](#record). Another level starts a new worker. |
+| `TT_PILOT_RECORDINGS_DIR` | The folder for recordings instead of `artifacts/recordings`. |
 | `TT_METAL_FLIGHT_RECORDER_READ` | [Read registers](#read-the-chips-registers) during every command. Changing it restarts the worker on the next command. |
 
-A recording takes up to 2 GB. tt-warm keeps those of the last five workers in a folder. Rename one to keep it.
+A recording takes up to 2 GB. tt-pilot keeps those of the last five workers in a folder. Rename one to keep it.
 
 ## Record
 
-Use `record` for a server, a long run or a command that cannot run in the warm worker. `tt-warm record -- COMMAND` sets the recorder's variables, runs the command and collects until it exits. Ctrl-C reaches the command, and the recording ends when the command does.
+Use `record` for a server, a long run or a command that cannot run in the warm worker. `tt-pilot record -- COMMAND` sets the recorder's variables, runs the command and collects until it exits. Ctrl-C reaches the command, and the recording ends when the command does.
 
 | Option | Use it to |
 | --- | --- |
@@ -190,11 +190,11 @@ Use `record` for a server, a long run or a command that cannot run in the warm w
 | `--buffer MB` | Set the shared memory budget for core records per process. The default is 256 MiB. |
 | `--note TEXT` | Say what you changed and what you expect. `query` lists it. |
 
-A process that already records, or died before anyone collected, leaves its files in its `TT_METAL_FLIGHT_RECORDER` directory. `tt-warm record --attach DIR` turns them into a recording. Use only one collector per directory. If a child outlives the recorded command, tt-warm leaves its files in the reported directory. When the collector was killed and the recording still has its `spool` link, `tt-warm record --attach artifacts/recordings/NAME` finishes that recording in place.
+A process that already records, or died before anyone collected, leaves its files in its `TT_METAL_FLIGHT_RECORDER` directory. `tt-pilot record --attach DIR` turns them into a recording. Use only one collector per directory. If a child outlives the recorded command, tt-pilot leaves its files in the reported directory. When the collector was killed and the recording still has its `spool` link, `tt-pilot record --attach artifacts/recordings/NAME` finishes that recording in place.
 
 ### Where the numbers come from
 
-Start with `pixi run tt-warm query NAME health`. The recorder can miss whole records. A missing row and a measured zero have different meanings.
+Start with `pixi run tt-pilot query NAME health`. The recorder can miss whole records. A missing row and a measured zero have different meanings.
 
 | Observation | How it gets there | What to enable |
 | --- | --- | --- |
@@ -226,9 +226,9 @@ Set `TT_METAL_FLIGHT_RECORDER_READ` to see how the chips ran and how much their 
 
 ```sh
 export TT_METAL_FLIGHT_RECORDER_READ=firmware=100,dram=100,eth=100
-tt-warm compare ...
-tt-warm query latest conditions
-tt-warm query latest traffic
+tt-pilot compare ...
+tt-pilot query latest conditions
+tt-pilot query latest traffic
 ```
 
 Each number is the time between reads in milliseconds. Leave out a group that you do not need.
@@ -255,7 +255,7 @@ On such a chip, more cores or a busier engine also lower the clock. Judge an edi
 
 A command under `record` ends when a wait for the device sees no progress for 30 s. tt-metal first runs tt-triage, then the op that waited raises. `record` prints [the report](#what-to-trust) and keeps it in the `hang` folder of the recording, beside everything that was recorded until then. Set `TT_METAL_OPERATION_TIMEOUT_SECONDS` for another limit. Reset the card with `tt-smi -r` only after the command has ended.
 
-A command that you start without `record` waits forever, and nothing can be read once its process has ended. While it still hangs, write a report from another terminal with `python -m tt_warm.hang FOLDER` in the same environment.
+A command that you start without `record` waits forever, and nothing can be read once its process has ended. While it still hangs, write a report from another terminal with `python -m tt_pilot.hang FOLDER` in the same environment.
 
 "Timed out waiting for ETH heartbeat" when a program opens the card usually means that the program before it hung and was then killed, not that a link broke. A dispatch core on Ethernet stops its heartbeat while it waits for a hung op and more commands are queued behind it. Reset the card with `tt-smi -r`. A program that its own timeout ended leaves a card that opens again.
 
@@ -264,7 +264,7 @@ If one chip stops answering, its reader ends and the others continue. `health` t
 ### Servers
 
 ```sh
-tt-warm record --name server -- vllm serve MODEL
+tt-pilot record --name server -- vllm serve MODEL
 ```
 
 Ask questions from another terminal while it runs. A live run is folded in memory each time, so questions take longer than after the run.
@@ -294,13 +294,13 @@ The kernels of a core share the ten numbers, so give each place its own. `query 
 A `scope` event groups the ops enqueued inside it, also in every later replay of a trace captured there. `costs(per := 'scope')` then ranks layers.
 
 ```python
-from tt_warm import scope
+from tt_pilot import scope
 
 with scope("layer 3"):
     ...  # enqueue or capture its ops
 ```
 
-A model that must not depend on tt-warm can write the same event with `ttnn._ttnn.flight_recorder.span`.
+A model that must not depend on tt-pilot can write the same event with `ttnn._ttnn.flight_recorder.span`.
 
 A process without TTNN, such as a load generator, can append JSON lines to `<pid>/events.jsonl` in the same directory. Use `time.monotonic_ns()` for the times.
 
@@ -317,13 +317,13 @@ A process without TTNN, such as a load generator, can append JSON lines to `<pid
 
 ## Query
 
-`tt-warm query NAME` lists every table, view and macro with the question that it answers. The view `help` also says how to read each answer. `tt-warm query NAME VIEW` prints one, and `tt-warm query NAME "SELECT ..."` runs any SQL of [DuckDB](https://duckdb.org/docs/stable/sql/introduction).
+`tt-pilot query NAME` lists every table, view and macro with the question that it answers. The view `help` also says how to read each answer. `tt-pilot query NAME VIEW` prints one, and `tt-pilot query NAME "SELECT ..."` runs any SQL of [DuckDB](https://duckdb.org/docs/stable/sql/introduction).
 
 ```sh
-tt-warm query NAME "help WHERE name = 'costs'"
-tt-warm query NAME costs --columns
-tt-warm query NAME "columns WHERE meaning ILIKE '%semaphore%'"
-tt-warm query NAME - <<'SQL'
+tt-pilot query NAME "help WHERE name = 'costs'"
+tt-pilot query NAME costs --columns
+tt-pilot query NAME "columns WHERE meaning ILIKE '%semaphore%'"
+tt-pilot query NAME - <<'SQL'
 SELECT label, round(sum(own_ns) / 1e6, 1) AS ms
 FROM ops WHERE trace IS NULL GROUP BY label ORDER BY ms DESC LIMIT 5
 SQL
@@ -344,13 +344,13 @@ SQL
 The macros take named arguments. They look at the costliest trace on chip 0 unless you pass `on_chip := 1` or `of_trace := 4`. `costs` groups by `per := 'op'`, `'label'`, `'scope'` or `'program'`.
 
 ```sh
-tt-warm query NAME "costs(per := 'scope', on_chip := 1) ORDER BY gap_us DESC"
-tt-warm query NAME "SELECT label, avg(ns) FROM ops WHERE scope LIKE 'layer 3%' GROUP BY label"
-tt-warm query NAME "DESCRIBE ops"
+tt-pilot query NAME "costs(per := 'scope', on_chip := 1) ORDER BY gap_us DESC"
+tt-pilot query NAME "SELECT label, avg(ns) FROM ops WHERE scope LIKE 'layer 3%' GROUP BY label"
+tt-pilot query NAME "DESCRIBE ops"
 ```
 
 ```python
-from tt_warm.evidence import open_recording
+from tt_pilot.evidence import open_recording
 
 with open_recording("server") as db:
     slow = db.execute("SELECT * FROM steps WHERE ns > 12e6").fetchall()
@@ -371,9 +371,9 @@ with open_recording("server") as db:
 `limit_by` is a label from rules of thumb. `costs` prints only the most common one. `limits` prints all of them beside the shares that decide them, and takes other thresholds for that query. `help` explains each threshold.
 
 ```sh
-tt-warm query NAME "limits(per := 'label')"
-tt-warm query NAME "limits(per := 'label', math_min := 0.4)"
-tt-warm query NAME "help WHERE name = 'limits'"
+tt-pilot query NAME "limits(per := 'label')"
+tt-pilot query NAME "limits(per := 'label', math_min := 0.4)"
+tt-pilot query NAME "help WHERE name = 'limits'"
 ```
 
 The waits are NULL at level 1. A wait of 0 can also be one that was too short to count. Each time of a core is rounded down to its resolution, and `resolution_cycles` in `ops` is the coarsest one of the op's cores. It is 1 for ops shorter than 65,536 cycles and 256 for one of 10 million.
@@ -397,15 +397,15 @@ Dispatch sends a program's binaries while the one before it still runs, as long 
 
 ### Compare two recordings
 
-Use this for servers and other runs that `tt-warm compare` cannot repeat. It lists differences and gives no verdict, because no two runs of a server take the same steps.
+Use this for servers and other runs that `tt-pilot compare` cannot repeat. It lists differences and gives no verdict, because no two runs of a server take the same steps.
 
 ```sh
-tt-warm compare --recordings a1,a2,a3 b1,b2,b3 --chip 1 --by label
+tt-pilot compare --recordings a1,a2,a3 b1,b2,b3 --chip 1 --by label
 ```
 
 Name several recordings per side when you can. `spread_us` then shows how far apart those of one side are, so you can see whether a change is larger. Servers also differ between starts, so compare two unchanged runs first.
 
-For a benchmark that you can repeat, use `tt-warm compare` without `--recordings`. It compares the same steps on both sides and judges them by how much the base varies.
+For a benchmark that you can repeat, use `tt-pilot compare` without `--recordings`. It compares the same steps on both sides and judges them by how much the base varies.
 
 `change_us` is the time that an op owns plus the gap before it, so the rows of a chip add up to the step. Read both chips. If one chip gets slower, the other one waits for it at the next exchange, and the loss then shows up in an op that you did not touch. The times of an op are empty when its records were lost, because the op may still have run.
 
@@ -414,7 +414,7 @@ For a benchmark that you can repeat, use `tt-warm compare` without `--recordings
 Find the request with the longest time to first token and inspect its longest waits.
 
 ```sh
-pixi run tt-warm query NAME "SELECT step, wait_ms, chip, replay, complete, sent, ops, slow_op FROM request_steps WHERE request = (SELECT arg_max(request, ttft_ms) FROM requests) ORDER BY wait_ms DESC NULLS LAST LIMIT 5"
+pixi run tt-pilot query NAME "SELECT step, wait_ms, chip, replay, complete, sent, ops, slow_op FROM request_steps WHERE request = (SELECT arg_max(request, ttft_ms) FROM requests) ORDER BY wait_ms DESC NULLS LAST LIMIT 5"
 ```
 
 Read one step at a time. The same wait appears on several rows when a step runs on several chips or submits several replays. The work can serve multiple requests. Do not sum these waits or charge the entire step to one request.
@@ -426,7 +426,7 @@ Read one step at a time. The same wait appears on several rows when a step runs 
 ### Inspect startup
 
 ```sh
-pixi run tt-warm query NAME startup
+pixi run tt-pilot query NAME startup
 ```
 
 Read `whole` first. A server window ends at warm-up completion, falling back to the first replay submission or recording end. A warm worker has one window per command, including execution. `open chips` covers time from recording start to the first chip opening, including earlier host setup.
@@ -438,7 +438,7 @@ Read `whole` first. A server window ends at warm-up completion, falling back to 
 `timeline` puts steps, ops and host events of both chips on one clock. `perfetto` turns a part of it into a file for [Perfetto](https://ui.perfetto.dev). Pick less than a second, because the viewer holds everything in memory. This writes the 100 ms after the slowest request arrived:
 
 ```sh
-tt-warm query NAME "COPY (FROM perfetto((SELECT arg_max(arrived_ns, ttft_ms) FROM requests), (SELECT arg_max(arrived_ns, ttft_ms) + 100000000 FROM requests))) TO 'trace.json'"
+tt-pilot query NAME "COPY (FROM perfetto((SELECT arg_max(arrived_ns, ttft_ms) FROM requests), (SELECT arg_max(arrived_ns, ttft_ms) + 100000000 FROM requests))) TO 'trace.json'"
 ```
 
 Compare `timeline.error_ns` with the separation between events. Zero denotes a host timestamp on the recording clock. NULL means the bound is unknown. `counters` reports rates over intervals and samples at their read times. Overlap alone cannot attribute a counter to one op.
@@ -488,7 +488,7 @@ Every event has a name, a thread, a start, up to four numbers `a` to `d` and a t
 
 ## Recording folders
 
-Each recording is a folder `artifacts/recordings/<time>-<name>/`. [Design](design.md#layout-of-a-recording) lists its files. tt-warm never changes a finished recording. It only adds the `evidence-*.duckdb` file, which you may delete.
+Each recording is a folder `artifacts/recordings/<time>-<name>/`. [Design](design.md#layout-of-a-recording) lists its files. tt-pilot never changes a finished recording. It only adds the `evidence-*.duckdb` file, which you may delete.
 
 To share a recording, omit `evidence-*` caches and review request IDs, paths and environment variables first. The first query rebuilds the cache at its new location.
 

@@ -1,6 +1,6 @@
 """Time many changes of a source tree with one command.
 
-The benchmark is any script that appends JSON lines to the file that $TT_WARM_REPORT names:
+The benchmark is any script that appends JSON lines to the file that $TT_PILOT_REPORT names:
 
     {"name": "4 users", "ms": [31.2, 31.4, ...], "output": [...]}
 
@@ -21,10 +21,10 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Self
 
-from tt_warm import decide
-from tt_warm.client import LATE, Ran
-from tt_warm.variants import EditError, Variant, make
-from tt_warm.worker import ROUND, VARIANT
+from tt_pilot import decide
+from tt_pilot.client import LATE, Ran
+from tt_pilot.variants import EditError, Variant, make
+from tt_pilot.worker import ROUND, VARIANT
 
 # environment, log and time limit in seconds -> how the command ended
 type Run = Callable[[dict[str, str], Path, float], Ran]
@@ -106,7 +106,7 @@ class Comparison:
         self.tolerance = tolerance
         self.trim_percent = trim_percent
         self.root, self.run, self.least = root, run, least
-        self.folder = Path(tempfile.mkdtemp(prefix="tt-warm-"))
+        self.folder = Path(tempfile.mkdtemp(prefix="tt-pilot-"))
         self.base = self._make(Variant("base"))
         self.tried: list[Tried] = []
         self.started = time.monotonic()
@@ -167,7 +167,7 @@ class Comparison:
         report, log = tried.folder / "report", tried.folder / "log"
         report.unlink(missing_ok=True)
         path = f"{tried.folder / 'src'}{os.pathsep}{os.environ.get('PYTHONPATH', '')}"
-        env = {"PYTHONPATH": path, "TT_WARM_REPORT": str(report), VARIANT: tried.name}
+        env = {"PYTHONPATH": path, "TT_PILOT_REPORT": str(report), VARIANT: tried.name}
         began = time.monotonic()
         ran = self.run(env | {ROUND: str(tried.rounds)}, log, self.limit)
         elapsed = round(time.monotonic() - began, 3)
@@ -334,5 +334,5 @@ def _reason(log: Path) -> str:
             return line.split("|")[-1].strip()[:300]
         if line == "info:" and lines[i + 1 :]:  # of TT_FATAL
             return lines[i + 1][:300]
-    found = [x for x in lines if "Error" in x or x.startswith(("tt-warm:", "Timeout ("))]
+    found = [x for x in lines if "Error" in x or x.startswith(("tt-pilot:", "Timeout ("))]
     return (found or lines or ["no output"])[-1][:300]

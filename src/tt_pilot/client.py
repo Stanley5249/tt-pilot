@@ -20,8 +20,8 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
-from tt_warm import hang
-from tt_warm.deadline import GRACE
+from tt_pilot import hang
+from tt_pilot.deadline import GRACE
 
 # Installed packages read these when they are imported, and they stay imported.
 PREFIXES = (
@@ -44,27 +44,27 @@ PREFIXES = (
 )
 # Seconds without an answer, after which a worker counts as hung. A TTNN call may keep Python's lock while it works.
 SILENT = 300
-# A run sets these for itself. TT_WARM_RECORD decides how the worker starts, so it is not among them.
-PER_RUN = ("TT_WARM_",)
-# The recorder level of new workers: 0 for none, or 1 or 2 as for `tt-warm record --level`.
-RECORD = "TT_WARM_RECORD"
+# A run sets these for itself. TT_PILOT_RECORD decides how the worker starts, so it is not among them.
+PER_RUN = ("TT_PILOT_",)
+# The recorder level of new workers: 0 for none, or 1 or 2 as for `tt-pilot record --level`.
+RECORD = "TT_PILOT_RECORD"
 TOP_LEVEL = 2
 # A worker records every op, but a long session must not fill the disk.
 RECORD_DISK_MB = 2048
 KEEP = 5  # recordings of warm workers; rename one to keep it
-WORKER = ["tt-warm worker"]  # the command of a warm worker's recording
+WORKER = ["tt-pilot worker"]  # the command of a warm worker's recording
 
 
 def say(text: str) -> None:
     """Tell the user something apart from the output of the command."""
-    sys.stderr.write(f"tt-warm: {text}\n")
+    sys.stderr.write(f"tt-pilot: {text}\n")
 
 
 def home() -> Path:
     """Where the worker's socket, lock and log are. There is one card, so there is one worker."""
     # Only the user may reach these folders. Whoever reaches the socket can run code.
     private = os.environ.get("XDG_RUNTIME_DIR") or Path.home() / ".cache"
-    path = Path(private) / "tt-warm"
+    path = Path(private) / "tt-pilot"
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     return path
 
@@ -76,7 +76,7 @@ def identity() -> str:
         for k, v in os.environ.items()
         if k.startswith(PREFIXES) and (not k.startswith(PER_RUN) or k == RECORD)
     }
-    return json.dumps([sys.executable, version("tt-warm"), env], sort_keys=True)
+    return json.dumps([sys.executable, version("tt-pilot"), env], sort_keys=True)
 
 
 def changed(old: str) -> str:
@@ -88,7 +88,7 @@ def changed(old: str) -> str:
     our_python, our_release, our_env = json.loads(identity())
     names = sorted(k for k in env.keys() | our_env.keys() if env.get(k) != our_env.get(k))
     if release != our_release:
-        names.insert(0, "tt-warm version")
+        names.insert(0, "tt-pilot version")
     if python != our_python:
         names.insert(0, "Python executable")
     return ", ".join(names)
@@ -151,7 +151,7 @@ def kill(client: socket.socket) -> None:
         command = Path(f"/proc/{pid}/cmdline").read_bytes()
     except OSError:
         return
-    if pid > 0 and b"tt_warm.worker" in command:
+    if pid > 0 and b"tt_pilot.worker" in command:
         os.kill(pid, signal.SIGKILL)
 
 
@@ -195,7 +195,7 @@ def reset() -> None:
             return
         time.sleep(3)
     sys.exit(
-        f"tt-warm: the card does not answer after a reset:\n{done.stdout[-2000:]}{done.stderr[-2000:]}"
+        f"tt-pilot: the card does not answer after a reset:\n{done.stdout[-2000:]}{done.stderr[-2000:]}"
     )
 
 
@@ -223,9 +223,9 @@ def worker() -> tuple[socket.socket, str]:
         stop()
         if busy := users():
             names = "\n".join(f"  {pid} {command}" for pid, command in busy.items())
-            sys.exit(f"tt-warm: another process uses the card:\n{names}")
+            sys.exit(f"tt-pilot: another process uses the card:\n{names}")
         if find_spec("ttnn") is None:
-            sys.exit(f"tt-warm: no TTNN in {sys.prefix}, so install tt-warm beside the workload")
+            sys.exit(f"tt-pilot: no TTNN in {sys.prefix}, so install tt-pilot beside the workload")
         wanted.write_text(identity(), newline="\n")
         if (home() / "open").exists():
             # The last worker died with the card open, so the card may hang.
@@ -236,7 +236,7 @@ def worker() -> tuple[socket.socket, str]:
         recorder_env = start_recording()
         with (home() / "log").open("a") as log:
             process = subprocess.Popen(  # noqa: S603
-                [sys.executable, "-P", "-m", "tt_warm.worker", str(home() / "socket")],
+                [sys.executable, "-P", "-m", "tt_pilot.worker", str(home() / "socket")],
                 env=os.environ | hang_env() | recorder_env,
                 stdin=subprocess.DEVNULL,
                 stdout=log,
@@ -249,20 +249,20 @@ def worker() -> tuple[socket.socket, str]:
             follow(process.pid)
         while not (client := connect()):
             if process.poll() is not None:
-                sys.exit(f"tt-warm: the worker did not start, see {home() / 'log'}")
+                sys.exit(f"tt-pilot: the worker did not start, see {home() / 'log'}")
             time.sleep(0.02)
         return client, reason
 
 
 def hang_env() -> dict[str, str]:
-    """What tt-metal reads at start to report a hung program, see `tt_warm.hang`. Each run sets its own limit."""
+    """What tt-metal reads at start to report a hung program, see `tt_pilot.hang`. Each run sets its own limit."""
     # Without a limit at start, the first wait may not watch for progress.
     return hang.environment(home() / "hang", hang.SECONDS)
 
 
 def _prune(root: Path) -> None:
     """Delete all but the newest recordings of warm workers, so a day of work stays small."""
-    from tt_warm.recording import Recording
+    from tt_pilot.recording import Recording
 
     ours = []
     for file in sorted(root.glob("*-warm/run.json")):
@@ -281,19 +281,19 @@ def start_recording() -> dict[str, str]:
 
     A TTNN without the flight recorder ignores the variables, and the collector then removes the empty recording.
     """
-    from tt_warm.record import environment
-    from tt_warm.recording import Recording, recordings_root
+    from tt_pilot.record import environment
+    from tt_pilot.recording import Recording, recordings_root
 
     (home() / "recorder.json").unlink(missing_ok=True)
     if (level := int(os.environ.get(RECORD, "1"))) > TOP_LEVEL:
-        sys.exit(f"tt-warm: {RECORD} can be 0 to {TOP_LEVEL}, not {level}")
+        sys.exit(f"tt-pilot: {RECORD} can be 0 to {TOP_LEVEL}, not {level}")
     if not level:
         return {}
     _prune(recordings_root())
     recording = Recording.create(WORKER, name="warm", note="", level=level, disk_mb=RECORD_DISK_MB)
     recording.collector_pid = 0  # the collector writes its own when it starts
     recording.save()
-    spool = Path(tempfile.mkdtemp(prefix=f"tt-warm-{recording.path.name}-", dir="/dev/shm"))
+    spool = Path(tempfile.mkdtemp(prefix=f"tt-pilot-{recording.path.name}-", dir="/dev/shm"))
     (recording.path / "spool").symlink_to(spool)
     env = environment(spool, level=level)
     found = {"recording": str(recording.path.resolve()), "env": env}
@@ -313,7 +313,7 @@ def follow(pid: int) -> None:
     """Start a collector that copies what the worker records until the worker ends."""
     with (home() / "log").open("a") as log:
         subprocess.Popen(  # noqa: S603
-            [sys.executable, "-P", "-m", "tt_warm.record", recorder()["recording"], str(pid)],
+            [sys.executable, "-P", "-m", "tt_pilot.record", recorder()["recording"], str(pid)],
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=log,
@@ -397,7 +397,7 @@ def run(  # noqa: C901, one exchange with the worker, from the first answer to t
             client.close()
         break
     else:
-        sys.exit(f"tt-warm: no worker stays alive, see {home() / 'log'}")
+        sys.exit(f"tt-pilot: no worker stays alive, see {home() / 'log'}")
     return _result(answer, restarts, files[2])
 
 
@@ -408,6 +408,6 @@ def _result(answer: dict[str, Any], restarts: list[str], stderr: int) -> Ran:
             f"{answer['seconds']} s and {answer['cleanup']} s of cleanup, "
             f"reused {answer['weights_reused']} weights and loaded {answer['weights_loaded']}"
         )
-    os.write(stderr, f"tt-warm: {note}\n".encode())  # `files` may be a log
+    os.write(stderr, f"tt-pilot: {note}\n".encode())  # `files` may be a log
     found = {name: answer.get(name) for name in REUSE}
     return Ran(int(answer["code"]), answer["problem"], restarts, **found)

@@ -18,7 +18,7 @@ import duckdb
 import numpy as np
 import numpy.typing as npt
 
-from tt_warm.recording import Recording
+from tt_pilot.recording import Recording
 
 HEADER = struct.Struct("<8s4Q")
 DATA_OFFSET = 4096

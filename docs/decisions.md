@@ -4,11 +4,11 @@ Numbers without a link come from recordings of Gemma 4 and Inkling 2 Mini on an 
 
 ## Let the workload supply TTNN and PyTorch
 
-Keep `ttnn` and `torch` out of tt-warm's package dependencies. The application chooses a TTNN wheel that matches its native TT-Metal libraries and pins the versions in its own environment. Installing tt-warm should leave that choice intact.
+Keep `ttnn` and `torch` out of tt-pilot's package dependencies. The application chooses a TTNN wheel that matches its native TT-Metal libraries and pins the versions in its own environment. Installing tt-pilot should leave that choice intact.
 
 The warm worker imports both packages from the application's environment. Comparing benchmark times and outputs works without the flight recorder. Collecting device program times requires a TTNN build with the recorder. Reading an existing recording requires neither TTNN nor a card.
 
-This lets us use uv to develop tt-warm and test the worker in a workload's Pixi environment. It also means that a passing host test suite cannot establish compatibility with a new TTNN wheel.
+This lets us use uv to develop tt-pilot and test the worker in a workload's Pixi environment. It also means that a passing host test suite cannot establish compatibility with a new TTNN wheel.
 
 ## Leave performance decisions to the reader
 
@@ -36,7 +36,7 @@ A heuristic must follow these rules:
 
 ## Validate reports at the boundary
 
-Keep the benchmark writer small so applications can report results without importing tt-warm. Check the structure when tt-warm reads a report. Prefer Pydantic when a complex structure needs validation or several readers and writers repeat the same conversion logic. Keep simple internal messages in their existing form. The timeout script runs inside tt-triage and must use only the standard library.
+Keep the benchmark writer small so applications can report results without importing tt-pilot. Check the structure when tt-pilot reads a report. Prefer Pydantic when a complex structure needs validation or several readers and writers repeat the same conversion logic. Keep simple internal messages in their existing form. The timeout script runs inside tt-triage and must use only the standard library.
 
 ## One tool instead of three
 
@@ -234,6 +234,6 @@ We replayed the rule of `compare` on the disturbed runs before we changed it. Tw
 
 ## Keep servers and previous results out of the worker
 
-tt-warm once ran vLLM in the warm process. Servers start only a few times per session, and changes to vLLM broke the hooks. Use `tt-warm record` to run a server in its own process.
+tt-pilot once ran vLLM in the warm process. Servers start only a few times per session, and changes to vLLM broke the hooks. Use `tt-pilot record` to run a server in its own process.
 
 One benchmark read notes from an earlier comparison, changing the work it measured. Save reports outside the benchmark's input tree and never feed them into later runs automatically.

@@ -7,14 +7,14 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Self
 
-from tt_warm.client import alive
+from tt_pilot.client import alive
 
 SECRET = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 
 
 def recordings_root() -> Path:
     """Return the folder that holds all runs."""
-    return Path(os.environ.get("TT_WARM_RECORDINGS_DIR", "artifacts/recordings")).expanduser()
+    return Path(os.environ.get("TT_PILOT_RECORDINGS_DIR", "artifacts/recordings")).expanduser()
 
 
 @dataclass
@@ -73,7 +73,7 @@ class Recording:
         try:
             return cls(path=file.parent, **json.loads(file.read_text()))
         except TypeError:
-            raise LookupError(f"another version of tt-warm made {file.parent}") from None
+            raise LookupError(f"another version of tt-pilot made {file.parent}") from None
 
     def save(self) -> None:
         """Replace run.json in one step, so a reader never sees half of it."""

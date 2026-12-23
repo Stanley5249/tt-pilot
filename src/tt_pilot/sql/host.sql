@@ -2,7 +2,7 @@
 -- recording, and puts the recording's path in place of $RUN. Nothing here changes the recording.
 --
 -- The first line of a comment is the question that the view answers, and the lines after it say how to read the answer.
--- `tt-warm query RECORDING` lists the questions, and the view `help` has both.
+-- `tt-pilot query RECORDING` lists the questions, and the view `help` has both.
 CREATE VIEW help AS
 WITH commented AS (
   SELECT function_name AS name, parameters, comment, 0 AS rank FROM duckdb_functions()
@@ -119,10 +119,10 @@ COMMENT ON VIEW builds IS
 CREATE VIEW startup AS
 WITH ready AS (
   SELECT pid, max(end_ns) FILTER (name = 'worker.warmup') AS warm, min(start_ns) FILTER (name = 'trace.submit') AS replayed,
-    bool_or(name = 'tt-warm.command') AS commands FROM events GROUP BY pid),
+    bool_or(name = 'tt-pilot.command') AS commands FROM events GROUP BY pid),
 windows AS (
   SELECT pid, start_ns AS begin_ns, end_ns AS until_ns, text->>'variant' AS variant, (text->>'round')::INTEGER AS round, 'command' AS until
-  FROM events WHERE name = 'tt-warm.command'
+  FROM events WHERE name = 'tt-pilot.command'
   UNION ALL
   SELECT pid, started_ns, coalesce(warm, replayed, ended_ns), NULL, NULL, CASE WHEN warm IS NOT NULL THEN 'warmup' WHEN replayed IS NOT NULL THEN 'first replay' ELSE 'end' END
   FROM (SELECT DISTINCT pid FROM chips) JOIN ready USING (pid), run WHERE NOT commands),

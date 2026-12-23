@@ -13,12 +13,12 @@ import duckdb
 import pytest
 from conftest import PID, Op, Process, ask, collect, new_run, rows, workload
 
-from tt_warm import client
-from tt_warm.cli import main
-from tt_warm.collect import Collector
-from tt_warm.evidence import open_evidence
-from tt_warm.record import flush, follow, record
-from tt_warm.recording import Recording
+from tt_pilot import client
+from tt_pilot.cli import main
+from tt_pilot.collect import Collector
+from tt_pilot.evidence import open_evidence
+from tt_pilot.record import flush, follow, record
+from tt_pilot.recording import Recording
 
 
 def test_files_hold_the_rows_as_written(process: Process) -> None:
@@ -152,7 +152,7 @@ def test_a_signal_reaches_the_workload_and_its_last_events_survive() -> None:
     command = [
         sys.executable,
         "-m",
-        "tt_warm",
+        "tt_pilot",
         "record",
         "--name",
         "signal",
@@ -201,7 +201,7 @@ def test_passes_the_settings_on_but_keeps_those_of_the_user(
 def test_record_finds_commands_of_its_own_environment(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A tt-warm in the environment of a workload must start what is installed beside it."""
+    """A tt-pilot in the environment of a workload must start what is installed beside it."""
     tool = tmp_path / "bin" / "serve"
     tool.parent.mkdir()
     tool.write_text("#!/bin/sh\nexit 3\n", newline="\n")
@@ -326,7 +326,7 @@ def test_a_warm_workers_collector_flushes_on_request_and_ends_with_it(process: P
     process.ops([Op(1, start=2**33, cycles=500)])  # one row in a file that the process still writes
     with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]) as worker:
         collector = subprocess.Popen(
-            [sys.executable, "-m", "tt_warm.record", str(recording.path), str(worker.pid)]
+            [sys.executable, "-m", "tt_pilot.record", str(recording.path), str(worker.pid)]
         )
         deadline = time.monotonic() + 20
         while Recording.find("warm").collector_pid != collector.pid and time.monotonic() < deadline:
@@ -355,13 +355,13 @@ def test_a_new_worker_starts_for_another_recorder_level(
 ) -> None:
 
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))  # not the folder of a real worker
-    monkeypatch.setenv("TT_WARM_RECORD", "1")
+    monkeypatch.setenv("TT_PILOT_RECORD", "1")
     before = client.identity()
-    monkeypatch.setenv("TT_WARM_VARIANT", "a")  # what a run sets for itself
+    monkeypatch.setenv("TT_PILOT_VARIANT", "a")  # what a run sets for itself
     assert client.identity() == before
-    monkeypatch.setenv("TT_WARM_RECORD", "2")
+    monkeypatch.setenv("TT_PILOT_RECORD", "2")
     assert client.identity() != before
-    monkeypatch.setenv("TT_WARM_RECORD", "0")
+    monkeypatch.setenv("TT_PILOT_RECORD", "0")
     assert client.start_recording() == {}
 
 
@@ -448,7 +448,7 @@ def test_attach_refuses_a_running_collector(
 def test_record_leaves_a_live_writers_files(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from tt_warm.record import _finish
+    from tt_pilot.record import _finish
 
     spool = tmp_path / "spool"
     writer = spool / str(os.getpid())
@@ -469,7 +469,7 @@ def test_recovered_collector_answers_flush(process: Process) -> None:
     with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"]) as writer:
         process.path.rename(process.path.with_name(str(writer.pid)))
         with subprocess.Popen(
-            [sys.executable, "-m", "tt_warm", "record", "--attach", str(recording.path)]
+            [sys.executable, "-m", "tt_pilot", "record", "--attach", str(recording.path)]
         ) as collector:
             try:
                 deadline = time.monotonic() + 10

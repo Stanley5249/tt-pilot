@@ -10,9 +10,9 @@ import duckdb
 import numpy as np
 import pytest
 
-from tt_warm.collect import DATA_OFFSET, HEADER, Collector
-from tt_warm.evidence import open_evidence
-from tt_warm.recording import Recording
+from tt_pilot.collect import DATA_OFFSET, HEADER, Collector
+from tt_pilot.evidence import open_evidence
+from tt_pilot.recording import Recording
 
 PID = 4242
 CHIP = "opening:1 chip:1"
@@ -188,9 +188,9 @@ class Process:
 
 @pytest.fixture(autouse=True)
 def runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Point tt-warm at an empty folder of runs."""
+    """Point tt-pilot at an empty folder of runs."""
     root = tmp_path / "runs"
-    monkeypatch.setenv("TT_WARM_RECORDINGS_DIR", str(root))
+    monkeypatch.setenv("TT_PILOT_RECORDINGS_DIR", str(root))
     return root
 
 

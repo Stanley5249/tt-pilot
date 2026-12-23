@@ -7,7 +7,7 @@ from typing import Any
 
 import duckdb
 
-from tt_warm import PHASE
+from tt_pilot import PHASE
 
 FEWEST_BASES = 2  # runs of the base, so that the table shows how much they differ
 
@@ -90,7 +90,7 @@ SENT = f"""
 CREATE TEMP TABLE sent AS
 WITH command AS (
   SELECT pid, start_ns, end_ns, text->>'variant' AS variant, (text->>'round')::INTEGER AS round
-  FROM events WHERE name = 'tt-warm.command' AND start_ns >= $since AND (text->>'comparison') = '$since' AND (text->>'code')::INTEGER = 0),
+  FROM events WHERE name = 'tt-pilot.command' AND start_ns >= $since AND (text->>'comparison') = '$since' AND (text->>'code')::INTEGER = 0),
 submitted AS (
   SELECT c.variant, c.round, e.pid, e.thread, e.start_ns FROM events e
   JOIN command c ON e.pid = c.pid AND e.start_ns >= c.start_ns AND e.start_ns < c.end_ns WHERE e.name = 'trace.submit'),
@@ -133,7 +133,7 @@ def by_command(
     base_rounds: Mapping[str, Collection[int]],
     base: str = "base",
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Explain how the steps of every variant that `tt-warm compare` ran differ from those of its base.
+    """Explain how the steps of every variant that `tt-pilot compare` ran differ from those of its base.
 
     ``base_rounds`` has the runs of the base that each variant is compared with. Return one breakdown for each trace
     and chip, and what could not be compared with the reason. ``clock_pct`` says how much faster the chip's clock ran.

@@ -13,11 +13,11 @@ from pathlib import Path
 
 import duckdb
 
-from tt_warm.recording import Recording
+from tt_pilot.recording import Recording
 
 # Each file uses what the files before it created.
 TOPICS = ("host", "ops", "costs", "serving", "registers", "health", "timeline", "columns")
-SQL = "".join(files("tt_warm").joinpath("sql", f"{topic}.sql").read_text() for topic in TOPICS)
+SQL = "".join(files("tt_pilot").joinpath("sql", f"{topic}.sql").read_text() for topic in TOPICS)
 # A recorder that cannot read registers writes no such stream.
 READINGS = "CREATE VIEW register_rows AS FROM read_parquet('$RUN/readings/*.parquet');\n"
 NO_READINGS = f"""CREATE VIEW register_rows AS SELECT 0::UINTEGER AS pid, 0::UINTEGER AS source, 0::UINTEGER AS first,
