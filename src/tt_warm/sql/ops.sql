@@ -26,7 +26,7 @@ Each row is a line: ns + (cycles - cycle) * rate, exact to error_ns until last_c
 
 -- tt-metal's hostdev/flight_recorder.h describes the two exponents in `flags`.
 CREATE VIEW cores AS
-SELECT pid, opening, chip, x, y, stretch, replay, program, start_hi::BIGINT << 32 | start_lo AS start, cycles::BIGINT << t AS cycles,
+SELECT pid, opening, chip, x, y, segment, replay, program, start_hi::BIGINT << 32 | start_lo AS start, cycles::BIGINT << t AS cycles,
   (flags & 8) <> 0 AS compute, fpu::BIGINT << t AS fpu, sfpu::BIGINT << t AS sfpu, unpacker::BIGINT << t AS unpacker,
   packer::BIGINT << t AS packer, noc_read::BIGINT << w AS noc_read, noc_write::BIGINT << w AS noc_write,
   brisc0::BIGINT << t AS brisc, brisc1::BIGINT << t AS brisc_buffer, brisc2::BIGINT << t AS brisc_semaphore,
@@ -39,7 +39,7 @@ COMMENT ON VIEW cores IS
 Times are in chip cycles. noc_read and noc_write are in words of 32 bytes.';
 
 CREATE TEMP TABLE folded AS
-SELECT pid, opening, chip, replay, program, min(stretch) AS stretch, min(start) AS start, max(start) AS last_start,
+SELECT pid, opening, chip, replay, program, min(segment) AS segment, min(start) AS start, max(start) AS last_start,
   max(start + cycles) AS "end", min(start + cycles) AS first_end, count(*)::INTEGER AS cores,
   count_if(compute)::INTEGER AS compute_cores, max(resolution_cycles) AS resolution_cycles,
   sum(COLUMNS('^(cycles|fpu|sfpu|unpacker|packer|noc_read|noc_write|n?c?b?risc.*)$'))::BIGINT AS '\0'
@@ -52,7 +52,7 @@ FROM calls c JOIN events s ON s.name = 'scope' AND s.pid = c.pid AND s.thread = 
 WHERE c.trace IS NOT NULL GROUP BY c.pid, c.program;
 
 -- own_ns is how far an op moved the chip's finish line and gap_ns the idle time before it, so both add up to a step even
--- when ops overlap. An op under four later ones is a background op, such as a prefetcher, and owns no time. A stretch is
+-- when ops overlap. An op under four later ones is a background op, such as a prefetcher, and owns no time. A segment is
 -- an unbroken run of records. Its first ops own nothing, because nobody read what ran before them. Both are differences of
 -- one chip's cycles, which are exact. Differences of start_ns and end_ns also hold the error of the clock readings.
 --
@@ -97,17 +97,17 @@ WITH placed AS (
   ASOF LEFT JOIN clock l ON l.session = h.session AND l.chip = f.chip AND l.cycle <= f."end"),
 marked AS (
   SELECT *, coalesce("end" > lead(start, 4) OVER w, false) AS background
-  FROM placed WINDOW w AS (PARTITION BY session, chip, stretch ORDER BY start, program)),
+  FROM placed WINDOW w AS (PARTITION BY session, chip, segment ORDER BY start, program)),
 reached AS (
   SELECT *, greatest(arrived, if(bool_or(whole) OVER w, max(greatest(arrived, if(background, NULL, "end"))) OVER w, NULL)) AS frontier
-  FROM marked WINDOW w AS (PARTITION BY session, chip, stretch ORDER BY start, program
+  FROM marked WINDOW w AS (PARTITION BY session, chip, segment ORDER BY start, program
     ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)),
 shares AS (
   SELECT *, brisc_buffer / nullif(brisc, 0) AS brisc_blocked, ncrisc_buffer / nullif(ncrisc, 0) AS ncrisc_blocked,
     coalesce(brisc_blocked <= ncrisc_blocked, ncrisc_blocked IS NULL) AS brisc_is_slow, least(brisc_blocked, ncrisc_blocked) AS buffer_share,
     if(brisc_is_slow, brisc_semaphore / nullif(brisc, 0), ncrisc_semaphore / ncrisc) AS sync_share
   FROM reached)
-SELECT s.session, s.chip, s.trace, s.replay, s.stretch, s.pid, s.program, s.number, coalesce(p.label, 'unknown') AS label, p.outputs,
+SELECT s.session, s.chip, s.trace, s.replay, s.segment, s.pid, s.program, s.number, coalesce(p.label, 'unknown') AS label, p.outputs,
   x.scope, s.start_ns, s.end_ns, s.end_ns - s.start_ns AS ns,
   -- greatest() skips NULL, so a missing frontier needs a CASE of its own.
   CASE WHEN background THEN 0 WHEN frontier IS NOT NULL THEN (greatest(0, "end" - greatest(start, frontier)) * rate)::BIGINT END AS own_ns,

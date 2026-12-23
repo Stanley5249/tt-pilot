@@ -139,7 +139,7 @@ COMMENT ON MACRO TABLE gaps IS
 'Where is a chip idle between ops, and what did the dispatcher have to send there?';
 
 CREATE MACRO op_cores(of_program, on_chip := 0) AS TABLE
-WITH c AS (SELECT *, start - min(start) OVER (PARTITION BY pid, opening, replay, stretch) AS late FROM cores WHERE program = of_program AND chip = on_chip)
+WITH c AS (SELECT *, start - min(start) OVER (PARTITION BY pid, opening, replay, segment) AS late FROM cores WHERE program = of_program AND chip = on_chip)
 SELECT x, y, count(*) AS samples, round(avg(late)) AS start, round(avg(cycles)) AS cycles, round(avg(late + cycles)) AS "end",
   round(avg(fpu)) AS fpu, round(avg(sfpu)) AS sfpu, round(avg(unpacker)) AS unpacker, round(avg(packer)) AS packer, 32 * round(avg(noc_read)) AS read_bytes,
   32 * round(avg(noc_write)) AS write_bytes, round(avg(brisc)) AS brisc, round(avg(brisc_buffer)) AS brisc_buffer, round(avg(brisc_semaphore)) AS brisc_semaphore,
@@ -153,7 +153,7 @@ CREATE MACRO marks(on_chip := 0, of_trace := NULL, per := 'label') AS TABLE
 WITH each AS (
   SELECT o.program, CASE per WHEN 'label' THEN o.label WHEN 'scope' THEN concat_ws(' ', o.label, o.scope) ELSE o.program || ' ' || o.label END AS what,
     unnest(range(10)) AS mark, unnest(c.marks) * o.ns_per_cycle / 1e3 AS us, o.replay
-  FROM cores c JOIN chips h USING (pid, opening, chip) JOIN ops o USING (session, chip, stretch, replay, program)
+  FROM cores c JOIN chips h USING (pid, opening, chip) JOIN ops o USING (session, chip, segment, replay, program)
   WHERE o.chip = on_chip AND o.trace = busiest(on_chip, of_trace)),
 spread AS (SELECT what, program, replay, mark, count(*) AS cores, min(us) AS least, avg(us) AS mean, max(us) AS most FROM each WHERE us > 0 GROUP BY ALL)
 SELECT what, mark, round(avg(cores), 1) AS cores, round(avg(least), 2) AS min_us, round(avg(mean), 2) AS mean_us, round(avg(most), 2) AS max_us,

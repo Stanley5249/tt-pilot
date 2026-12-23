@@ -39,7 +39,7 @@ class Op:
     cores: int = 2
     replay: int = 1
     chip: int = 0
-    stretch: int = 0
+    segment: int = 0
     compute: bool = True
     fpu: int = 0
     sfpu: int = 0
@@ -142,7 +142,7 @@ class Process:
                 index = self.indexes[op.chip, core]
                 self.indexes[op.chip, core] += 1
                 self.row(
-                    "records", index=index, replay=op.replay, chip=op.chip, stretch=op.stretch, x=core, program=op.program,
+                    "records", index=index, replay=op.replay, chip=op.chip, stretch=op.segment, x=core, program=op.program,
                     start_hi=op.start >> 32, start_lo=op.start & 0xFFFFFFFF, cycles=op.cycles >> t,
                     flags=(0x1F if op.compute else 0x3) | t << 5, fpu=op.fpu >> t, sfpu=op.sfpu >> t,
                     unpacker=op.unpacker >> t, packer=op.packer >> t, brisc=[v >> t for v in op.brisc],
@@ -190,7 +190,7 @@ class Process:
 def runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Point tt-warm at an empty folder of runs."""
     root = tmp_path / "runs"
-    monkeypatch.setenv("TT_WARM_RECORDINGS", str(root))
+    monkeypatch.setenv("TT_WARM_RECORDINGS_DIR", str(root))
     return root
 
 

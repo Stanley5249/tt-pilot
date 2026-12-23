@@ -44,11 +44,11 @@ def test_a_background_op_owns_no_time(process: Process) -> None:
     assert costs == [("Op1", 0.5, "data"), ("Op9", 0.0, "background")]
 
 
-def test_the_first_op_of_a_stretch_owns_nothing_unless_it_opens_the_trace(process: Process) -> None:
+def test_the_first_op_of_a_segment_owns_nothing_unless_it_opens_the_trace(process: Process) -> None:
     workload(process, step(1, 10_000, 500, 500))
     late = step(2, 20_000, 500, 500)
     process.replay(late, read=False)
-    process.ops([Op(2, late[1].start, 500, replay=2, stretch=1)])
+    process.ops([Op(2, late[1].start, 500, replay=2, segment=1)])
     assert ask(process, "SELECT replay, program, own_ns, gap_ns FROM ops ORDER BY ALL") == [
         (1, 1, 500, 0), (1, 2, 500, 100), (2, 2, None, None),
     ]  # fmt: skip
@@ -238,7 +238,7 @@ def test_limits_leave_out_ops_without_a_time_of_their_own(process: Process) -> N
     workload(process, step(1, 10_000, 500, 500))
     late = step(2, 20_000, 500, 500)
     process.replay(late, read=False)
-    process.ops([Op(2, late[1].start, 500, replay=2, stretch=1)])
+    process.ops([Op(2, late[1].start, 500, replay=2, segment=1)])
     db = open_evidence(collect(process))
     assert rows(db, "SELECT count(*) FROM ops WHERE own_ns IS NULL") == [(1,)]
     assert rows(db, "SELECT what, samples, us FROM limits(per := 'label') ORDER BY 1") == [

@@ -20,7 +20,7 @@ The [Tenstorrent glossary](https://github.com/Stanley5249/tt-skills/blob/main/sk
 | Op | The core records of one program execution on one chip, a row in `ops`. |
 | Step | One replay on one chip, a row in `steps`. |
 | Stream | All entries of one kind that one process wrote, in order. It can span many files. |
-| Segment | The core records between two skips of the chip reader, stored as `stretch`. A new file or replay does not start one. |
+| Segment | The core records between two skips of the chip reader, stored as `segment`. A new file or replay does not start one. |
 
 ## Run
 
@@ -174,7 +174,7 @@ With a TTNN build that supports the flight recorder, the worker requests level 1
 | --- | --- |
 | `TT_WARM_RECORD=0` | Do not record. `compare` then prints no program times. |
 | `TT_WARM_RECORD=2` | Record at that [level](#record). Another level starts a new worker. |
-| `TT_WARM_RECORDINGS` | The folder for recordings instead of `artifacts/recordings`. |
+| `TT_WARM_RECORDINGS_DIR` | The folder for recordings instead of `artifacts/recordings`. |
 | `TT_METAL_FLIGHT_RECORDER_READ` | [Read registers](#read-the-chips-registers) during every command. Changing it restarts the worker on the next command. |
 
 A recording takes up to 2 GB. tt-warm keeps those of the last five workers in a folder. Rename one to keep it.

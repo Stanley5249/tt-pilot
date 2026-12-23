@@ -16,7 +16,7 @@ INSERT INTO columns (name, meaning) VALUES
   ('y', 'Row of the logical core.'),
   ('trace', 'ID of the Metal trace that the row belongs to. NULL is work outside traces.'),
   ('replay', 'Number of one execution of a trace.'),
-  ('stretch', 'Counts the groups of records between two skips of the chip reader. Nothing is known about the time between two.'),
+  ('segment', 'Counts the groups of records between two skips of the chip reader. Nothing is known about the time between two.'),
   ('program', 'The op''s id on the device. An op of a trace has the same one in every replay.'),
   ('number', 'Row of the op in programs.'),
   ('step', 'Number of the engine''s step.'),

@@ -127,8 +127,8 @@ def test_the_timeline_shows_what_nobody_read(process: Process) -> None:
     process.capture(1, "AOperation")
     process.indexes[0, 0] += 5  # the oldest records of core 0 were gone
     process.replay([Op(1, 10 * MS, 500, replay=1)])
-    process.replay([Op(1, 30 * MS, 500, replay=2, stretch=1)])
-    process.replay([Op(1, 99_999_000, 2000, replay=3, stretch=1)])  # after the last clock reading
+    process.replay([Op(1, 30 * MS, 500, replay=2, segment=1)])
+    process.replay([Op(1, 99_999_000, 2000, replay=3, segment=1)])  # after the last clock reading
     process.open_chip(1)
     process.define(kind="unreadable", opening=0, chip=1, time_ns=7, last_ns=5 * MS, text="gone")
     for bank, values in ((0, [0, 1000, 3000]), (1, [0, 1000])):  # bank 1 missed its third read

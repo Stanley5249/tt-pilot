@@ -15,13 +15,13 @@ FROM commented WHERE comment IS NOT NULL ORDER BY rank, name;
 -- The recording's files
 -- ---------------------------------------------------------------------------------------------------------------
 
--- Level 1 writes no waits and no marks.
+-- Level 1 writes no waits and no marks. tt-metal's files call a segment `stretch`.
 CREATE VIEW records AS
 SELECT * FROM (SELECT NULL::UTINYINT AS brisc0, NULL::UTINYINT AS brisc1, NULL::UTINYINT AS brisc2,
   NULL::UTINYINT AS ncrisc0, NULL::UTINYINT AS ncrisc1, NULL::UTINYINT AS ncrisc2,
   NULL::UTINYINT AS mark0, NULL::UTINYINT AS mark1, NULL::UTINYINT AS mark2, NULL::UTINYINT AS mark3, NULL::UTINYINT AS mark4,
   NULL::UTINYINT AS mark5, NULL::UTINYINT AS mark6, NULL::UTINYINT AS mark7, NULL::UTINYINT AS mark8, NULL::UTINYINT AS mark9 WHERE false)
-UNION ALL BY NAME FROM read_parquet('$RUN/records/*.parquet');
+UNION ALL BY NAME SELECT * RENAME (stretch AS segment) FROM read_parquet('$RUN/records/*.parquet');
 CREATE VIEW raw_events AS FROM read_parquet(['$RUN/events/*.parquet', '$RUN/captures/*.parquet']);
 CREATE VIEW telemetry AS FROM read_parquet('$RUN/telemetry/*.parquet');
 CREATE VIEW run AS FROM read_json('$RUN/run.json', columns = {command: 'VARCHAR[]', note: 'VARCHAR', level: 'INTEGER',

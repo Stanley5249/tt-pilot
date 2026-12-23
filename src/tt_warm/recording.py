@@ -14,7 +14,7 @@ SECRET = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 
 def recordings_root() -> Path:
     """Return the folder that holds all runs."""
-    return Path(os.environ.get("TT_WARM_RECORDINGS", "artifacts/recordings")).expanduser()
+    return Path(os.environ.get("TT_WARM_RECORDINGS_DIR", "artifacts/recordings")).expanduser()
 
 
 @dataclass

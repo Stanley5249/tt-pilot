@@ -31,15 +31,15 @@ error_ns bounds the error of the ends, and is NULL when nobody knows how old a v
 A value only shares the time with the op or request beside it.';
 
 -- Where the chip may have worked although no op is shown. A reader that fell behind skips to the oldest records that all
--- cores still have, so nothing is known between two stretches. Records are numbered from 0, so a first one with a higher
+-- cores still have, so nothing is known between two segments. Records are numbered from 0, so a first one with a higher
 -- number follows others.
 CREATE VIEW unread AS
-WITH stretches AS (
-  SELECT session, chip, stretch, min(start_ns) AS first_ns, max(end_ns) AS last_ns, arg_min(error_ns, start_ns) AS first_error, arg_max(error_ns, end_ns) AS last_error
+WITH segments AS (
+  SELECT session, chip, segment, min(start_ns) AS first_ns, max(end_ns) AS last_ns, arg_min(error_ns, start_ns) AS first_error, arg_max(error_ns, end_ns) AS last_error
   FROM ops GROUP BY ALL),
 pairs AS (
   SELECT session, chip, lag(last_ns) OVER w AS last_ns, lag(last_error) OVER w AS last_error, first_ns, first_error
-  FROM stretches WINDOW w AS (PARTITION BY session, chip ORDER BY stretch)),
+  FROM segments WINDOW w AS (PARTITION BY session, chip ORDER BY segment)),
 late AS (SELECT DISTINCT session, chip FROM core_records WHERE first_index > 0)
 SELECT chip, least(last_ns, first_ns) AS start_ns, first_ns AS end_ns, if(last_error IS NULL OR first_error IS NULL, NULL, greatest(last_error, first_error)) AS error_ns,
   'op records skipped' AS what FROM pairs WHERE last_ns IS NOT NULL

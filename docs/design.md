@@ -61,7 +61,7 @@ If the reader falls behind on any core, it can skip older records to catch up. I
 ```text
 Chip 0 ran           A   B   C   D   E   F   G
 Reader kept          A   B   C   .   .   F   G
-Segment (stretch)    0   0   0           1   1
+Segment              0   0   0           1   1
 ```
 
 D and E ran while the reader was behind. Treating the time from C to F as idle would count their work as a gap. The analysis leaves the gap and attributed time for F unknown (`NULL`).
