@@ -63,19 +63,20 @@ span AS (
   SELECT t.*, coalesce(max(ready_ns) OVER (PARTITION BY pid, request ORDER BY step ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW), scheduled_ns) AS since_ns,
     min(ready_ns) OVER (PARTITION BY pid, request ORDER BY step ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS until_ns
   FROM tokens t LEFT JOIN life USING (pid, request)),
-chip AS (SELECT pid, step, min(start_ns) AS first_ns, max(end_ns) AS last_ns FROM step_work WHERE end_ns IS NOT NULL GROUP BY ALL),
+chip AS (SELECT pid, step, min(start_ns) AS first_ns, max(end_ns) AS last_ns, if(count(error_ns) = count(*), max(error_ns), NULL) AS error_ns
+  FROM step_work WHERE end_ns IS NOT NULL GROUP BY ALL),
 work AS (
-  SELECT s.*,
+  SELECT s.*, max(error_ns) OVER (PARTITION BY pid, request, until_ns) AS error_ns,
     greatest(since_ns, first_ns, max(last_ns) OVER (PARTITION BY pid, request, until_ns ORDER BY step ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW)) AS start_ns, if(last_ns IS NULL, NULL, least(until_ns, last_ns)) AS end_ns -- least skips a NULL
   FROM span s LEFT JOIN chip USING (pid, step) WHERE until_ns IS NOT NULL),
 ran AS (FROM work WHERE end_ns > start_ns),
 part AS (
-  SELECT pid, request, 'queue' AS part, NULL::BIGINT AS step, arrived_ns AS start_ns, scheduled_ns AS end_ns FROM life WHERE arrived_ns IS NOT NULL
-  UNION ALL SELECT pid, request, if(prefilled > 0, 'prefill', if(prefill_beside > 0, 'decode + prefill of others', 'decode')), step, start_ns, end_ns FROM ran
-  UNION ALL SELECT pid, request, 'wait for step', step, coalesce(lag(end_ns) OVER (PARTITION BY pid, request, until_ns ORDER BY step), since_ns), start_ns FROM ran
-  UNION ALL SELECT pid, request, if(count(end_ns) = count(*), 'wait for read', 'no chip times'), max(step), coalesce(max(end_ns) FILTER (end_ns > start_ns), any_value(since_ns)), until_ns
+  SELECT pid, request, 'queue' AS part, NULL::BIGINT AS step, arrived_ns AS start_ns, scheduled_ns AS end_ns, 0 AS error_ns FROM life WHERE arrived_ns IS NOT NULL
+  UNION ALL SELECT pid, request, if(prefilled > 0, 'prefill', if(prefill_beside > 0, 'decode + prefill of others', 'decode')), step, start_ns, end_ns, error_ns FROM ran
+  UNION ALL SELECT pid, request, 'wait for step', step, coalesce(lag(end_ns) OVER (PARTITION BY pid, request, until_ns ORDER BY step), since_ns), start_ns, error_ns FROM ran
+  UNION ALL SELECT pid, request, if(count(end_ns) = count(*), 'wait for read', 'no chip times'), max(step), coalesce(max(end_ns) FILTER (end_ns > start_ns), any_value(since_ns)), until_ns, any_value(error_ns)
   FROM work GROUP BY pid, request, until_ns)
-SELECT pid, request, dense_rank() OVER (PARTITION BY pid ORDER BY coalesce(arrived_ns, scheduled_ns), request) AS arrival, step, part, start_ns, end_ns
+SELECT pid, request, dense_rank() OVER (PARTITION BY pid ORDER BY coalesce(arrived_ns, scheduled_ns), request) AS arrival, step, part, start_ns, end_ns, error_ns
 FROM part JOIN life USING (pid, request) WHERE end_ns IS NULL OR end_ns > start_ns;
 COMMENT ON VIEW token_times IS
 'What was a request waiting for at each moment?
@@ -92,7 +93,7 @@ WITH inside AS (
   FROM step_work WHERE end_ns IS NOT NULL GROUP BY pid, step, replay QUALIFY count(*) OVER (PARTITION BY pid, step) > 1),
 -- The work starts 1 ns late, because an arrow meets the innermost slice and should meet the prefill or decode.
 nested AS (
-  SELECT t.pid, t.request, t.arrival, i.name, i.step, i.replay, i.ops, least(t.end_ns, i.last_ns) AS end_ns,
+  SELECT t.pid, t.request, t.arrival, t.error_ns, i.name, i.step, i.replay, i.ops, least(t.end_ns, i.last_ns) AS end_ns,
     greatest(t.start_ns + 1, i.first_ns, max(i.last_ns) OVER (PARTITION BY t.pid, t.request, t.step ORDER BY i.first_ns ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW)) AS start_ns
   FROM token_times t JOIN inside i USING (pid, step) WHERE t.part LIKE 'prefill%' OR t.part LIKE 'decode%')
 SELECT 'chip ' || chip AS owner, 'traces' AS track, 'trace ' || coalesce(trace::VARCHAR, '?') AS name, start_ns, end_ns,
@@ -108,9 +109,9 @@ UNION ALL SELECT 'process ' || pid, 'thread ' || thread, if(name = 'scope', text
 UNION ALL SELECT 'process ' || pid, 'thread ' || thread, coalesce(p.label, 'unknown'), start_ns, end_ns,
   {program: program, trace: trace, cache_hit: cache_hit, inputs: p.inputs, outputs: p.outputs, kernels: p.kernels, attributes: p.attributes}::JSON, 0
   FROM calls c LEFT JOIN programs p USING (pid, number)
-UNION ALL SELECT 'engine ' || pid, 'request ' || arrival || ' (' || request || ')', part, start_ns, end_ns, {step: step, prefilled: prefilled, prefill_beside: prefill_beside, drafts: drafts, accepted: accepted}::JSON, 0
+UNION ALL SELECT 'engine ' || pid, 'request ' || arrival || ' (' || request || ')', part, start_ns, end_ns, {step: step, prefilled: prefilled, prefill_beside: prefill_beside, drafts: drafts, accepted: accepted, error_us: error_ns / 1e3}::JSON, error_ns
   FROM token_times LEFT JOIN tokens USING (pid, request, step)
-UNION ALL SELECT 'engine ' || pid, 'request ' || arrival || ' (' || request || ')', name, start_ns, end_ns, {step: step, replay: replay, ops: ops}::JSON, 0
+UNION ALL SELECT 'engine ' || pid, 'request ' || arrival || ' (' || request || ')', name, start_ns, end_ns, {step: step, replay: replay, ops: ops, error_us: error_ns / 1e3}::JSON, error_ns
   FROM nested WHERE end_ns > start_ns;
 COMMENT ON VIEW timeline IS
 'What did the host and both chips do around one moment?

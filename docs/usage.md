@@ -437,7 +437,7 @@ Read `whole` first. A server window ends at warm-up completion, falling back to 
 
 ```sh
 tt-pilot perfetto                                  # the latest recording
-tt-pilot perfetto NAME --from 31.4 --to 32.6       # a part, in seconds since the recording started
+tt-pilot perfetto NAME --from 31.4 --to 32.6       # a part, in seconds after the first event
 tt-pilot perfetto NAME --from 31.4 --to 32.6 --cores
 ```
 

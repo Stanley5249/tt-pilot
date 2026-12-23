@@ -157,6 +157,8 @@ def test_a_step_with_other_prompts_shows_both_parts(process: Process) -> None:
         ("untraced ops", 0.501, 1.2),
         ("wait for read", 1000.9, 31000.0),
     ]
+    errors = "SELECT DISTINCT error_ns > 0 FROM token_times WHERE step = 2"
+    assert rows(db, errors) == [(True,)]  # the ends of a part come from a chip
 
 
 def test_times_match_the_recording(served: duckdb.DuckDBPyConnection, tmp_path: Path) -> None:
