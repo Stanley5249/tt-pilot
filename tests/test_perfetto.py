@@ -165,6 +165,11 @@ def test_a_step_with_other_prompts_shows_both_parts(process: Process) -> None:
     assert rows(db, errors) == [(True,)]  # the ends of a part come from a chip
 
 
+def test_an_engine_step_tells_how_busy_the_chips_were(served: duckdb.DuckDBPyConnection) -> None:
+    busy = "SELECT (detail->>'chip_busy_pct')::DOUBLE FROM timeline WHERE track = 'engine steps'"
+    assert rows(served, busy) == [(94.7,)] * 2  # two ops of 900 ns, 100 ns apart
+
+
 def test_a_request_that_lost_its_place_shows_it(process: Process) -> None:
     process.open_chip()
     process.capture(1, "PromptDeviceOperation")
@@ -309,7 +314,7 @@ def test_a_part_with_too_many_ops_becomes_an_overview(
     db = open_evidence(collect(process))
     trace = perfetto.export(db, file, from_s=0.001, to_s=0.005)
     assert trace.left_out == 4  # both on two cores
-    assert trace.tables == {"cores_overview": "Tensix cores", "layers": "Layers"}
+    assert trace.tables == {"cores_overview": "Tensix cores", "layers": "Layers", "host": "Host"}
     events = json.loads(gzip.decompress(file.read_bytes()))
     names = {e["name"] for e in events if e["ph"] == "X"}
     assert names == {"replay of trace 0", "layer 0"}

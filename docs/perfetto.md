@@ -45,7 +45,7 @@ The upper slice of a request covers its life and shows its TTFT and TPOT. The sl
 | `decode` | The chips computed its next token. |
 | `decode + prefill chunk` | The same, but the step also computed a chunk of another prompt, which makes it longer. |
 | `wait for read` | The chips had finished the step, but the engine had not read the token. |
-| `preempted` | The scheduler took the request off the batch to free memory. Its next step computes the prompt again. |
+| `preempted` | The scheduler took the request off the batch because the KV cache was full. Look at `kv cache %`. Its next step computes the prompt again. |
 | `no chip times` | The recording lacks the end of the step on the chips. |
 
 A third row appears inside a step with several kinds of work. `untraced ops` are ops that the host sent one by one, and `replay of trace N` is one execution of a Metal trace.
@@ -60,19 +60,20 @@ The tabs at the bottom are statistics of what the page shows. In `Requests` and 
 
 | Tab | Question |
 | --- | --- |
-| Requests | Which request was slow, and in what: TTFT, TPOT, or one long wait between tokens? |
+| Requests | Which request was slow, and in what: TTFT, TPOT, or one long wait between two tokens? |
 | Longest waits | What were the 100 longest single waits? |
 | Waits | What did all requests together wait for? |
-| Engine steps | How long do steps with and without a prefill chunk take? |
+| Engine steps | How long do steps with and without a prefill chunk take, and did the chips work or wait during them? |
+| Host | What did the host spend its time on? `own_ms` leaves out the events inside an event. |
 | Layers | Which layer takes the most time on the chip? `gap_us` is the idle time of the chip before its ops, for one run of the layer. |
 | Ops | Which op takes the most time, on how many cores, and [what limits it](usage.md#what-limits-an-op)? |
 | Tensix cores | Which cores are busy, and which are idle? |
 
 `share_pct` in Layers and Ops is a share of the time that ops own. An op that runs beside another one owns only the time by which it moved the end. `fpu_pct` and `sfpu_pct` are shares of the time in which the cores ran an op.
 
-The tables describe the part that you opened. TTFT, TPOT and the longest wait of a request always describe the whole request. A layer needs [scopes](usage.md#name-parts-of-a-model) in the model.
+The tables describe the part that you opened, but TTFT, TPOT and `longest_token_wait_ms` always describe the whole request. The time between two tokens can hold several waits, such as `wait for step`, `decode` and `wait for read`, so `longest_token_wait_ms` can be longer than any row of `Longest waits`. A layer needs [scopes](usage.md#name-parts-of-a-model) in the model.
 
-The box at the top runs SQL on the same data when the text starts with `:`.
+The box at the top runs SQL on the same data. Empty it, type `:`, and then the query.
 
 ## Follow an op to its cores
 
@@ -111,6 +112,15 @@ An arrow shows which work caused which. Click a slice to see its arrows.
 DRAM and Ethernet traffic, power, current and temperature need [registers](usage.md#read-the-chips-registers) in the recording. `NoC read` also counts what a core reads from other cores, so it can be higher than `dram read`.
 
 A counter shares the time with the op above it. That alone does not prove that the op caused it.
+
+## Is it the chip or the host?
+
+A long `prefill` or `decode` only says that the step had not ended. `chip_busy_pct` in `Engine steps` is the share of the step in which the chips ran ops. The details of a single step have it too.
+
+- Near 100, the chips limit the step. Continue with `Layers` and `Ops`.
+- Much lower, the chips waited for the host. Continue with `Host` and the `host process` track.
+
+A common case is `op.build` at the top of `Host`. The host built the program of an op because the server had not run it with these shapes before. The result stays in memory, so the next step with the same shapes is fast. Open a later part and check that its steps have no `op.build`. If users see it, add the shapes to the warm-up of the server.
 
 ## An example
 

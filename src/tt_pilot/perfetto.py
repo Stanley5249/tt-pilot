@@ -93,6 +93,7 @@ def export(
     )
     if scopes:
         tables["layers"] = "Layers"
+    tables["host"] = "Host"
     if view:
         tables |= {
             "steps": "Engine steps",

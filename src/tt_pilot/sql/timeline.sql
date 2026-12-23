@@ -117,6 +117,10 @@ ran AS (
   SELECT pid, step, greatest(min(first_ns), max(max(last_ns)) OVER (PARTITION BY pid ORDER BY step ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW)) AS start_ns, max(last_ns) AS end_ns,
     if(count(error_ns) = count(*), max(error_ns), NULL) AS error_ns
   FROM work GROUP BY pid, step),
+-- Low means that the chips waited, for example until the host had sent the next op.
+busy AS (
+  SELECT r.pid, r.step, 100 * sum(own_ns) / count(DISTINCT o.chip) / any_value(r.end_ns - r.start_ns) AS pct
+  FROM ops o ASOF JOIN ran r ON o.pid = r.pid AND o.start_ns >= r.start_ns WHERE o.start_ns < r.end_ns GROUP BY ALL),
 -- The work starts 1 ns late, because an arrow meets the innermost slice and should meet the prefill or decode.
 nested AS (
   SELECT t.pid, t.track, t.error_ns, i.name, i.step, i.replay, i.ops, least(t.end_ns, i.last_ns) AS end_ns,
@@ -146,10 +150,10 @@ UNION ALL SELECT 'host process ' || pid, 'thread ' || thread, coalesce(p.label, 
   {program: program, trace: trace, cache_hit: cache_hit, inputs: p.inputs, outputs: p.outputs, kernels: p.kernels, attributes: p.attributes}::JSON, 0
   FROM calls c LEFT JOIN programs p USING (pid, number)
 UNION ALL SELECT 'engine ' || pid, 'engine steps', CASE WHEN prefill_rows = 0 THEN 'decode' WHEN decode_rows = 0 THEN 'prefill' ELSE 'decode + prefill chunk' END, start_ns, end_ns,
-  {step: step, decode_rows: decode_rows, prefill_rows: prefill_rows, prefill_tokens: prefill_tokens, running: running, waiting: waiting, kv_pct: kv_pct, model_ms: model_ms, replays: replays, error_us: error_ns / 1e3}::JSON, error_ns
-  FROM ran JOIN engine_steps USING (pid, step) WHERE end_ns > start_ns
+  {step: step, decode_rows: decode_rows, prefill_rows: prefill_rows, prefill_tokens: prefill_tokens, running: running, waiting: waiting, kv_pct: kv_pct, model_ms: model_ms, replays: replays, chip_busy_pct: round(pct, 1), error_us: error_ns / 1e3}::JSON, error_ns
+  FROM ran JOIN engine_steps USING (pid, step) LEFT JOIN busy USING (pid, step) WHERE end_ns > start_ns
 UNION ALL SELECT 'engine ' || pid, track, coalesce('TTFT ' || ttft_ms::BIGINT || ' ms' || coalesce(', TPOT ' || round(decode_ms / nullif(output - 1, 0), 1) || ' ms', ''), 'no token'), start_ns, end_ns, {request: request, prompt: prompt, cached: cached, output: output, ttft_ms: ttft_ms, tpot_ms: decode_ms / nullif(output - 1, 0),
-  queue_ms: queue_ms, prefill_ms: prefill_ms, decode_ms: decode_ms, longest_wait_ms: worst_token_ms, preempted: preempted, finished: finished}::JSON, error_ns
+  queue_ms: queue_ms, prefill_ms: prefill_ms, decode_ms: decode_ms, longest_token_wait_ms: worst_token_ms, preempted: preempted, finished: finished}::JSON, error_ns
   FROM (SELECT pid, track, request, min(start_ns) AS start_ns, max(coalesce(end_ns, start_ns)) AS end_ns, max(error_ns) AS error_ns FROM parts GROUP BY ALL) JOIN requests USING (request)
 UNION ALL SELECT 'engine ' || pid, track, part, start_ns, end_ns, {step: step, prefilled: prefilled, prefill_beside: prefill_beside, drafts: drafts, accepted: accepted, error_us: error_ns / 1e3}::JSON, error_ns
   FROM parts LEFT JOIN tokens USING (pid, request, step)
