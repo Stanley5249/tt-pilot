@@ -70,8 +70,8 @@ class Recording:
     """Rows that the disk limit removed from each stream."""
     result: str = ""
     """What a comparison found."""
-    moments: list[dict[str, Any]] = field(default_factory=list)
-    """The view ``moments``, the slowest one first. A flight has them once its cache is built."""
+    moments: list[dict[str, Any]] | None = None
+    """The view ``moments``, the slowest one first. Unknown until the cache of the flight is built."""
 
     @classmethod
     def create(

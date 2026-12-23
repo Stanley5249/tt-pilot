@@ -73,6 +73,9 @@
     a:focus-visible {
       text-decoration: underline;
     }
+    .project {
+      white-space: nowrap;
+    }
     .command {
       font-family: ui-monospace, monospace;
       font-size: 13px;
@@ -169,7 +172,7 @@
           make("br"),
         );
       if (flight.result) cell.append(make("div", flight.result));
-      for (const moment of flight.result ? [] : flight.moments.slice(0, 3)) {
+      for (const moment of flight.result ? [] : (flight.moments ?? []).slice(0, 3)) {
         const line = make("span", "", "moment");
         line.append(
           link(part(flight, moment), `${moment.what} ${time(moment.ms)}`),
@@ -188,7 +191,9 @@
             flight.status === "running"
               ? "known when it ends"
               : flight.recorded
-                ? "open it to see them"
+                ? flight.moments
+                  ? "none"
+                  : "open it to see them"
                 : "no device records",
             "quiet",
           ),
@@ -207,7 +212,7 @@
       if (flight.status === "failed" || flight.status === "collector died")
         length.append(make("div", flight.status, "bad"));
       if (flight.status === "running") length.append(make("div", "running", "quiet"));
-      const folder = make("td", flight.project);
+      const folder = make("td", flight.project, "project");
       folder.title = flight.directory;
       const clock = new Date(flight.started).toLocaleTimeString("en", {
         hour: "2-digit",

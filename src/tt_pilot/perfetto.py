@@ -2,7 +2,11 @@
 
 import hashlib
 import json
+import re
+import struct
 import threading
+import zlib
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from urllib.parse import quote
@@ -15,6 +19,7 @@ from tt_pilot.recording import Recording
 
 UI = "https://ui.perfetto.dev"
 MOST = 4_000_000  # ops on cores. Perfetto needs half a minute and 4 GB for them
+CHUNK = 2**24
 SQL = Path(__file__).parent / "sql" / "perfetto"
 EXPORTING = threading.Lock()  # an export may take 5 GB
 
@@ -27,6 +32,8 @@ class Exported:
     """The queries that open as tabs, and their titles. Perfetto shows the last one."""
     view: tuple[int, int]
     """What the page shows first, in nanoseconds of the flight."""
+    slowest: tuple[int, str] | None
+    """When the slowest moment in the part starts, and its track."""
     left_out: int
     """How many ops on cores an overview leaves out."""
 
@@ -84,14 +91,15 @@ def export(
         "SELECT coalesce(sum(cores), 0)::BIGINT, count(scope) FROM ops WHERE end_ns >= $1 AND start_ns <= $2",
         [start, end],
     ).fetchall()
-    # The whole flight opens at its slowest moment, with as much time around it.
     slowest = db.execute(
-        """SELECT start_ns - (end_ns - start_ns) // 2 - $3, end_ns + (end_ns - start_ns) // 2 - $3 FROM moments
-        WHERE end_ns >= $1 AND start_ns <= $2 ORDER BY ms DESC LIMIT 1""",
-        [start, end, zero],
+        "SELECT start_ns, end_ns, track FROM moments WHERE start_ns >= $1 AND end_ns <= $2 LIMIT 1",
+        [start, end],
     ).fetchone()
-    whole = from_s is None and to_s is None
-    view = slowest if whole and slowest else (start - zero, end - zero)
+    view = start - zero, end - zero
+    if slowest and from_s is None and to_s is None:
+        # The whole flight opens at its slowest moment, with half its length on each side.
+        margin = (slowest[1] - slowest[0]) // 2
+        view = slowest[0] - margin - zero, slowest[1] + margin - zero
     [(requests,)] = db.execute(
         "SELECT count(*) FROM token_times WHERE coalesce(end_ns, start_ns) >= $1 AND start_ns <= $2",
         [start, end],
@@ -99,9 +107,14 @@ def export(
     overview = ops > MOST
     # The rows have an order of their own. Without the limit, DuckDB takes most of the memory for a long server.
     db.execute("SET preserve_insertion_order = false; SET memory_limit = '5GB'")
-    db.execute(
-        f"COPY (FROM perfetto({start}, {end}, overview := {overview}, link := '{link.replace(chr(39), '')}')) TO '{file}' (FORMAT json, ARRAY true, COMPRESSION gzip)"
-    )
+    plain = file.with_suffix("")
+    try:
+        db.execute(
+            f"COPY (FROM perfetto({start}, {end}, overview := {overview}, link := '{link.replace(chr(39), '')}')) TO '{plain}' (FORMAT json, ARRAY true)"
+        )
+        compress(plain, file)
+    finally:
+        plain.unlink(missing_ok=True)
     tables = (
         {"cores_overview": "Tensix cores"}
         if overview
@@ -119,7 +132,32 @@ def export(
             "tokens": "Longest waits",
             "requests": "Requests",
         }
-    return Exported(tables, view, ops if overview else 0)
+    return Exported(
+        tables, view, (slowest[0] - zero, slowest[2]) if slowest else None, ops if overview else 0
+    )
+
+
+def compress(plain: Path, file: Path) -> None:
+    """Write a gzip file on all processors, because DuckDB takes one and most of the time of an export."""
+    size = plain.stat().st_size
+
+    def part(at: int) -> bytes:
+        with plain.open("rb") as source:
+            source.seek(at)
+            data = source.read(CHUNK)
+        # Every part but the last ends at a whole byte and leaves the stream open, so together they are one stream.
+        stream = zlib.compressobj(1, wbits=-zlib.MAX_WBITS)
+        last = at + CHUNK >= size
+        return stream.compress(data) + stream.flush(zlib.Z_FINISH if last else zlib.Z_SYNC_FLUSH)
+
+    with file.open("wb") as out, ThreadPoolExecutor() as pool, plain.open("rb") as source:
+        out.write(b"\x1f\x8b\x08\0\0\0\0\0\0\xff")  # gzip, deflate, no name or time
+        for packed in pool.map(part, range(0, size, CHUNK)):
+            out.write(packed)
+        crc = 0
+        while data := source.read(CHUNK):
+            crc = zlib.crc32(data, crc)
+        out.write(struct.pack("<II", crc, size % 2**32))
 
 
 def address(exported: Exported) -> str:
@@ -137,5 +175,12 @@ def address(exported: Exported) -> str:
             "args": [r"^(engine|host process|chip) \d+( \d+)?$"],
         }
     )
-    view = f"&visStart={max(0, exported.view[0])}&visEnd={exported.view[1]}"
-    return f"{UI}/#!/?startupCommands={quote(json.dumps(commands), safe='')}{view}"
+    options = f"visStart={max(0, exported.view[0])}&visEnd={exported.view[1]}&hideSidebar=true&hideStatusbar=true"
+    if exported.slowest:
+        # Perfetto selects the first slice that starts at this time, so its arrows show.
+        at_ns, track = exported.slowest
+        options += f"&ts={at_ns}"
+        if track != "replays":
+            pin = {"id": "dev.perfetto.PinTracksByRegex", "args": [f"^{re.escape(track)}"]}
+            commands.append(pin)
+    return f"{UI}/#!/?startupCommands={quote(json.dumps(commands), safe='')}&{options}"

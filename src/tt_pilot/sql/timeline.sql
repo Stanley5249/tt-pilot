@@ -91,10 +91,10 @@ only from the moment of the read. no chip times: the recording lacks the end of 
 -- Every flight has a decode and a prefill, so the longest of each kind of wait says more than the longest waits of all.
 CREATE VIEW moments AS
 WITH waits AS (
-  SELECT part AS what, (end_ns - start_ns) / 1e6 AS ms, median(ms) OVER (PARTITION BY part) AS usual_ms, start_ns, end_ns FROM token_times WHERE part <> 'no chip times' AND end_ns IS NOT NULL),
+  SELECT part AS what, 'request ' || arrival || ' (' || request || ')' AS track, (end_ns - start_ns) / 1e6 AS ms, median(ms) OVER (PARTITION BY part) AS usual_ms, start_ns, end_ns FROM token_times WHERE part <> 'no chip times' AND end_ns IS NOT NULL),
 late AS (
-  SELECT 'step of trace ' || trace AS what, ms, usual_ms, start_ns, (start_ns + 1e6 * ms)::BIGINT AS end_ns FROM slow_steps() WHERE NOT EXISTS (FROM token_times))
-SELECT what, round((start_ns - (SELECT started_ns FROM run)) / 1e9, 3) AS at_s, round(ms, 1) AS ms, round(usual_ms, 1) AS usual_ms, start_ns, end_ns
+  SELECT 'step of trace ' || trace AS what, 'replays' AS track, ms, usual_ms, start_ns, (start_ns + 1e6 * ms)::BIGINT AS end_ns FROM slow_steps() WHERE NOT EXISTS (FROM token_times))
+SELECT what, track, round((start_ns - (SELECT started_ns FROM run)) / 1e9, 3) AS at_s, round(ms, 1) AS ms, round(usual_ms, 1) AS usual_ms, start_ns, end_ns
 FROM (FROM waits UNION ALL FROM late) QUALIFY row_number() OVER (PARTITION BY what ORDER BY ms DESC, start_ns) = 1
 ORDER BY ms DESC, what LIKE '%+%'; -- a prefill explains the step that it shares with a decode
 COMMENT ON VIEW moments IS
@@ -283,8 +283,10 @@ rows AS (
       json_merge_patch(detail, json_object('open_this_part', format('{}?from={:.4f}&to={:.4f}', link, greatest(0, (start_ns - started_ns) / 1e9 - 0.005), (end_ns - started_ns) / 1e9 + 0.005))), detail)
     FROM shown JOIN tracks USING (owner, track), run
   UNION ALL SELECT 'X', pid, tid, replace(label, 'generic:', ''), start_ns, end_ns - start_ns, NULL,
-    {program: program, replay: replay, cycles: cycles, fpu: fpu, sfpu: sfpu, unpacker: unpacker, packer: packer, noc_read_bytes: 32 * noc_read, noc_write_bytes: 32 * noc_write, brisc: brisc, brisc_buffer: brisc_buffer,
-     brisc_semaphore: brisc_semaphore, ncrisc: ncrisc, ncrisc_buffer: ncrisc_buffer, ncrisc_semaphore: ncrisc_semaphore, marks: if(list_max(marks) > 0, marks, NULL)}::JSON FROM used JOIN tracks USING (owner, track)
+    -- Level 1 has no times of kernels, and millions of empty fields would double the size.
+    if(brisc IS NULL, {program: program, replay: replay, cycles: cycles, fpu: fpu, sfpu: sfpu, unpacker: unpacker, packer: packer, noc_read_bytes: 32 * noc_read, noc_write_bytes: 32 * noc_write}::JSON,
+      {program: program, replay: replay, cycles: cycles, fpu: fpu, sfpu: sfpu, unpacker: unpacker, packer: packer, noc_read_bytes: 32 * noc_read, noc_write_bytes: 32 * noc_write, brisc: brisc, brisc_buffer: brisc_buffer,
+       brisc_semaphore: brisc_semaphore, ncrisc: ncrisc, ncrisc_buffer: ncrisc_buffer, ncrisc_semaphore: ncrisc_semaphore, marks: if(list_max(marks) > 0, marks, NULL)}::JSON) FROM used JOIN tracks USING (owner, track)
   UNION ALL SELECT 'C', pid, tid, name, start_ns, NULL, NULL, value FROM values JOIN tracks USING (owner) WHERE track = ''
   UNION ALL SELECT 's', pid, tid, kind, start_ns, NULL, id, NULL FROM joined
   UNION ALL SELECT 'f', to_pid, to_tid, kind, end_ns, NULL, id, NULL FROM joined)
