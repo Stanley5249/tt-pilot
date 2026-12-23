@@ -65,23 +65,24 @@ span AS (
   FROM tokens t LEFT JOIN life USING (pid, request)),
 chip AS (SELECT pid, step, min(start_ns) AS first_ns, max(end_ns) AS last_ns FROM step_work WHERE end_ns IS NOT NULL GROUP BY ALL),
 work AS (
-  SELECT s.*, last_ns IS NOT NULL AS seen,
-    greatest(since_ns, first_ns, max(last_ns) OVER (PARTITION BY pid, request, until_ns ORDER BY step ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW)) AS start_ns, least(until_ns, last_ns) AS end_ns
+  SELECT s.*,
+    greatest(since_ns, first_ns, max(last_ns) OVER (PARTITION BY pid, request, until_ns ORDER BY step ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW)) AS start_ns, if(last_ns IS NULL, NULL, least(until_ns, last_ns)) AS end_ns -- least skips a NULL
   FROM span s LEFT JOIN chip USING (pid, step) WHERE until_ns IS NOT NULL),
 ran AS (FROM work WHERE end_ns > start_ns),
 part AS (
   SELECT pid, request, 'queue' AS part, NULL::BIGINT AS step, arrived_ns AS start_ns, scheduled_ns AS end_ns FROM life WHERE arrived_ns IS NOT NULL
   UNION ALL SELECT pid, request, if(prefilled > 0, 'prefill', if(prefill_beside > 0, 'decode + prefill of others', 'decode')), step, start_ns, end_ns FROM ran
-  UNION ALL SELECT pid, request, 'wait for chip', step, coalesce(lag(end_ns) OVER (PARTITION BY pid, request, until_ns ORDER BY step), since_ns), start_ns FROM ran
-  UNION ALL SELECT pid, request, if(bool_and(seen), 'wait for read', 'no chip times'), max(step), coalesce(max(end_ns) FILTER (end_ns > start_ns), any_value(since_ns)), until_ns
+  UNION ALL SELECT pid, request, 'wait for step', step, coalesce(lag(end_ns) OVER (PARTITION BY pid, request, until_ns ORDER BY step), since_ns), start_ns FROM ran
+  UNION ALL SELECT pid, request, if(count(end_ns) = count(*), 'wait for read', 'no chip times'), max(step), coalesce(max(end_ns) FILTER (end_ns > start_ns), any_value(since_ns)), until_ns
   FROM work GROUP BY pid, request, until_ns)
 SELECT pid, request, dense_rank() OVER (PARTITION BY pid ORDER BY coalesce(arrived_ns, scheduled_ns), request) AS arrival, step, part, start_ns, end_ns
-FROM part JOIN life USING (pid, request) WHERE part = 'queue' OR end_ns > start_ns;
+FROM part JOIN life USING (pid, request) WHERE end_ns IS NULL OR end_ns > start_ns;
 COMMENT ON VIEW token_times IS
 'What was a request waiting for at each moment?
 The parts of a step add up to the time between two tokens. prefill and decode are the times when a chip ran the step, for
-all requests in it. wait for chip: the step had not started. wait for read: the chips were done, and the engine had not
-read the token. no chip times: the recording lacks the end of the step on the chips.';
+all requests in it. wait for step: the chips had not started the next step of this request. wait for read: they had
+finished it, and the engine had not read the token. They may run the next step by then, which counts for the next token
+only from the moment of the read. no chip times: the recording lacks the end of the step on the chips.';
 
 -- Host spans of one thread nest, and so do the rows of every other track, because a viewer stacks what overlaps.
 CREATE VIEW timeline AS

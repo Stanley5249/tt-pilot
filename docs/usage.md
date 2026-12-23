@@ -455,21 +455,15 @@ Read a request from left to right. Each slice names what the request waited for:
 | Slice | Meaning |
 | --- | --- |
 | `queue` | the scheduler had not started the request |
-| `wait for chip` | the chips had not started the next step |
+| `wait for step` | the chips had not started the next step of this request |
 | `prefill`, `decode` | the chips ran the step |
-| `decode + prefill of others` | the chips ran one step with this request's token and prompts of other requests, one after the other |
-| `wait for read` | the chips were done, but the engine had not read the token |
+| `decode + prefill of others` | the chips ran one step with this request's token and with prompts of other requests |
+| `wait for read` | the chips had finished the step, but the engine had not read its token |
 | `no chip times` | the recording lacks the end of the step on the chips |
 
-A step belongs to all its requests, so the same step appears on several request tracks. That does not mean the chips ran it several times. If a step has ops outside traces and replays, the slices below show the time of each.
+The chips run one step at a time. A step belongs to all its requests, so the same step appears on several request tracks. The engine sends the next step before it reads a token, so the chips can work on the next step during `wait for read`. A slice of that next step starts at the read, and is missing if the chips had already finished. If a step has ops outside traces and replays, the slices below show the time of each.
 
 Click a slice to see its arrows and its details. An arrow leads from `scheduler.schedule` to `model.execute`, and from there to the requests, the calls' ops and the replays of the step. Perfetto points an arrow to the slice that starts later. The clocks of a chip and the host differ by up to `error_us`, so the arrow of a replay can point backwards by that much.
-
-To add up what the requests waited for, use the same rows in SQL:
-
-```sh
-tt-pilot query NAME "SELECT part, count(*) AS n, sum(end_ns - start_ns) / 1e6 AS ms FROM token_times GROUP BY part ORDER BY ms DESC"
-```
 
 A core slice shows when one core ran its part of an op. Its details hold the times of the kernels in cycles, because the recorder does not know when a kernel started. The core tracks add about 0.6 million slices for each second of Gemma 4 prefill. The browser holds the whole file in memory, so `--cores` needs `--to`.
 

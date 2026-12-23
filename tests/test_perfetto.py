@@ -118,12 +118,24 @@ def test_a_request_shows_what_it_waited_for(served: duckdb.DuckDBPyConnection) -
     ms = f"round((start_ns - {10 * MS}) / 1e3, 1), round((end_ns - {10 * MS}) / 1e3, 1)"
     assert rows(served, f"SELECT step, part, {ms} FROM token_times ORDER BY start_ns") == [
         (None, "queue", -8000.0, -7000.0),
-        (1, "wait for chip", -7000.0, 1.0),
+        (1, "wait for step", -7000.0, 1.0),
         (1, "prefill", 1.0, 2.9),
         (1, "wait for read", 2.9, 9.0),
-        (2, "wait for chip", 9.0, 10001.0),
+        (2, "wait for step", 9.0, 10001.0),
         (2, "decode", 10001.0, 10002.9),
         (2, "wait for read", 10002.9, 10009.0),
+    ]
+
+
+def test_a_step_without_chip_times_is_not_called_decode(process: Process) -> None:
+    process.open_chip()
+    process.event("request.scheduled", 1 * MS, args=(0, 100, 0, 100), text="a")
+    process.event("model.execute", 2 * MS, 3 * MS, (1, 0, 1, 100), text="0:0-100")
+    process.event("model.execute", 4 * MS, 5 * MS, (2, 1, 0, 0), text="0:100-101d")
+    shown = "SELECT step, part, start_ns, end_ns FROM token_times ORDER BY start_ns"
+    assert rows(open_evidence(collect(process)), shown) == [
+        (1, "no chip times", 1 * MS, 3 * MS),
+        (2, "no chip times", 3 * MS, 5 * MS),
     ]
 
 
