@@ -314,8 +314,8 @@ def test_a_part_with_too_many_ops_becomes_an_overview(
     names = {e["name"] for e in events if e["ph"] == "X"}
     assert names == {"replay of trace 0", "layer 0"}
     assert sum(e["name"] == "core 0,0 in use" for e in events) == 2000
-    use = f"SELECT x, in_use_pct FROM core_use({1 * MS}, {5 * MS}, parts := 2) ORDER BY ALL"
-    assert rows(db, use) == [(0, 50), (0, 50), (1, 50), (1, 50)]
+    use = f"SELECT x, in_use_pct FROM core_use({1 * MS}, {5 * MS}, parts := 8) WHERE x = 0"
+    assert [value for _, value in rows(db, f"{use} ORDER BY start_ns")] == [100, 100, 0, 0] * 2
 
 
 def test_serves_a_page_with_the_trace_only_to_this_machine(tmp_path: Path) -> None:

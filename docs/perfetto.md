@@ -65,7 +65,7 @@ The tabs at the bottom are statistics of what the page shows. In `Requests` and 
 | Waits | What did all requests together wait for? |
 | Engine steps | How long do steps with and without a prefill chunk take? |
 | Layers | Which layer takes the most time on the chip? `gap_us` is the mean idle time around its ops. |
-| Ops | Which op takes the most time, on how many cores, and does it compute or wait? |
+| Ops | Which op takes the most time, on how many cores, and [what limits it](usage.md#what-limits-an-op)? |
 | Tensix cores | Which cores are busy, and which are idle? |
 
 `share_pct` in Layers and Ops is a share of the time that ops own. An op that runs beside another one owns only the time by which it moved the end. `fpu_pct` and `sfpu_pct` are shares of the time in which the cores ran an op.

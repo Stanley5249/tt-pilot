@@ -196,16 +196,18 @@ COMMENT ON MACRO TABLE core_times IS
 One step can hold ten thousand rows. The times of the kernels are in cycles, because the recorder does not know when a
 kernel started.';
 
--- A long recording has more ops than a viewer can hold, so this has a fixed number of values instead. An op counts where it
--- starts, which is off by less than one op.
+-- A long recording has more ops than a viewer can hold, so this has a fixed number of values instead. An op that lasts
+-- longer than a part counts in each of them with its share.
 CREATE MACRO core_use(from_ns, to_ns, parts := 2000) AS TABLE
 WITH near AS (
-  SELECT session, chip, segment, replay, program, ns_per_cycle, least(parts - 1, greatest(0, (start_ns - from_ns) * parts // (to_ns - from_ns))) AS part
-  FROM ops WHERE end_ns >= from_ns AND start_ns <= to_ns),
+  SELECT session, chip, segment, replay, program, ns_per_cycle, start_ns, end_ns, unnest(range(greatest(0, (start_ns - from_ns) * parts // (to_ns - from_ns)), least(parts, (end_ns - from_ns) * parts // (to_ns - from_ns) + 1))) AS part
+  FROM ops WHERE end_ns >= from_ns AND start_ns < to_ns AND end_ns > start_ns),
+length AS (SELECT (to_ns - from_ns) / parts AS ns),
+shares AS (
+  SELECT session, chip, segment, replay, program, part, ns_per_cycle, (least(end_ns, from_ns + (part + 1) * ns) - greatest(start_ns, from_ns + part * ns)) / (end_ns - start_ns) AS share FROM near, length),
 used AS (
-  SELECT chip, x, y, part, sum(cycles * ns_per_cycle) AS ns, sum(fpu * ns_per_cycle) AS fpu, sum(sfpu * ns_per_cycle) AS sfpu, 32 * sum(noc_read) AS noc_read, 32 * sum(noc_write) AS noc_write
-  FROM cores c JOIN chips h USING (pid, opening, chip) JOIN near n USING (session, chip, segment, program) WHERE n.replay IS NOT DISTINCT FROM c.replay GROUP BY ALL),
-length AS (SELECT (to_ns - from_ns) / parts AS ns)
+  SELECT chip, x, y, part, sum(cycles * ns_per_cycle * share) AS ns, sum(fpu * ns_per_cycle * share) AS fpu, sum(sfpu * ns_per_cycle * share) AS sfpu, 32 * sum(noc_read * share) AS noc_read, 32 * sum(noc_write * share) AS noc_write
+  FROM cores c JOIN chips h USING (pid, opening, chip) JOIN shares n USING (session, chip, segment, program) WHERE n.replay IS NOT DISTINCT FROM c.replay GROUP BY ALL)
 SELECT p.chip, p.x, p.y, (from_ns + part.part * length.ns)::BIGINT AS start_ns, least(100, round(100 * coalesce(u.ns, 0) / length.ns, 1)) AS in_use_pct, round(100 * coalesce(u.fpu, 0) / length.ns, 1) AS fpu_pct,
   round(100 * coalesce(u.sfpu, 0) / length.ns, 1) AS sfpu_pct, round(coalesce(u.noc_read, 0) / length.ns, 3) AS noc_read_gbps, round(coalesce(u.noc_write, 0) / length.ns, 3) AS noc_write_gbps
 FROM (SELECT DISTINCT chip, x, y FROM used) p CROSS JOIN (SELECT unnest(range(parts)) AS part) part CROSS JOIN length LEFT JOIN used u ON u.chip = p.chip AND u.x = p.x AND u.y = p.y AND u.part = part.part;
@@ -232,7 +234,8 @@ values AS (
     SELECT if(counter LIKE 'process %', 'host ', '') || coalesce(nullif(regexp_extract(counter, '^(chip|process|engine) \d+'), ''), 'host') AS owner,
       if(counter LIKE 'process %', 'host ', '') || counter AS counter, unit, value, greatest(start_ns, from_ns) AS start_ns
     FROM counters WHERE value IS NOT NULL AND end_ns >= from_ns AND start_ns <= to_ns)
-  UNION ALL SELECT 'chip ' || chip, counter, start_ns, json_object(unit, value) FROM chip_use WHERE start_ns BETWEEN from_ns AND to_ns AND NOT overview
+  UNION ALL SELECT 'chip ' || chip, counter, greatest(start_ns, from_ns), json_object(unit, value) FROM (
+    FROM chip_use WHERE start_ns <= to_ns AND NOT overview QUALIFY coalesce(lead(start_ns) OVER (PARTITION BY chip, counter ORDER BY start_ns), to_ns) >= from_ns)
   UNION ALL SELECT 'chip ' || chip, unnest(['Tensix cores in use', 'FPU use', 'SFPU use', 'NoC read', 'NoC write']), start_ns, json_object(unnest(['%', '%', '%', 'GB/s', 'GB/s']),
     unnest([avg(in_use_pct), avg(fpu_pct), avg(sfpu_pct), sum(noc_read_gbps), sum(noc_write_gbps)])) FROM means GROUP BY chip, start_ns
   UNION ALL SELECT 'chip ' || chip || ' Tensix cores', 'core ' || x || ',' || y || ' in use', start_ns, json_object('%', in_use_pct) FROM means),
