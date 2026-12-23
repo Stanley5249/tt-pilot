@@ -95,7 +95,8 @@ WITH waits AS (
 late AS (
   SELECT 'step of trace ' || trace AS what, ms, usual_ms, start_ns, (start_ns + 1e6 * ms)::BIGINT AS end_ns FROM slow_steps() WHERE NOT EXISTS (FROM token_times))
 SELECT what, round((start_ns - (SELECT started_ns FROM run)) / 1e9, 3) AS at_s, round(ms, 1) AS ms, round(usual_ms, 1) AS usual_ms, start_ns, end_ns
-FROM (FROM waits UNION ALL FROM late) QUALIFY row_number() OVER (PARTITION BY what ORDER BY ms DESC, start_ns) = 1 ORDER BY ms DESC, what;
+FROM (FROM waits UNION ALL FROM late) QUALIFY row_number() OVER (PARTITION BY what ORDER BY ms DESC, start_ns) = 1
+ORDER BY ms DESC, what LIKE '%+%'; -- a prefill explains the step that it shares with a decode
 COMMENT ON VIEW moments IS
 'Where should I look first?
 Has the longest wait of a request for each reason, or without requests the latest step of each trace. `tt-pilot log` shows

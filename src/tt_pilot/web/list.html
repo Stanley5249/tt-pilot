@@ -173,7 +173,11 @@
         const line = make("span", "", "moment");
         line.append(
           link(part(flight, moment), `${moment.what} ${time(moment.ms)}`),
-          make("span", ` usually ${time(moment.usual_ms)}`, "quiet"),
+          make(
+            "span",
+            moment.usual_ms < 0.9 * moment.ms ? ` usually ${time(moment.usual_ms)}` : "",
+            "quiet",
+          ),
         );
         cell.append(line);
       }

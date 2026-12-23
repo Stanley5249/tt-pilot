@@ -387,13 +387,13 @@ def _log(args: argparse.Namespace) -> int:
                     "%m-%d %H:%M", time.localtime(flight.started_realtime_ns / 1e9)
                 ),
                 "project": Path(flight.directory).name,
-                "status": flight.status,
                 "seconds": round((flight.ended_ns - flight.started_ns) / 1e9, 1)
                 if flight.ended_ns
                 else None,
-                "command": flight.title,
-                "result": flight.headline,
+                "status": flight.status,
+                "slowest": flight.headline,
                 "note": flight.note,
+                "command": flight.title,
             }
         )
     show(rows, args)

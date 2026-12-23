@@ -12,6 +12,7 @@ import shutil
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from signal import SIGINT, SIGTERM
 from typing import Any, Self
 
 from tt_pilot.client import alive
@@ -141,13 +142,9 @@ class Recording:
     def status(self) -> str:
         """Return how the recording ended, also when nobody wrote that down."""
         if self.ended_ns is not None:
-            return (
-                "complete"
-                if self.exit_code == 0
-                else "ended"
-                if self.exit_code is None
-                else "failed"
-            )
+            if self.exit_code in {-SIGINT, -SIGTERM, 128 + SIGINT, 128 + SIGTERM}:
+                return "stopped"  # as a user ends a server
+            return {0: "complete", None: "ended"}.get(self.exit_code, "failed")
         return "running" if alive(str(self.collector_pid)) else "collector died"
 
     def files(self, stream: str) -> list[Path]:
