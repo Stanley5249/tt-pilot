@@ -61,13 +61,17 @@ def open_evidence(recording: Recording) -> duckdb.DuckDBPyConnection:
             recording.save()
         finally:
             temporary.unlink(missing_ok=True)
-    return duckdb.connect(str(file), read_only=True)
+    return _connect(str(file), read_only=True)
 
 
 def _build(file: str, sql: str) -> duckdb.DuckDBPyConnection:
-    db = duckdb.connect(file, config={"memory_limit": "4GB"})
-    # DuckDB cannot estimate the rows of a fold, takes them for few, and would join millions of ops to the clock in
-    # nested loops.
-    db.execute("SET asof_loop_join_threshold = 0; SET preserve_insertion_order = false")
+    db = _connect(file)
+    db.execute("SET memory_limit = '4GB'; SET preserve_insertion_order = false")
     db.execute(sql)
     return db
+
+
+def _connect(file: str, *, read_only: bool = False) -> duckdb.DuckDBPyConnection:
+    # DuckDB cannot estimate the rows of a fold or of a part, takes them for few, and would join thousands of ops to the
+    # clock in nested loops.
+    return duckdb.connect(file, read_only=read_only, config={"asof_loop_join_threshold": 0})

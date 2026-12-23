@@ -16,7 +16,7 @@ from tt_pilot.recording import Recording
 UI = "https://ui.perfetto.dev"
 MOST = 4_000_000  # ops on cores. Perfetto needs half a minute and 4 GB for them
 SQL = Path(__file__).parent / "sql" / "perfetto"
-EXPORTING = threading.Lock()  # an export may take 4 GB
+EXPORTING = threading.Lock()  # an export may take 5 GB
 
 
 @dataclass(frozen=True)
@@ -97,6 +97,8 @@ def export(
         [start, end],
     ).fetchall()
     overview = ops > MOST
+    # The rows have an order of their own. Without the limit, DuckDB takes most of the memory for a long server.
+    db.execute("SET preserve_insertion_order = false; SET memory_limit = '5GB'")
     db.execute(
         f"COPY (FROM perfetto({start}, {end}, overview := {overview}, link := '{link.replace(chr(39), '')}')) TO '{file}' (FORMAT json, ARRAY true, COMPRESSION gzip)"
     )
