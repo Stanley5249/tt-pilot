@@ -6,6 +6,22 @@ With your existing TTNN, use [run](#run) to repeat a script, [compare](#compare-
 
 Program times and [record](#record) need a TTNN build with the flight recorder, such as [TT-Metal v0.83.0-conda.5](https://github.com/Stanley5249/tt-metal/releases/tag/v0.83.0-conda.5). Use [query](#query) to inspect an existing recording.
 
+## Words of tt-warm
+
+The [Tenstorrent glossary](https://github.com/Stanley5249/tt-skills/blob/main/skills/tenstorrent/references/glossary.md) covers shared words, such as decode step, program and replay. These belong to tt-warm:
+
+| Word | What it counts |
+| --- | --- |
+| Benchmark step | One interval that the script times, a value in the `ms` array of its report. It can include host work and several replays, or none. |
+| Variant | A named set of edits to the base. An empty set gives an unchanged control. |
+| Run | One invocation of the benchmark on the base or a variant. |
+| Round | One pass over the variants that are still measured, followed by another run of the base. |
+| Core record | What the recorder saw of one program on one Tensix core. It can hold several counters and kernel marks. |
+| Op | The core records of one program execution on one chip, a row in `ops`. |
+| Step | One replay on one chip, a row in `steps`. |
+| Stream | All entries of one kind that one process wrote, in order. It can span many files. |
+| Segment | The core records between two skips of the chip reader, stored as `stretch`. A new file or replay does not start one. |
+
 ## Run
 
 `tt-warm run SCRIPT`, `-m MODULE` and `-c CODE` work like `python`. `--tree model/try1` runs the sources of another checkout. Open the card with `ttnn.open_mesh_device`, because `ttnn.open_device` only works with `--fresh`.

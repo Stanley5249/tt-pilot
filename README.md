@@ -73,7 +73,7 @@ Step times and outputs come from the benchmark. Identifying [which programs chan
 ## Learn more
 
 - [Usage](docs/usage.md) covers every command, the recorder's options and how to read the numbers.
-- [Glossary](docs/glossary.md) explains what the benchmark, scheduler and recorder count.
+- The [Tenstorrent glossary](https://github.com/Stanley5249/tt-skills/blob/main/skills/tenstorrent/references/glossary.md) explains tokens, traces and replays. [Words of tt-warm](docs/usage.md#words-of-tt-warm) adds what the benchmark and recorder count.
 - [Design](docs/design.md) shows how the parts fit and the rules a change must keep.
 - [Decisions](docs/decisions.md) explains tradeoffs and what we dropped.
 - [Contributing](CONTRIBUTING.md) lists the checks.

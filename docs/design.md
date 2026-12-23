@@ -12,7 +12,7 @@ compare -> worker -> benchmark -> step times and outputs -> comparison
 
 ## What does one decode step produce?
 
-In this example, a benchmark times one decode step. It runs a saved sequence of TTNN commands once on two chips. The [glossary](glossary.md) distinguishes benchmark steps, vLLM scheduler steps and trace replays.
+In this example, a benchmark times one decode step. It runs a saved sequence of TTNN commands once on two chips. [Words of tt-warm](usage.md#words-of-tt-warm) says what a step, an op and a record count.
 
 ```text
 Time ------------------------------------------------------>
