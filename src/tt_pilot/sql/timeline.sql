@@ -131,7 +131,7 @@ work AS (
     if(count(error_ns) = count(*), max(error_ns), NULL) AS error_ns
   FROM step_work WHERE end_ns IS NOT NULL GROUP BY pid, step, replay),
 ran AS (
-  SELECT pid, step, greatest(min(first_ns), max(max(last_ns)) OVER (PARTITION BY pid ORDER BY step ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW)) AS start_ns, max(last_ns) AS end_ns,
+  SELECT pid, step, greatest(min(first_ns), max(max(last_ns)) OVER (PARTITION BY pid ORDER BY step ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW)) AS start_ns, max(last_ns) AS end_ns, sum(ops) AS ops,
     if(count(error_ns) = count(*), max(error_ns), NULL) AS error_ns
   FROM work GROUP BY pid, step),
 -- Low means that the chips waited, for example until the host had sent the next op.
@@ -149,11 +149,17 @@ islands AS (
   FROM ops WHERE limit_by <> 'background'),
 scoped AS (
   SELECT chip, scope, replay, min(start_ns) AS start_ns, max(end_ns) AS end_ns, count(*) AS ops, sum(own_ns) AS own_ns, sum(gap_ns) AS gap_ns, max(error_ns) AS error_ns
-  FROM islands WHERE scope IS NOT NULL GROUP BY session, chip, replay, scope, island)
+  FROM islands WHERE scope IS NOT NULL GROUP BY session, chip, replay, scope, island),
+-- The host can send other ops after a replay, so the wait starts at the end of the last op of any kind.
+last_op AS (SELECT session, chip, replay, max(end_ns) AS last_ns FROM ops WHERE limit_by <> 'background' GROUP BY ALL),
+late AS (
+  SELECT chip, max(greatest(s.end_ns, last_ns)) OVER (PARTITION BY session, chip ORDER BY replay ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW) AS start_ns, least(submit_ns, s.start_ns) AS end_ns, error_ns
+  FROM steps s LEFT JOIN last_op USING (session, chip, replay))
 SELECT 'chip ' || chip AS owner, 'replays' AS track, 'replay of trace ' || coalesce(trace::VARCHAR, '?') AS name, start_ns, end_ns,
-  {replay: replay, trace: trace, complete: complete, queued_us: queued_ns / 1e3, starved_us: starved_ns / 1e3, tail_us: tail_ns / 1e3, error_us: error_ns / 1e3}::JSON AS detail, error_ns FROM steps
+  {replay: replay, trace: trace, complete: complete, queued_us: queued_ns / 1e3, wait_for_host_us: wait_for_host_ns / 1e3, tail_us: tail_ns / 1e3, error_us: error_ns / 1e3}::JSON AS detail, error_ns FROM steps
+UNION ALL SELECT 'chip ' || chip, 'replays', 'wait for host', start_ns, end_ns, {error_us: error_ns / 1e3}::JSON, error_ns FROM late WHERE end_ns > start_ns
 UNION ALL SELECT 'chip ' || chip, if(limit_by = 'background', 'background ops', 'ops'), o.label, start_ns, end_ns,
-  {program: program, replay: replay, scope: scope, inputs: p.inputs, outputs: o.outputs, kernels: p.stems, fidelity: p.fidelity, limit_by: limit_by, cores: o.cores, own_us: own_ns / 1e3, gap_us: gap_ns / 1e3,
+  {program: program, replay: replay, scope: scope, inputs: p.inputs, outputs: o.outputs, kernels: p.stems, fidelity: p.fidelity, limit_by: limit_by, cores: o.cores, own_us: own_ns / 1e3, gap_us: gap_ns / 1e3, clock_mhz: round(1e3 / ns_per_cycle),
    buffer_share: buffer_share, sync_share: sync_share, whole: whole,
    cycles: cycles, fpu: fpu, sfpu: sfpu, unpacker: unpacker, packer: packer, noc_read_bytes: 32 * noc_read, noc_write_bytes: 32 * noc_write, error_us: error_ns / 1e3}::JSON, error_ns
   FROM ops o LEFT JOIN programs p USING (pid, number)
@@ -167,7 +173,7 @@ UNION ALL SELECT 'host process ' || pid, 'thread ' || thread, coalesce(p.label, 
   {program: program, trace: trace, cache_hit: cache_hit, inputs: p.inputs, outputs: p.outputs, kernels: p.kernels, attributes: p.attributes}::JSON, 0
   FROM calls c LEFT JOIN programs p USING (pid, number)
 UNION ALL SELECT 'engine ' || pid, 'engine steps', CASE WHEN prefill_rows = 0 THEN 'decode' WHEN decode_rows = 0 THEN 'prefill' ELSE 'decode + prefill chunk' END, start_ns, end_ns,
-  {step: step, decode_rows: decode_rows, prefill_rows: prefill_rows, prefill_tokens: prefill_tokens, running: running, waiting: waiting, kv_pct: kv_pct, model_ms: model_ms, replays: replays, chip_busy_pct: round(pct, 1), error_us: error_ns / 1e3}::JSON, error_ns
+  {step: step, decode_rows: decode_rows, prefill_rows: prefill_rows, prefill_tokens: prefill_tokens, running: running, waiting: waiting, kv_pct: kv_pct, model_ms: model_ms, replays: replays, ops: ran.ops, chip_busy_pct: round(pct, 1), error_us: error_ns / 1e3}::JSON, error_ns
   FROM ran JOIN engine_steps USING (pid, step) LEFT JOIN busy USING (pid, step) WHERE end_ns > start_ns
 UNION ALL SELECT 'engine ' || pid, track, coalesce('TTFT ' || ttft_ms::BIGINT || ' ms' || coalesce(', TPOT ' || round(decode_ms / nullif(output - 1, 0), 1) || ' ms', ''), 'no token'), start_ns, end_ns, {request: request, prompt: prompt, cached: cached, output: output, ttft_ms: ttft_ms, tpot_ms: decode_ms / nullif(output - 1, 0),
   queue_ms: queue_ms, prefill_ms: prefill_ms, decode_ms: decode_ms, longest_token_wait_ms: worst_token_ms, preempted: preempted, finished: finished}::JSON, error_ns
@@ -276,11 +282,12 @@ origin AS (SELECT started_ns AS zero_ns FROM run),
 rows AS (
   SELECT 'M' AS ph, pid, tid, 'process_name' AS name, NULL::BIGINT AS at_ns, NULL::BIGINT AS dur_ns, NULL::BIGINT AS id, {name: owner}::JSON AS args FROM tracks
   UNION ALL SELECT 'M', pid, tid, 'process_sort_index', NULL, NULL, NULL,
-    {sort_index: CASE WHEN owner = 'flight' THEN 0 WHEN owner LIKE 'engine%' THEN 1 WHEN owner LIKE 'host process%' THEN 2 WHEN owner LIKE '%cores' THEN 4 WHEN owner LIKE 'chip%' THEN 3 ELSE 5 END}::JSON FROM tracks
+    {sort_index: CASE WHEN owner = 'flight' THEN 0 WHEN owner LIKE 'engine%' THEN 1 WHEN owner LIKE 'host process%' THEN 2 WHEN owner LIKE 'chip%' THEN if(owner LIKE '%cores', 2000, 1000) + regexp_extract(owner, '\d+')::INTEGER ELSE 9999 END}::JSON FROM tracks
   UNION ALL SELECT 'M', pid, tid, 'thread_name', NULL, NULL, NULL, {name: track}::JSON FROM tracks WHERE track <> ''
   UNION ALL SELECT 'M', pid, tid, 'thread_sort_index', NULL, NULL, NULL, {sort_index: tid}::JSON FROM tracks WHERE track <> ''
   -- Perfetto starts its axis at the first event, so this slice makes its times those of the flight, whatever the part.
-  UNION ALL SELECT 'X', pid, tid, concat_ws(' ', kind, array_to_string(command, ' ')), started_ns, greatest(coalesce(ended_ns, 0), to_ns) - started_ns, NULL, {note: note}::JSON
+  UNION ALL SELECT 'X', pid, tid, concat_ws(' ', kind, array_to_string(command, ' ')), started_ns, greatest(coalesce(ended_ns, 0), to_ns) - started_ns, NULL,
+    if(overview, {note: note, overview: 'The ops are left out. Click a slice of engine steps or replays and its link open_this_part to see them.'}::JSON, {note: note}::JSON)
     FROM run JOIN tracks ON owner = 'flight'
   UNION ALL SELECT 'X', pid, tid, name, start_ns, end_ns - start_ns, NULL, if(overview AND link <> '' AND track IN ('engine steps', 'replays'),
       json_merge_patch(detail, json_object('open_this_part', format('{}?from={:.4f}&to={:.4f}', link, greatest(0, (start_ns - started_ns) / 1e9 - 0.005), (end_ns - started_ns) / 1e9 + 0.005))), detail)

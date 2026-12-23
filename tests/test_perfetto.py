@@ -103,12 +103,12 @@ def test_shows_every_row(served: duckdb.DuckDBPyConnection, tmp_path: Path) -> N
     [(host, ops, steps, unread, cores, requests)] = rows(
         served,
         """SELECT (SELECT count(*) FROM events WHERE name <> 'process') + (SELECT count(*) FROM calls), (SELECT count(*) FROM ops),
-        (SELECT count(*) FROM steps), (SELECT count(*) FROM unread), (SELECT count(*) FROM cores),
+        (SELECT count(*) FROM steps) + (SELECT count(*) FROM timeline WHERE name = 'wait for host'), (SELECT count(*) FROM unread), (SELECT count(*) FROM cores),
         (SELECT count(*) + count(DISTINCT request) FROM token_times)""",
     )
     assert slices["thread"] == host
     assert slices["ops"] + slices["background"] == ops == 9
-    assert slices["replays"] == steps == 4
+    assert slices["replays"] == steps == 6
     assert slices["missing"] == unread
     assert slices["core"] == cores == 18
     assert slices["request"] == requests  # each request holds its parts
@@ -257,7 +257,7 @@ def test_arrows_lead_from_the_schedule_to_the_chip_and_the_token(
 def test_window_leaves_out_the_rest(served: duckdb.DuckDBPyConnection, tmp_path: Path) -> None:
     events = load(served, tmp_path, from_s=0.0195, to_s=0.0205)
     at = tracks(events)
-    assert {e["args"]["replay"] for e in events if at.get(e["tid"], "")[1:] == ("replays",) and e["ph"] == "X"} == {2}  # fmt: skip
+    assert {e["args"]["replay"] for e in events if at.get(e["tid"], "")[1:] == ("replays",) and e["ph"] == "X" and e["name"] != "wait for host"} == {2}  # fmt: skip
 
 
 def test_slices_are_cut_at_the_ends_of_the_part(

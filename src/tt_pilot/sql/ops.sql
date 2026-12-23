@@ -164,12 +164,12 @@ SELECT s.session, s.chip, s.trace, s.replay, s.start_ns, s."begin"::BIGINT AS st
   s.complete, s.ops, s.known_records IS NULL AS inferred_size, s.last_ns - s.end_ns AS tail_ns,
   s.submit_ns, if(s.start_ns > s.submit_ns, s.start_ns - s.submit_ns, 0) AS queued_ns,
   CASE WHEN s.next_submit_ns > s.end_ns THEN s.next_submit_ns - s.end_ns
-    WHEN s.next_submit_ns IS NOT NULL AND s.end_ns IS NOT NULL THEN 0 END AS starved_ns, s.error_ns
+    WHEN s.next_submit_ns IS NOT NULL AND s.end_ns IS NOT NULL THEN 0 END AS wait_for_host_ns, s.error_ns
 FROM timed s
 WINDOW w AS (PARTITION BY s.session, s.chip ORDER BY s.replay);
 COMMENT ON TABLE steps IS
 'How long did each trace replay take on each chip?
-tail_ns is the time after the trace, which ns leaves out. starved_ns is the time until the next host submission.
+tail_ns is the time after the trace, which ns leaves out. wait_for_host_ns is the time until the next host submission.
 inferred_size marks a trace size that was guessed, because no replay was read in full.';
 
 -- The only replays in which an op without a row took no time. In any other one, its record may be lost.
@@ -183,7 +183,7 @@ Every op has all its cores and a time of its own, so an op that is not there did
 CREATE VIEW summary AS
 SELECT trace, chip, count(*) AS steps, count(ns) AS timed_steps, round(median(ns) / 1e6, 3) AS median_ms, round(avg(ns) / 1e6, 3) AS mean_ms,
   round(1.96 * stddev_samp(ns) / sqrt(count(ns)) / 1e6, 3) AS ci95_ms, round(quantile_cont(ns, 0.95) / 1e6, 3) AS p95_ms,
-  round(median(period_ns) / 1e6, 3) AS period_ms, round(median(starved_ns) / 1e6, 3) AS starved_ms, count_if(complete) AS whole_steps_read,
+  round(median(period_ns) / 1e6, 3) AS period_ms, round(median(wait_for_host_ns) / 1e6, 3) AS wait_for_host_ms, count_if(complete) AS whole_steps_read,
   round(100 * sum(ns) / sum(sum(ns)) OVER (PARTITION BY chip), 1) AS pct
 FROM steps GROUP BY trace, chip ORDER BY pct DESC, chip;
 COMMENT ON VIEW summary IS

@@ -86,7 +86,7 @@ def test_eager_tail_on_every_replay(process: Process) -> None:
     for i in range(1, 4):
         process.replay(step(i, i * 10000, 500, 800), read=i != 2)
     assert ask(
-        process, "SELECT ns, starved_ns, tail_ns, inferred_size FROM steps ORDER BY replay"
+        process, "SELECT ns, wait_for_host_ns, tail_ns, inferred_size FROM steps ORDER BY replay"
     ) == [
         (500, 9001, 900, False),
         (None, None, None, False),
@@ -257,9 +257,16 @@ def test_ops_tell_how_coarse_their_times_are(process: Process) -> None:
 def test_places_steps_after_their_submission(process: Process) -> None:
     workload(process, step(1, 10_000, 500), step(2, 20_000, 500))
     db = open_evidence(collect(process))
-    found = rows(db, "SELECT queued_ns, starved_ns, period_ns FROM steps ORDER BY replay")
+    found = rows(db, "SELECT queued_ns, wait_for_host_ns, period_ns FROM steps ORDER BY replay")
     assert found == [(499, 19_501 - 10_500, 10_000), (499, None, None)]
     assert rows(db, "SELECT value FROM health WHERE \"check\" = 'steps_before_submit'") == [(0,)]
+
+
+def test_the_timeline_shows_when_a_chip_waited_for_the_host(process: Process) -> None:
+    first, second = step(1, 10_000, 500), step(2, 20_000, 500)
+    workload(process, first, second)
+    wait = "SELECT start_ns - (SELECT min(end_ns) FROM ops), end_ns - (SELECT max(submit_ns) FROM steps) FROM timeline WHERE name = 'wait for host'"
+    assert ask(process, wait) == [(0, 0)]
 
 
 def test_gaps_name_what_the_dispatcher_sent(process: Process) -> None:
@@ -303,6 +310,7 @@ def test_perfetto_holds_what_overlaps_the_window(process: Process) -> None:
         ("model.execute", 1),
         ("record test", 1),  # the flight, which holds every part
         ("replay of trace 0", 1),
+        ("wait for host", 1),
     ]
     assert ("thread_name", 7) in rows(db, shown.format("M"))
 

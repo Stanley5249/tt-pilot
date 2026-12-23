@@ -133,9 +133,11 @@
       return element;
     }
 
+    /** A timeline gets a tab of its own, because Perfetto adds steps to the history of its tab. */
     function link(address, text) {
       const element = make("a", text);
       element.href = address;
+      element.target = "_blank";
       return element;
     }
 

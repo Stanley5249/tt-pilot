@@ -12,29 +12,9 @@
     body {
       margin: 0;
       height: 100vh;
-      display: flex;
-      flex-direction: column;
-    }
-    header {
-      display: flex;
-      gap: 1.5em;
-      padding: 5px 12px;
-      white-space: nowrap;
-      overflow: hidden;
-    }
-    #title {
-      font-family: ui-monospace, monospace;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    a {
-      color: light-dark(#0b57d0, #a8c7fa);
-    }
-    main {
-      flex: 1;
       display: grid;
     }
-    main > * {
+    body > * {
       grid-area: 1 / 1;
     }
     #state {
@@ -50,11 +30,8 @@
       visibility: hidden;
     }
   </style>
-  <header><a href="/">All flights</a><span id="title"></span><span id="note"></span></header>
-  <main>
-    <p id="state">Reading the flight. The first time takes up to a minute.</p>
-    <iframe></iframe>
-  </main>
+  <p id="state">Reading the flight. The first time takes up to a minute.</p>
+  <iframe></iframe>
   <script>
     const ui = "https://ui.perfetto.dev";
     const frame = document.querySelector("iframe");
@@ -82,10 +59,6 @@
     async function open() {
       const made = await (await answer(`${location.pathname}/timeline${location.search}`)).json();
       document.title = made.title;
-      document.querySelector("#title").textContent = made.title;
-      if (made.left_out)
-        document.querySelector("#note").textContent =
-          `Overview without ${(made.left_out / 1e6).toFixed(0)} million ops on cores. Click a step and its link open_this_part to see them.`;
       state.textContent = "Loading the timeline into Perfetto.";
       frame.src = made.address;
       const trace = answer(made.trace).then((found) => found.arrayBuffer());

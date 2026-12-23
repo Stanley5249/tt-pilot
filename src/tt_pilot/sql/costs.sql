@@ -108,7 +108,7 @@ A share is NULL when nobody measured it.';
 CREATE MACRO bounds(on_chip := 0, of_trace := NULL) AS TABLE
 WITH s AS (SELECT * FROM steps WHERE trace = busiest(on_chip, of_trace)), o AS (FROM step_ops(on_chip := on_chip, of_trace := of_trace))
 SELECT round((SELECT avg(period_ns) FROM s WHERE chip = on_chip AND period_ns < 1.5 * (SELECT median(period_ns) FROM s)) / 1e3) AS period_us,
-  round((SELECT median(starved_ns) FROM s WHERE chip = on_chip) / 1e3) AS starved_us, round((SELECT avg(ns) FROM s WHERE chip = on_chip) / 1e3) AS step_us,
+  round((SELECT median(wait_for_host_ns) FROM s WHERE chip = on_chip) / 1e3) AS wait_for_host_us, round((SELECT avg(ns) FROM s WHERE chip = on_chip) / 1e3) AS step_us,
   round((SELECT avg(ns) FROM s WHERE chip <> on_chip) / 1e3) AS other_chip_us, round(sum(us)) AS ops_us, round(sum(gap_us)) AS gaps_us, count(*) AS n_ops,
   round(sum(math_us)) AS math_us, round(sum(read_bytes) / 1e6) AS read_mb, round(any_value(best_gbps), 1) AS best_read_gbps,
   round(sum(least_us)) AS least_us

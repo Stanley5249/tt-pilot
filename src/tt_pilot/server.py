@@ -163,7 +163,6 @@ class Handler(BaseHTTPRequestHandler):
                 "title": f"{flight.path.name} {flight.title}",
                 "address": perfetto.address(exported),
                 "trace": f"/{flight.path.name}/{file.name}",
-                "left_out": exported.left_out,
             }
             self._send(json.dumps(answer).encode(), "application/json")
         elif re.fullmatch(r"/trace-[0-9a-f]+\.json\.gz", what):

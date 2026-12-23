@@ -115,16 +115,13 @@ def export(
         compress(plain, file)
     finally:
         plain.unlink(missing_ok=True)
-    tables = (
-        {"cores_overview": "Tensix cores"}
-        if overview
-        else {"cores": "Tensix cores", "ops": "Ops"}
-        if ops
-        else {}
-    )
+    tables = {"host": "Host"}
+    if ops:
+        tables["cores_overview" if overview else "cores"] = "Tensix cores"
     if scopes:
         tables["layers"] = "Layers"
-    tables["host"] = "Host"
+    if ops and not overview:
+        tables["ops"] = "Ops"
     if requests:
         tables |= {
             "steps": "Engine steps",
