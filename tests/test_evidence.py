@@ -299,9 +299,9 @@ def test_perfetto_holds_what_overlaps_the_window(process: Process) -> None:
     process.event("model.execute", 9_000, 12_000)
     db = open_evidence(collect(process))
     shown = (
-        "SELECT name, count(*) FROM perfetto(10000, 12000) WHERE ph = '{}' GROUP BY 1 ORDER BY 1"
+        "SELECT name, count(*) FROM perfetto(10000, 12000) WHERE kind = '{}' GROUP BY 1 ORDER BY 1"
     )
-    names = rows(db, shown.format("X"))
+    names = rows(db, shown.format("slice"))
     # Each op shows on its chip and on its two cores.
     assert names == [
         ("Op1", 3),
@@ -312,7 +312,7 @@ def test_perfetto_holds_what_overlaps_the_window(process: Process) -> None:
         ("replay of trace 0", 1),
         ("wait for host", 1),
     ]
-    assert ("thread_name", 7) in rows(db, shown.format("M"))
+    assert ("replays", 1) in rows(db, shown.format("track"))
 
 
 def test_span_selects_the_ops_it_sent(process: Process) -> None:
@@ -795,10 +795,12 @@ def test_help_has_a_question_for_every_name(process: Process) -> None:
 def test_every_column_has_a_meaning(process: Process) -> None:
     process.open_chip()
     db = open_evidence(collect(process))
+    db.execute("CREATE TEMP TABLE drawn AS FROM perfetto(0, 1)")
     arguments = {
         "core_times": "0, 1",
         "core_use": "0, 1",
         "op_cores": "1",
+        "packets": "'drawn'",
         "perfetto": "0, 1",
         "readings_at": "0",
         "span_ops": "'model.execute'",
@@ -815,7 +817,9 @@ def test_every_column_has_a_meaning(process: Process) -> None:
     special = set(rows(db, "SELECT view, name FROM columns WHERE view IS NOT NULL"))
     assert special <= used
     shared = [str(name) for (name,) in rows(db, "SELECT name FROM columns WHERE view IS NULL")]
-    assert sorted(shared) == sorted({column for _, column in used - special})
+    plain = {column for _, column in used - special}
+    assert (set(shared) - plain, plain - set(shared)) == (set(), set())
+    assert len(shared) == len(plain)
 
 
 def test_columns_explains_a_query_without_running_it(process: Process) -> None:

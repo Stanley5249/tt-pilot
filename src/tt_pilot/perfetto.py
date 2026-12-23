@@ -55,7 +55,7 @@ def trace(
         *map(Path.read_text, SQL.glob("*.sql")),
     ]
     name = hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:12]
-    file = recording.path / f"trace-{name}.json.gz"
+    file = recording.path / f"trace-{name}.pftrace.gz"
     about = file.with_suffix("").with_suffix(".about")
     with EXPORTING:
         if recording.ended_ns is None or not about.exists():
@@ -110,8 +110,9 @@ def export(
     plain = file.with_suffix("")
     try:
         db.execute(
-            f"COPY (FROM perfetto({start}, {end}, overview := {overview}, link := '{link.replace(chr(39), '')}')) TO '{plain}' (FORMAT json, ARRAY true)"
+            f"CREATE OR REPLACE TEMP TABLE drawn AS FROM perfetto({start}, {end}, overview := {overview}, link := '{link.replace(chr(39), '')}')"
         )
+        db.execute(f"COPY (FROM packets('drawn')) TO '{plain}' (FORMAT blob)")
         compress(plain, file)
     finally:
         plain.unlink(missing_ok=True)
@@ -169,7 +170,7 @@ def address(exported: Exported) -> str:
     commands.append(
         {
             "id": "dev.perfetto.ExpandTracksByRegex",
-            "args": [r"^(engine|host process|chip) \d+( \d+)?$"],
+            "args": [r"^(flight|(engine|host process|chip) \d+)$"],
         }
     )
     options = f"visStart={max(0, exported.view[0])}&visEnd={exported.view[1]}&hideSidebar=true&hideStatusbar=true"

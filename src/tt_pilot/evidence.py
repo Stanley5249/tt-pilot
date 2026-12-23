@@ -15,7 +15,17 @@ import duckdb
 from tt_pilot.recording import Recording
 
 # Each file uses what the files before it created.
-TOPICS = ("host", "ops", "costs", "serving", "registers", "health", "timeline", "columns")
+TOPICS = (
+    "host",
+    "ops",
+    "costs",
+    "serving",
+    "registers",
+    "health",
+    "timeline",
+    "protobuf",
+    "columns",
+)
 SQL = "".join(files("tt_pilot").joinpath("sql", f"{topic}.sql").read_text() for topic in TOPICS)
 # A recorder that cannot read registers writes no such stream.
 READINGS = "CREATE VIEW register_rows AS FROM read_parquet('$RUN/readings/*.parquet');\n"

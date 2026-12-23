@@ -2,6 +2,7 @@
 
 import gzip
 import json
+import struct
 import threading
 import urllib.error
 import urllib.request
@@ -70,21 +71,66 @@ def served(process: Process) -> duckdb.DuckDBPyConnection:
     return open_evidence(collect(process))
 
 
+def fields(data: bytes) -> Iterator[tuple[int, Any]]:
+    """Read the fields of a protobuf message."""
+    at = 0
+
+    def varint() -> int:
+        nonlocal at
+        value = shift = 0
+        while True:
+            byte = data[at]
+            at += 1
+            value |= (byte & 127) << shift
+            shift += 7
+            if byte < 128:
+                return value
+
+    while at < len(data):
+        field, kind = divmod(varint(), 8)
+        size = {0: 0, 1: 8}.get(kind) if kind != 2 else varint()
+        assert size is not None
+        yield field, varint() if kind == 0 else data[at : at + size]
+        at += size
+
+
+def read(file: Path) -> list[Event]:
+    """Read a trace as Perfetto does: a slice ends where its track says so next."""
+    names: dict[int, tuple[int, str]] = {}
+    found: list[Event] = []
+    open_slices: dict[int, list[Event]] = {}
+    for _, data in fields(gzip.decompress(file.read_bytes())):
+        packet = dict(fields(data))
+        if track := packet.get(60):
+            about = dict(fields(track))
+            names[about[1]] = (about.get(5, 0), about[2].decode())
+            continue
+        parts = list(fields(packet[11]))
+        event = dict(parts)
+        at, stack = packet[8], open_slices.setdefault(event[11], [])
+        if event[9] == 2:
+            last = stack.pop()
+            last["dur"] = at - last["at"]
+            continue
+        parent, name = names[event[11]]
+        owner = names[parent][1] if parent else ""
+        new: Event = {"owner": owner, "track": name, "at": at}
+        if event[9] == 4:
+            [new["value"]] = struct.unpack("<d", event[44])
+        else:
+            arrows = [int.from_bytes(value, "little") for field, value in parts if field == 47]
+            args = json.loads(dict(fields(event[4]))[9])
+            new |= {"name": event[23].decode(), "args": args, "arrows": arrows}
+            stack.append(new)
+        found.append(new)
+    assert not any(open_slices.values())
+    return found
+
+
 def load(db: duckdb.DuckDBPyConnection, folder: Path, **options: Any) -> list[Event]:
-    file = folder / "trace.json.gz"
+    file = folder / "trace.pftrace.gz"
     perfetto.export(db, file, **options)
-    events: list[Event] = json.loads(gzip.decompress(file.read_bytes()))
-    assert all(e["ts"] >= 0 and e["dur"] >= 0 for e in events)  # Perfetto rejects null
-    return events
-
-
-def tracks(events: list[Event]) -> dict[int, tuple[str, str]]:
-    owners = {e["pid"]: e["args"]["name"] for e in events if e["name"] == "process_name"}
-    return {
-        e["tid"]: (owners[e["pid"]], e["args"]["name"])
-        for e in events
-        if e["name"] == "thread_name"
-    }
+    return read(file)
 
 
 def test_every_table_with_times_is_shown_or_has_a_reason(served: duckdb.DuckDBPyConnection) -> None:
@@ -97,16 +143,15 @@ def test_every_table_with_times_is_shown_or_has_a_reason(served: duckdb.DuckDBPy
 
 
 def test_shows_every_row(served: duckdb.DuckDBPyConnection, tmp_path: Path) -> None:
-    events = load(served, tmp_path, from_s=0, to_s=1e6)
-    at = tracks(events)
-    slices = Counter(at[e["tid"]][1].split()[0] for e in events if e["ph"] == "X")
+    events = load(served, tmp_path, from_s=0, to_s=1e5)
+    slices = Counter(e["track"].split()[0] for e in events if "name" in e)
     [(host, ops, steps, unread, cores, requests)] = rows(
         served,
         """SELECT (SELECT count(*) FROM events WHERE name <> 'process') + (SELECT count(*) FROM calls), (SELECT count(*) FROM ops),
         (SELECT count(*) FROM steps) + (SELECT count(*) FROM timeline WHERE name = 'wait for host'), (SELECT count(*) FROM unread), (SELECT count(*) FROM cores),
         (SELECT count(*) + count(DISTINCT request) FROM token_times)""",
     )
-    assert slices["thread"] == host
+    assert slices["thread"] + slices["main"] == host
     assert slices["ops"] + slices["background"] == ops == 9
     assert slices["replays"] == steps == 6
     assert slices["missing"] == unread
@@ -117,7 +162,7 @@ def test_shows_every_row(served: duckdb.DuckDBPyConnection, tmp_path: Path) -> N
         "SELECT count(*) + (SELECT count(*) FROM chip_use) FROM counters WHERE value IS NOT NULL"
     )
     values = rows(served, query)
-    assert [(sum(e["ph"] == "C" for e in events),)] == values
+    assert [(sum("value" in e for e in events),)] == values
 
 
 def test_a_request_shows_what_it_waited_for(served: duckdb.DuckDBPyConnection) -> None:
@@ -198,78 +243,60 @@ def test_a_request_that_lost_its_place_shows_it(process: Process) -> None:
 
 def test_times_match_the_recording(served: duckdb.DuckDBPyConnection, tmp_path: Path) -> None:
     events = load(served, tmp_path)
-    at = tracks(events)
-    shown = sorted((*at[e["tid"]], e["name"], e["ts"], e["dur"]) for e in events if e["ph"] == "X")
+    shown = sorted(
+        (e["owner"], e["track"], e["name"], e["at"], e["dur"]) for e in events if "name" in e
+    )
     expected = sorted(
         rows(
             served,
-            """SELECT 'flight' AS owner, 'command' AS track, 'record test', 0, ended_ns / 1e3 FROM run
-            UNION ALL SELECT owner, track, name, start_ns / 1e3, (coalesce(end_ns, start_ns) - start_ns) / 1e3 FROM timeline
-            UNION ALL SELECT 'chip ' || chip || ' Tensix cores', 'core ' || x || ',' || y, label, start_ns / 1e3, (end_ns - start_ns) / 1e3
+            """SELECT '' AS owner, 'flight' AS track, 'record test', 0, ended_ns FROM run
+            UNION ALL SELECT owner, track, name, start_ns, coalesce(end_ns, start_ns) - start_ns FROM timeline
+            UNION ALL SELECT 'chip ' || chip || ' Tensix cores', 'core ' || x || ',' || y, label, start_ns, end_ns - start_ns
             FROM core_times(0, 1e18::BIGINT)""",
         )
     )
-    assert [row[:3] for row in shown] == [row[:3] for row in expected]
-    for row, wanted in zip(shown, expected, strict=True):
-        assert row[3:] == pytest.approx(wanted[3:], abs=1e-3)
+    assert shown == expected
 
 
 def test_arrows_lead_from_the_schedule_to_the_chip_and_the_token(
     served: duckdb.DuckDBPyConnection, tmp_path: Path
 ) -> None:
-    events = load(served, tmp_path)
-    at = tracks(events)
-    slices = [e for e in events if e["ph"] == "X"]
-
-    def around(end: Event) -> set[str]:
-        """Return the slices that hold one end of an arrow."""
-        return {
-            s["name"]
-            for s in slices
-            if s["tid"] == end["tid"] and s["ts"] <= end["ts"] <= s["ts"] + s["dur"]
-        }
-
-    ends = {e["id"]: e for e in events if e["ph"] == "f"}
-    starts = [e for e in events if e["ph"] == "s"]
-    assert len(starts) == len(ends)
-    found = Counter((s["name"], at[ends[s["id"]]["tid"]]) for s in starts)
-    assert found == {
-        ("schedule", ("host process 4242", "thread 1")): 2,
-        ("submit", ("chip 0", "replays")): 2,
-        ("submit", ("chip 1", "replays")): 2,
-        ("send", ("chip 0", "ops")): 1,
-        ("last core", ("chip 0 Tensix cores", "core 0,0")): 5,
-        ("last core", ("chip 1 Tensix cores", "core 0,0")): 4,
-        ("token", ("engine 4242", "request 1 (a)")): 2,
+    ends: dict[int, list[Event]] = {}
+    for event in load(served, tmp_path):
+        for arrow in event.get("arrows", ()):
+            ends.setdefault(arrow, []).append(event)
+    assert Counter((start["name"], end["owner"], end["track"]) for start, end in ends.values()) == {
+        ("scheduler.schedule", "host process 4242", "thread 1"): 2,
+        ("trace.submit", "chip 0", "replays"): 2,
+        ("trace.submit", "chip 1", "replays"): 2,
+        ("Eager", "chip 0", "ops"): 1,
+        ("Eager", "chip 0 Tensix cores", "core 0,0"): 1,
+        ("Op1", "chip 0 Tensix cores", "core 0,0"): 2,
+        ("Op2", "chip 0 Tensix cores", "core 0,0"): 2,
+        ("Op1", "chip 1 Tensix cores", "core 0,0"): 2,
+        ("Op2", "chip 1 Tensix cores", "core 0,0"): 2,
+        ("model.execute", "engine 4242", "request 1 (a)"): 2,
     }
-    for start in starts:
-        end = ends[start["id"]]
-        assert start["ts"] <= end["ts"]
-        assert events.index(start) < events.index(end)  # Perfetto drops an end without a start
-        assert around(start)
-        assert around(end)
-        if start["name"] == "submit":  # the engine step holds its submissions
-            assert {"model.execute", "trace.submit"} <= around(start)
-        if start["name"] == "token":
-            assert around(end) & {"prefill", "decode"}
+    for start, end in ends.values():
+        assert start["at"] <= end["at"]
+        if start["name"] == "model.execute" and end["track"].startswith("request"):
+            assert end["name"] in {"prefill", "decode"}
 
 
 def test_window_leaves_out_the_rest(served: duckdb.DuckDBPyConnection, tmp_path: Path) -> None:
     events = load(served, tmp_path, from_s=0.0195, to_s=0.0205)
-    at = tracks(events)
-    assert {e["args"]["replay"] for e in events if at.get(e["tid"], "")[1:] == ("replays",) and e["ph"] == "X" and e["name"] != "wait for host"} == {2}  # fmt: skip
+    replays = [e for e in events if e.get("name", "").startswith("replay of")]
+    assert {e["args"]["replay"] for e in replays} == {2}
 
 
 def test_slices_are_cut_at_the_ends_of_the_part(
     served: duckdb.DuckDBPyConnection, tmp_path: Path
 ) -> None:
     events = load(served, tmp_path, from_s=0.004, to_s=0.0195)
-    at = tracks(events)
-    parts = [e for e in events if e["ph"] == "X" and at[e["tid"]][0] != "flight"]
-    ends = [(e["ts"], e["ts"] + e["dur"]) for e in parts]
-    assert min(start for start, _ in ends) == 4000
-    assert max(end for _, end in ends) == 19500
-    [request] = [e for e in events if e["name"].startswith("TTFT")]
+    parts = [e for e in events if "name" in e and e["track"] != "flight"]
+    assert min(e["at"] for e in parts) == 4 * MS
+    assert max(e["at"] + e["dur"] for e in parts) == 19.5 * MS
+    [request] = [e for e in parts if e["name"].startswith("TTFT")]
     assert request["args"]["ttft_ms"] == 8.0  # from all of the request
 
 
@@ -303,7 +330,7 @@ def test_a_step_without_an_end_still_shows(process: Process, tmp_path: Path) -> 
     process.replay([Op(1, 20_000, 500, replay=2)], records=5, read=False)
     db = open_evidence(collect(process))
     events = load(db, tmp_path)
-    assert sum(e["name"] == "replay of trace 0" for e in events) == 2
+    assert sum(e.get("name") == "replay of trace 0" for e in events) == 2
 
 
 def test_a_part_with_too_many_ops_becomes_an_overview(
@@ -315,17 +342,17 @@ def test_a_part_with_too_many_ops_becomes_an_overview(
         process.capture(program, "MatmulDeviceOperation", at=program * 100 + 10)
     process.replay([Op(1, 1 * MS, 1 * MS), Op(2, 3 * MS, 1 * MS)])
     monkeypatch.setattr(perfetto, "MOST", 1)
-    file = tmp_path / "trace.json.gz"
+    file = tmp_path / "trace.pftrace.gz"
     db = open_evidence(collect(process))
     trace = perfetto.export(db, file, from_s=0.001, to_s=0.005, link="http://here/1")
     assert trace.left_out == 4  # both on two cores
     assert trace.tables == {"cores_overview": "Tensix cores", "layers": "Layers", "host": "Host"}
-    events = json.loads(gzip.decompress(file.read_bytes()))
-    names = {e["name"] for e in events if e["ph"] == "X"}
+    events = read(file)
+    names = {e["name"] for e in events if "name" in e}
     assert names == {"record test", "replay of trace 0", "layer 0"}
-    [step] = [e for e in events if e["name"] == "replay of trace 0"]
+    [step] = [e for e in events if e.get("name") == "replay of trace 0"]
     assert step["args"]["open_this_part"] == "http://here/1?from=0.0000&to=0.0090"
-    assert sum(e["name"] == "core 0,0 in use" for e in events) == 2000
+    assert sum(e["track"] == "core 0,0" for e in events) == 2000
     use = f"SELECT x, in_use_pct FROM core_use({1 * MS}, {5 * MS}, parts := 8) WHERE x = 0"
     assert [value for _, value in rows(db, f"{use} ORDER BY start_ns")] == [100, 100, 0, 0] * 2
 
@@ -335,7 +362,7 @@ def test_a_flight_opens_at_its_slowest_moment(
 ) -> None:
     slowest = "SELECT what, at_s, ms, usual_ms FROM moments LIMIT 2"
     assert rows(served, slowest) == [("wait for step", 0.01, 10.0, 8.5), ("queue", 0.002, 1.0, 1.0)]
-    file = tmp_path / "trace.json.gz"
+    file = tmp_path / "trace.pftrace.gz"
     assert perfetto.export(served, file).view == (
         5_013_000,
         24_997_000,
@@ -379,8 +406,8 @@ def test_serves_flights_and_nothing_else(served: duckdb.DuckDBPyConnection, addr
     timeline = json.loads(get("/1/timeline?from=0.001&to=0.02"))
     assert timeline["title"] == "1 record test"
     assert "&visStart=1000000&visEnd=20000000" in timeline["address"]
-    assert json.loads(gzip.decompress(get(timeline["trace"])))
+    assert dict(fields(gzip.decompress(get(timeline["trace"])))).keys() == {1}  # only packets
     assert json.loads(get("/1/timeline?from=0.001&to=0.02")) == timeline
-    for path in ("/2", "/1/run.json", "/1/trace-0.json.gz", "/../1", "/1/timeline?from=x"):
+    for path in ("/2", "/1/run.json", "/1/trace-0.pftrace.gz", "/../1", "/1/timeline?from=x"):
         with pytest.raises(urllib.error.HTTPError, match="404"):
             get(path)

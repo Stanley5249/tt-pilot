@@ -168,9 +168,9 @@ def test_the_timeline_shows_what_nobody_read(process: Process) -> None:
     assert rows(db, "SELECT detail->>'step' FROM timeline WHERE name = 'scheduler.schedule'") == [
         ("0",)
     ]
-    shown = rows(db, f"SELECT ph, name FROM perfetto(0, {50 * MS})")
-    assert ("C", "dram read") in shown
-    assert shown.count(("X", "chip stopped answering")) == 1
+    shown = rows(db, f"SELECT kind, name FROM perfetto(0, {50 * MS})")
+    assert ("value", "dram read") in shown
+    assert shown.count(("slice", "chip stopped answering")) == 1
 
 
 def test_wrap_limit_includes_read_uncertainty(process: Process) -> None:

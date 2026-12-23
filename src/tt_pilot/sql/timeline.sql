@@ -242,8 +242,25 @@ COMMENT ON MACRO TABLE core_use IS
 'How busy was each Tensix core over a long time?
 Divides the time into equal parts and gives the mean of each. Use core_times for every op of a short time.';
 
--- One event of the Trace Event Format per row. A viewer needs an outer slice before its inner ones, and a slice before
--- the arrows that touch it, and the start of an arrow before its end. Perfetto rejects a row whose ts or dur is null.
+-- Perfetto shows this text beside the name of a track.
+CREATE MACRO track_help(track) AS CASE
+  WHEN track = 'engine steps' THEN 'One slice per step of the engine, from the start to the end of its work on the chips.'
+  WHEN track LIKE 'request %' THEN 'What this request waited for at each moment.'
+  WHEN track = 'replays' THEN 'One slice per execution of a Metal trace. Between them, the chip may wait for the host.'
+  WHEN track = 'ops' THEN 'Layers of the model, and below them their ops.'
+  WHEN track = 'background ops' THEN 'Ops that run beside many others, such as a prefetcher.'
+  WHEN track LIKE 'missing%' THEN 'Times without records or values. An empty track above does not mean an idle chip here.'
+  WHEN track LIKE 'thread %' THEN 'Events and op calls of one host thread.'
+  WHEN track LIKE 'core %' THEN 'What this Tensix core ran, or in an overview the share of the time in which it ran an op.'
+  WHEN track = 'clock' THEN 'The clock of the Tensix cores. It falls when the chip is hot or reaches its power limit.'
+  WHEN track = 'Tensix cores in use' THEN '100% means that all Tensix cores of the chip ran an op.'
+  WHEN track IN ('FPU use', 'SFPU use') THEN '100% means that all Tensix cores of the chip computed with it all the time.'
+  WHEN track IN ('NoC read', 'NoC write') THEN 'What the kernels of the ops moved, between cores or from and to DRAM.'
+  WHEN track = 'overwritten' THEN 'Op records that the chip replaced before the host read them.'
+  WHEN track = 'cpu' THEN 'How many processors of the host the process kept busy.'
+  WHEN track = 'kv cache' THEN 'Share of the KV cache that requests hold.' END;
+
+-- What a viewer draws, with times that count from the start of the flight.
 CREATE MACRO perfetto(from_ns, to_ns, overview := false, link := '') AS TABLE
 WITH shown AS (
   -- A slice that crosses the ends of the part is cut there. Its details still describe all of it.
@@ -257,54 +274,55 @@ used AS (
   FROM core_times(from_ns, to_ns) WHERE NOT overview),
 means AS (FROM core_use(from_ns, to_ns) WHERE overview),
 values AS (
-  SELECT owner, coalesce(nullif(counter[length(owner) + 2:], ''), counter) AS name, start_ns, json_object(unit, value) AS value FROM ( -- Perfetto adds the unit to the name
+  SELECT owner, coalesce(nullif(counter[length(owner) + 2:], ''), counter) AS name, start_ns, unit, value FROM (
     SELECT if(counter LIKE 'process %', 'host ', '') || coalesce(nullif(regexp_extract(counter, '^(chip|process|engine) \d+'), ''), 'host') AS owner,
       if(counter LIKE 'process %', 'host ', '') || counter AS counter, unit, value, greatest(start_ns, from_ns) AS start_ns
     FROM counters WHERE value IS NOT NULL AND end_ns >= from_ns AND start_ns <= to_ns)
-  UNION ALL SELECT 'chip ' || chip, counter, greatest(start_ns, from_ns), json_object(unit, value) FROM (
+  UNION ALL SELECT 'chip ' || chip, counter, greatest(start_ns, from_ns), unit, value FROM (
     FROM chip_use WHERE start_ns <= to_ns AND NOT overview QUALIFY coalesce(lead(start_ns) OVER (PARTITION BY chip, counter ORDER BY start_ns), to_ns) >= from_ns)
-  UNION ALL SELECT 'chip ' || chip, unnest(['Tensix cores in use', 'FPU use', 'SFPU use', 'NoC read', 'NoC write']), start_ns, json_object(unnest(['%', '%', '%', 'GB/s', 'GB/s']),
-    unnest([avg(in_use_pct), avg(fpu_pct), avg(sfpu_pct), sum(noc_read_gbps), sum(noc_write_gbps)])) FROM means GROUP BY chip, start_ns
-  UNION ALL SELECT 'chip ' || chip || ' Tensix cores', 'core ' || x || ',' || y || ' in use', start_ns, json_object('%', in_use_pct) FROM means),
--- Perfetto calls a track the main thread when both numbers are equal.
+  UNION ALL SELECT 'chip ' || chip, unnest(['Tensix cores in use', 'FPU use', 'SFPU use', 'NoC read', 'NoC write']), start_ns, unnest(['%', '%', '%', 'GB/s', 'GB/s']),
+    unnest([avg(in_use_pct), avg(fpu_pct), avg(sfpu_pct), sum(noc_read_gbps), sum(noc_write_gbps)]) FROM means GROUP BY chip, start_ns
+  UNION ALL SELECT 'chip ' || chip || ' Tensix cores', 'core ' || x || ',' || y, start_ns, '%', in_use_pct FROM means),
+found AS (
+  SELECT owner, track, NULL AS unit FROM shown UNION SELECT DISTINCT owner, track, NULL FROM used UNION SELECT DISTINCT owner, name, unit FROM values),
+groups AS (
+  SELECT owner, row_number() OVER (ORDER BY list_position(['flight', 'engine', 'host process', 'chip', 'host'], regexp_extract(owner, '^\D*[^\d ]')), owner LIKE '%cores', try_cast(regexp_extract(owner, '\d+') AS BIGINT)) AS id
+  FROM (SELECT 'flight' AS owner UNION SELECT owner FROM found)),
 tracks AS (
-  SELECT owner, track, dense_rank() OVER (ORDER BY owner) AS pid, 100 + row_number() OVER (ORDER BY owner, track IN ('engine steps', 'replays') DESC, track = 'ops' DESC, track = 'background ops' DESC,
-    try_cast(regexp_extract(track, '\d+') AS BIGINT), try_cast(regexp_extract(track, ',(\d+)$', 1) AS BIGINT), track) AS tid
-  FROM (SELECT 'flight' AS owner, 'command' AS track UNION SELECT DISTINCT owner, track FROM shown UNION SELECT DISTINCT owner, track FROM used UNION SELECT DISTINCT owner, '' FROM values)),
+  SELECT id AS parent, owner, track, unit, 1000 + row_number() OVER (ORDER BY id, unit IS NOT NULL AND owner NOT LIKE '%cores', track IN ('engine steps', 'replays') DESC, track = 'ops' DESC, track = 'background ops' DESC,
+    try_cast(regexp_extract(track, '\d+') AS BIGINT), try_cast(regexp_extract(track, ',(\d+)$', 1) AS BIGINT), track) AS id
+  FROM found JOIN groups USING (owner)),
 linked AS (
   SELECT kind, owner, track, start_ns, to_owner, to_track, end_ns FROM arrows WHERE NOT (overview AND kind = 'send')
   UNION ALL SELECT 'last core', 'chip ' || o.chip, if(o.limit_by = 'background', 'background ops', 'ops'), o.start_ns, c.owner, c.track, greatest(c.start_ns, o.start_ns)
   FROM used c JOIN ops o ON o.session = c.session AND o.chip = c.chip AND o.segment = c.segment AND o.replay IS NOT DISTINCT FROM c.replay AND o.program = c.program WHERE c.last),
 joined AS (
-  SELECT a.*, row_number() OVER () AS id, f.pid, f.tid, t.pid AS to_pid, t.tid AS to_tid
+  SELECT a.*, row_number() OVER () AS arrow, f.id, t.id AS to_id
   FROM linked a JOIN tracks f USING (owner, track) JOIN tracks t ON t.owner = a.to_owner AND t.track = a.to_track WHERE a.start_ns >= from_ns AND a.end_ns <= to_ns),
-origin AS (SELECT started_ns AS zero_ns FROM run),
-rows AS (
-  SELECT 'M' AS ph, pid, tid, 'process_name' AS name, NULL::BIGINT AS at_ns, NULL::BIGINT AS dur_ns, NULL::BIGINT AS id, {name: owner}::JSON AS args FROM tracks
-  UNION ALL SELECT 'M', pid, tid, 'process_sort_index', NULL, NULL, NULL,
-    {sort_index: CASE WHEN owner = 'flight' THEN 0 WHEN owner LIKE 'engine%' THEN 1 WHEN owner LIKE 'host process%' THEN 2 WHEN owner LIKE 'chip%' THEN if(owner LIKE '%cores', 2000, 1000) + regexp_extract(owner, '\d+')::INTEGER ELSE 9999 END}::JSON FROM tracks
-  UNION ALL SELECT 'M', pid, tid, 'thread_name', NULL, NULL, NULL, {name: track}::JSON FROM tracks WHERE track <> ''
-  UNION ALL SELECT 'M', pid, tid, 'thread_sort_index', NULL, NULL, NULL, {sort_index: tid}::JSON FROM tracks WHERE track <> ''
+drawn AS (
+  -- Perfetto orders only what is inside another track, so the flight holds all groups.
+  SELECT 'track' AS kind, id AS track, owner AS name, NULL::BIGINT AS at_ns, NULL::BIGINT AS dur_ns, NULL::DOUBLE AS value, NULL::BIGINT AS arrow, {parent: if(owner = 'flight', NULL, 1), rank: id}::JSON AS args FROM groups
+  -- The main thread has the number of its process.
+  UNION ALL SELECT 'track', id, if(track = replace(owner, 'host process', 'thread'), 'main thread', track), NULL, NULL, NULL, NULL, {parent: parent, rank: id, unit: unit, help: track_help(track)}::JSON FROM tracks
   -- Perfetto starts its axis at the first event, so this slice makes its times those of the flight, whatever the part.
-  UNION ALL SELECT 'X', pid, tid, concat_ws(' ', kind, array_to_string(command, ' ')), started_ns, greatest(coalesce(ended_ns, 0), to_ns) - started_ns, NULL,
+  UNION ALL SELECT 'slice', id, concat_ws(' ', kind, array_to_string(command, ' ')), started_ns, greatest(coalesce(ended_ns, 0), to_ns) - started_ns, NULL, NULL,
     if(overview, {note: note, overview: 'The ops are left out. Click a slice of engine steps or replays and its link open_this_part to see them.'}::JSON, {note: note}::JSON)
-    FROM run JOIN tracks ON owner = 'flight'
-  UNION ALL SELECT 'X', pid, tid, name, start_ns, end_ns - start_ns, NULL, if(overview AND link <> '' AND track IN ('engine steps', 'replays'),
+    FROM run JOIN groups ON owner = 'flight'
+  UNION ALL SELECT 'slice', id, name, start_ns, end_ns - start_ns, NULL, NULL, if(overview AND link <> '' AND track IN ('engine steps', 'replays'),
       json_merge_patch(detail, json_object('open_this_part', format('{}?from={:.4f}&to={:.4f}', link, greatest(0, (start_ns - started_ns) / 1e9 - 0.005), (end_ns - started_ns) / 1e9 + 0.005))), detail)
     FROM shown JOIN tracks USING (owner, track), run
-  UNION ALL SELECT 'X', pid, tid, replace(label, 'generic:', ''), start_ns, end_ns - start_ns, NULL,
+  UNION ALL SELECT 'slice', id, replace(label, 'generic:', ''), start_ns, end_ns - start_ns, NULL, NULL,
     -- Level 1 has no times of kernels, and millions of empty fields would double the size.
     if(brisc IS NULL, {program: program, replay: replay, cycles: cycles, fpu: fpu, sfpu: sfpu, unpacker: unpacker, packer: packer, noc_read_bytes: 32 * noc_read, noc_write_bytes: 32 * noc_write}::JSON,
       {program: program, replay: replay, cycles: cycles, fpu: fpu, sfpu: sfpu, unpacker: unpacker, packer: packer, noc_read_bytes: 32 * noc_read, noc_write_bytes: 32 * noc_write, brisc: brisc, brisc_buffer: brisc_buffer,
        brisc_semaphore: brisc_semaphore, ncrisc: ncrisc, ncrisc_buffer: ncrisc_buffer, ncrisc_semaphore: ncrisc_semaphore, marks: if(list_max(marks) > 0, marks, NULL)}::JSON) FROM used JOIN tracks USING (owner, track)
-  UNION ALL SELECT 'C', pid, tid, name, start_ns, NULL, NULL, value FROM values JOIN tracks USING (owner) WHERE track = ''
-  UNION ALL SELECT 's', pid, tid, kind, start_ns, NULL, id, NULL FROM joined
-  UNION ALL SELECT 'f', to_pid, to_tid, kind, end_ns, NULL, id, NULL FROM joined)
-SELECT ph, pid, tid, name, 'tt-pilot' AS cat, coalesce(at_ns - zero_ns, 0) / 1e3 AS ts, coalesce(dur_ns, 0) / 1e3 AS dur, id, 'e' AS bp, args
-FROM rows, origin ORDER BY at_ns NULLS FIRST, strpos('XCsf', ph), dur_ns DESC;
+  UNION ALL SELECT 'value', id, name, start_ns, NULL, value, NULL, NULL FROM values v JOIN tracks t ON t.owner = v.owner AND t.track = v.name AND t.unit = v.unit
+  UNION ALL SELECT 'arrow', id, kind, start_ns, NULL, NULL, arrow, NULL FROM joined
+  UNION ALL SELECT 'arrow', to_id, kind, end_ns, NULL, NULL, arrow, NULL FROM joined)
+SELECT d.kind, track, name, at_ns - started_ns AS at_ns, dur_ns, value, arrow, args FROM drawn d, run;
 COMMENT ON MACRO TABLE perfetto IS
-'How do I look at the timeline in a viewer?
-`tt-pilot perfetto` prints a link that opens it. from_ns and to_ns select a part. With
-overview := true it has layers and the use of each core instead of every op.
+'What does Perfetto show?
+One row per track, slice, value or end of an arrow. from_ns and to_ns select a part. track is the number of the track,
+and both ends of an arrow have its number. With overview := true it has layers and the use of each core instead of every op.
 Perfetto points an arrow to the slice that starts later, so an arrow inside error_ns can point backwards.
 Perfetto draws a counter until its next value, so look at the track of missing records before you trust a flat line.';

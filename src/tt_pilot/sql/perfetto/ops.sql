@@ -1,7 +1,7 @@
 WITH op AS (
-  SELECT s.name, s.dur, extract_arg(s.arg_set_id, 'args.limit_by') AS limit_by, p.name AS chip, extract_arg(s.arg_set_id, 'args.own_us') AS own_us, extract_arg(s.arg_set_id, 'args.gap_us') AS gap_us, extract_arg(s.arg_set_id, 'args.clock_mhz') AS mhz, extract_arg(s.arg_set_id, 'args.cycles') AS cycles, extract_arg(s.arg_set_id, 'args.fpu') AS fpu,
-    extract_arg(s.arg_set_id, 'args.sfpu') AS sfpu, extract_arg(s.arg_set_id, 'args.cores') AS cores, extract_arg(s.arg_set_id, 'args.noc_read_bytes') AS bytes
-  FROM slice s JOIN thread_track k ON k.id = s.track_id JOIN thread t USING (utid) JOIN process p USING (upid) WHERE t.name = 'ops'),
+  SELECT s.name, s.dur, extract_arg(s.arg_set_id, 'debug.args.limit_by') AS limit_by, p.name AS chip, extract_arg(s.arg_set_id, 'debug.args.own_us') AS own_us, extract_arg(s.arg_set_id, 'debug.args.gap_us') AS gap_us, extract_arg(s.arg_set_id, 'debug.args.clock_mhz') AS mhz, extract_arg(s.arg_set_id, 'debug.args.cycles') AS cycles, extract_arg(s.arg_set_id, 'debug.args.fpu') AS fpu,
+    extract_arg(s.arg_set_id, 'debug.args.sfpu') AS sfpu, extract_arg(s.arg_set_id, 'debug.args.cores') AS cores, extract_arg(s.arg_set_id, 'debug.args.noc_read_bytes') AS bytes
+  FROM slice s JOIN track t ON t.id = s.track_id JOIN track p ON p.id = t.parent_id WHERE t.name = 'ops'),
 -- A bare column beside max() comes from the row with the maximum.
 limits AS (SELECT chip, name, limit_by, max(own_us) FROM (SELECT chip, name, limit_by, sum(own_us) AS own_us FROM op GROUP BY 1, 2, 3) GROUP BY 1, 2),
 -- The mean of the gaps would show the one wait of a first run, in which the host builds the program.

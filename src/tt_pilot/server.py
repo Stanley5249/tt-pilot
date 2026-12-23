@@ -165,7 +165,7 @@ class Handler(BaseHTTPRequestHandler):
                 "trace": f"/{flight.path.name}/{file.name}",
             }
             self._send(json.dumps(answer).encode(), "application/json")
-        elif re.fullmatch(r"/trace-[0-9a-f]+\.json\.gz", what):
+        elif re.fullmatch(r"/trace-[0-9a-f]+\.pftrace\.gz", what):
             with (flight.path / what[1:]).open("rb") as file:
                 self._head("application/gzip", os.fstat(file.fileno()).st_size)
                 shutil.copyfileobj(file, self.wfile, 1 << 20)
