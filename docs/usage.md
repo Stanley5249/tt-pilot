@@ -435,11 +435,26 @@ Read `whole` first. A server window ends at warm-up completion, falling back to 
 
 ### Timeline
 
-`timeline` puts steps, ops and host events of both chips on one clock. `perfetto` turns a part of it into a file for [Perfetto](https://ui.perfetto.dev). Pick less than a second, because the viewer holds everything in memory. This writes the 100 ms after the slowest request arrived:
-
 ```sh
-tt-pilot query NAME "COPY (FROM perfetto((SELECT arg_max(arrived_ns, ttft_ms) FROM requests), (SELECT arg_max(arrived_ns, ttft_ms) + 100000000 FROM requests))) TO 'trace.json'"
+tt-pilot perfetto                                  # the latest recording
+tt-pilot perfetto NAME --from 31.4 --to 32.6       # a part, in seconds since the recording started
+tt-pilot perfetto NAME --from 31.4 --to 32.6 --cores
 ```
+
+The command prints a link to a page on port 9001 of this machine. The page opens the recording in [Perfetto](https://ui.perfetto.dev) inside your browser and does not upload it. Press Ctrl-C when the page has loaded. If your browser runs on another machine, forward the port first. Any free local port works, such as `ssh -L 49001:127.0.0.1:9001 HOST` and then `http://127.0.0.1:49001`.
+
+| Group          | Tracks                                                                    |
+| -------------- | ------------------------------------------------------------------------- |
+| `chip N`       | trace replays, ops, background programs, times that nobody read, counters |
+| `chip N cores` | the op on each core, with `--cores`                                       |
+| `process PID`  | host events and the calls that sent ops, per thread                       |
+| `engine PID`   | queue, prefill and each token of a request, and the scheduler's counters  |
+
+Click a slice to see its arrows and its details. To find out why a token was slow, click it, follow its arrow to `model.execute`, and open the calls and submissions inside that step. Their arrows lead to the ops and replays on the chip. Perfetto points an arrow to the slice that starts later, so an arrow can point the other way when the token started to wait before its engine step.
+
+A core slice shows when one core ran its part of an op. Its details hold the times of the kernels in cycles, because the recorder does not know when a kernel started. The core tracks add about 0.6 million slices for each second of Gemma 4 prefill. The browser holds the whole file in memory, so `--cores` needs `--to`.
+
+The same data is in the views `timeline`, `arrows` and `counters` and the macro `core_times`. Perfetto can also run SQL on what it shows.
 
 Compare `timeline.error_ns` with the separation between events. Zero denotes a host timestamp on the recording clock. NULL means the bound is unknown. `counters` reports rates over intervals and samples at their read times. Overlap alone cannot attribute a counter to one op.
 

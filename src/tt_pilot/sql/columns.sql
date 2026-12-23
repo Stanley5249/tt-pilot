@@ -29,7 +29,18 @@ INSERT INTO columns (name, meaning) VALUES
   ('label', 'Name of the op. A generic op takes the name of its compute kernel.'),
   ('scope', 'Named scopes around the op when its trace was captured, outermost first.'),
   ('name', 'Name of the event, step or op.'),
+  ('owner', 'The chip, process or engine that the track belongs to.'),
   ('track', 'The line of the timeline that the row belongs to.'),
+  ('to_owner', 'Owner of the track where the arrow ends.'),
+  ('to_track', 'Track where the arrow ends.'),
+  ('ph', 'Type of the event: M names a track, X is a slice, C a counter, s and f the ends of an arrow.'),
+  ('tid', 'Number of the track.'),
+  ('cat', 'Category, which the format needs for arrows.'),
+  ('ts', 'Start in microseconds after the first event of the recording.'),
+  ('dur', 'Length of a slice in microseconds.'),
+  ('id', 'Joins the two ends of an arrow.'),
+  ('bp', 'Makes an arrow end in the slice around it.'),
+  ('args', 'What the viewer shows for the event, as JSON.'),
   -- Counts
   ('n', 'How many ops, spans or steps the row adds up.'),
   ('n_ops', 'How many ops one step has.'),
@@ -184,7 +195,6 @@ INSERT INTO columns (name, meaning) VALUES
   ('d', 'Fourth number of the event. Its meaning depends on the name.'),
   ('text', 'Text of the event, such as the request or the scope.'),
   ('detail', 'More about the row, as JSON.'),
-  ('traceEvents', 'Events in the format of Chrome traces.'),
   -- Startup
   ('until', 'What ends the window: the command, the warmup, the first replay or the end.'),
   ('part', 'What the host did. `whole` is the window and `other` is the time in none of the parts.'),
@@ -313,6 +323,9 @@ INSERT INTO columns (name, meaning) VALUES
   ('error', 'What the reader reported about that chip.');
 
 INSERT INTO columns ("view", name, meaning) VALUES
+  ('arrows', 'end_ns', 'When the arrow arrives, on the host''s monotonic clock.'),
+  ('arrows', 'kind', 'What the arrow means: schedule, submit, send or token.'),
+  ('arrows', 'start_ns', 'When the arrow leaves, on the host''s monotonic clock.'),
   ('chips', 'cores', 'How many cores the chip has.'),
   ('clock', 'ns', 'Host time at `cycle`.'),
   ('conditions', 'faults', 'Highest value of an undecoded word that is 0 while nothing is wrong.'),
@@ -333,6 +346,8 @@ INSERT INTO columns ("view", name, meaning) VALUES
   ('op_cores', 'start', 'When the core started, in cycles after the first core.'),
   ('ops', 'cycles', 'Time that the op''s cores ran it, added up.'),
   ('ops', 'resolution_cycles', 'The step in which the times are rounded down, for the coarsest core.'),
+  ('perfetto', 'name', 'What the viewer prints on the event.'),
+  ('perfetto', 'pid', 'Number of the owner, not of a process.'),
   ('readings_at', 'after_ns', 'Host time just after the next read.'),
   ('readings_at', 'x', 'Column of the tile in NoC 0 coordinates.'),
   ('readings_at', 'y', 'Row of the tile in NoC 0 coordinates.'),

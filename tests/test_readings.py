@@ -139,7 +139,7 @@ def test_the_timeline_shows_what_nobody_read(process: Process) -> None:
     db = open_evidence(collect(process))
     assert rows(
         db,
-        "SELECT counter, start_ns, end_ns, value, error_ns FROM counters WHERE counter NOT LIKE '%memory' AND counter NOT LIKE '%cpu' ORDER BY ALL",
+        "SELECT counter, start_ns, end_ns, value, error_ns FROM counters WHERE counter NOT LIKE '%memory' AND counter NOT LIKE '%cpu' AND counter NOT LIKE '%clock' ORDER BY ALL",
     ) == [
         ("chip 0 dram read", 50, 20 * MS + 50, 0.0032, 100),
         ("chip 0 dram read", 20 * MS + 50, 40 * MS + 50, None, 100),
@@ -158,20 +158,19 @@ def test_the_timeline_shows_what_nobody_read(process: Process) -> None:
         (1, "chip stopped answering", 5 * MS, "end", 0),
     ]
     assert rows(
-        db, "SELECT track, error_ns FROM timeline WHERE name LIKE 'A%' ORDER BY start_ns"
+        db,
+        "SELECT owner, track, error_ns FROM timeline WHERE name LIKE 'A%' AND owner LIKE 'chip%' ORDER BY start_ns",
     ) == [
-        ("chip 0 ops", 1),
-        ("chip 0 ops", 1),
-        ("chip 0 ops", None),
+        ("chip 0", "ops", 1),
+        ("chip 0", "ops", 1),
+        ("chip 0", "ops", None),
     ]
     assert rows(db, "SELECT detail->>'step' FROM timeline WHERE name = 'scheduler.schedule'") == [
         ("0",)
     ]
-    [(events,)] = rows(db, f"FROM perfetto(0, {50 * MS})")
-    shown = [(e["ph"], e["name"]) for e in events if e["ph"] != "X"]  # type: ignore[index]
-    assert ("C", "chip 0 dram read (GB/s)") in shown
-    assert ("M", "thread_name") in shown
-    assert sum(e["name"] == "chip stopped answering" for e in events) == 1  # type: ignore[index]
+    shown = rows(db, f"SELECT ph, name FROM perfetto(0, {50 * MS})")
+    assert ("C", "chip 0 dram read") in shown
+    assert shown.count(("X", "chip stopped answering")) == 1
 
 
 def test_wrap_limit_includes_read_uncertainty(process: Process) -> None:

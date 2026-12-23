@@ -1,6 +1,7 @@
-"""The tt-pilot command: run, compare, record, query and stop."""
+"""The tt-pilot command: run, compare, record, query, perfetto and stop."""
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -13,7 +14,7 @@ from typing import Any
 
 import duckdb
 
-from tt_pilot import client, hang
+from tt_pilot import client, hang, perfetto
 from tt_pilot.compare import Comparison
 from tt_pilot.compare import __doc__ as compare_help
 from tt_pilot.decide import NOISE_PERCENT, Least
@@ -316,6 +317,30 @@ def _query(args: argparse.Namespace) -> int:
     return 0
 
 
+def _perfetto(args: argparse.Namespace) -> int:
+    if args.cores and args.to is None:
+        raise LookupError(
+            "--cores needs --to, because a browser cannot hold the cores of a whole recording"
+        )
+    recording = Recording.find(args.recording)
+    with tempfile.TemporaryDirectory() as folder:
+        db = open_evidence(recording)
+        perfetto.export(
+            db,
+            Path(folder) / perfetto.TRACE,
+            from_s=getattr(args, "from"),
+            to_s=args.to,
+            cores=args.cores,
+        )
+        db.close()
+        with perfetto.server(Path(folder), recording.path.name) as server:
+            print(f"http://127.0.0.1:{perfetto.PORT}", flush=True)
+            print("tt-pilot: press Ctrl-C when the page has loaded", file=sys.stderr, flush=True)
+            with contextlib.suppress(KeyboardInterrupt):
+                server.serve_forever()
+    return 0
+
+
 def _list(args: argparse.Namespace) -> int:
     rows: Rows = []
     other = 0
@@ -510,6 +535,15 @@ def _parser() -> argparse.ArgumentParser:
     )
     sub.set_defaults(action=_query)
 
+    sub = commands.add_parser("perfetto", help="open the timeline of a recording in Perfetto")
+    sub.add_argument("recording", nargs="?", default="latest", help=RECORDING_HELP)
+    sub.add_argument(
+        "--from", type=float, metavar="S", help="start, in seconds after the first event"
+    )
+    sub.add_argument("--to", type=float, metavar="S", help="end, in seconds after the first event")
+    sub.add_argument("--cores", action="store_true", help="also show each core, for a short time")
+    sub.set_defaults(action=_perfetto)
+
     sub = commands.add_parser("stop", help="close the card")
     sub.set_defaults(action=_stop)
     return parser
@@ -520,8 +554,8 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         return args.action(args)
-    except (LookupError, EditError, duckdb.Error) as error:
-        print(f"tt-pilot: {error}", file=sys.stderr)
-        return 2
     except BrokenPipeError:
         return 0
+    except (LookupError, EditError, OSError, duckdb.Error) as error:
+        print(f"tt-pilot: {error}", file=sys.stderr)
+        return 2

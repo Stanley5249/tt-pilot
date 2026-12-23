@@ -87,7 +87,7 @@ CREATE TABLE calls AS
 SELECT *, trace IS NOT NULL AND program = min(program) OVER (PARTITION BY pid, trace) AS opens_trace
 FROM (
   SELECT e.pid, args0::UINTEGER AS program, nullif(any_value(args2), 0)::BIGINT - 1 AS trace, any_value(thread) AS thread,
-    min(start_ns)::BIGINT AS start_ns, min(args3) = 1 AS cache_hit, arg_max(args1, if(cores IS NULL, NULL, [cores::BIGINT, -args1::BIGINT])) AS number, max(cores) AS cores
+    min(start_ns)::BIGINT AS start_ns, max(end_ns)::BIGINT AS end_ns, min(args3) = 1 AS cache_hit, arg_max(args1, if(cores IS NULL, NULL, [cores::BIGINT, -args1::BIGINT])) AS number, max(cores) AS cores
   FROM raw_events e SEMI JOIN op_events f ON f.pid = e.pid AND f.name = e.name
   LEFT JOIN programs p ON p.pid = e.pid AND p.number = e.args1 GROUP BY e.pid, args0);
 COMMENT ON TABLE calls IS

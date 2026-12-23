@@ -222,6 +222,12 @@ An earlier version had 17 commands. `gains`, `explain`, `layers`, `ops` and `gap
 
 `query` prints any table, view or macro, and runs any query. A macro such as `costs(per := 'label')` takes the options that a command had, and an agent can filter, join or sort its result. We kept `compare` in Python, because it opens several recordings. Views that nobody asked for went again: `memory`, which needed a hook in the allocator, and `room`, whose numbers seldom predicted a gain. We dropped the folding of repeated layers, because a `scope` names them, and the command for Perfetto, because a query with the `perfetto` macro writes the same file.
 
+## Show the timeline in Perfetto
+
+We wanted to follow one slow token from its request to the cores. Perfetto already draws nested slices, counters and arrows, and it accepts a file from a page that holds it in a frame. So `tt-pilot perfetto` is one SQL macro, one page and a small file server. A link with the address of the file was shorter, but Perfetto reads local files only from port 9001, so it failed behind a forwarded port.
+
+We gave up control of the view. Perfetto chooses the direction of an arrow, and it cannot compare two recordings side by side. All cores of an 82 second recording make a file of 1.5 GB, which a browser cannot hold, so cores need a time range.
+
 ## Build variants instead of predicting them
 
 We tried to predict from a recording whether a change will pay. Spare time, read rates and the price of extra traffic were all correct numbers, and agents still got most verdicts wrong. What decides is how many reads wait in a bank's queue at once, and no recording of the old version shows the queue of the new one. So the tool makes trying cheap, and recordings only say where to look.

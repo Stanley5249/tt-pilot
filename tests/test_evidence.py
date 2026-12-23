@@ -291,11 +291,10 @@ def test_perfetto_holds_what_overlaps_the_window(process: Process) -> None:
     workload(process, step(1, 10_000, 500, 500), step(2, 20_000, 500, 500))
     process.event("model.execute", 9_000, 12_000)
     db = open_evidence(collect(process))
-    [(events,)] = rows(db, "FROM perfetto(10000, 12000)")
-    names = sorted(event["name"] for event in events if event["ph"] == "X")  # type: ignore[index]
+    shown = "SELECT name FROM perfetto(10000, 12000) WHERE ph = '{}' ORDER BY 1"
+    names = [name for (name,) in rows(db, shown.format("X"))]
     assert names == ["Op1", "Op2", "model.execute", "trace 0"]
-    tracks = [event for event in events if event["ph"] == "M"]  # type: ignore[index]
-    assert len(tracks) == 3
+    assert rows(db, shown.format("M")).count(("thread_name",)) == 3
 
 
 def test_span_selects_the_ops_it_sent(process: Process) -> None:
@@ -787,6 +786,7 @@ def test_every_column_has_a_meaning(process: Process) -> None:
     process.open_chip()
     db = open_evidence(collect(process))
     arguments = {
+        "core_times": "0, 1",
         "op_cores": "1",
         "perfetto": "0, 1",
         "readings_at": "0",
