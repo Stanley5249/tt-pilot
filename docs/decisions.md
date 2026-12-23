@@ -226,7 +226,9 @@ An earlier version had 17 commands. `gains`, `explain`, `layers`, `ops` and `gap
 
 We wanted to follow one slow token from its request to the cores. Perfetto already draws nested slices, counters and arrows, and it accepts a file from a page that holds it in a frame. So `tt-pilot perfetto` is one SQL macro, one page and a small file server. A link with the address of the file was shorter, but Perfetto reads local files only from port 9001, so it failed behind a forwarded port.
 
-We gave up control of the view. Perfetto chooses the direction of an arrow, and it cannot compare two recordings side by side. All cores of an 82 second recording make a file of 1.5 GB, which a browser cannot hold, so cores need a time range.
+We gave up control of the view. Perfetto chooses the direction of an arrow, and it cannot compare two recordings side by side or draw a map of the chip. A plugin could, but Perfetto loads only the plugins that it was built with, so we would have to host a fork. A separate page of our own can draw the map later.
+
+The statistics are queries that Perfetto runs on what it shows, through its documented startup commands. We first thought that a browser could not hold every op on every core. It can, but it needs about 1 GB and several seconds for each million, so a long recording becomes an overview.
 
 ## Build variants instead of predicting them
 

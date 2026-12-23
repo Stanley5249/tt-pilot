@@ -435,46 +435,11 @@ Read `whole` first. A server window ends at warm-up completion, falling back to 
 
 ### Timeline
 
-```sh
-tt-pilot perfetto                                  # the latest recording
-tt-pilot perfetto NAME --from 31.4 --to 32.6       # a part, in seconds after the first event
-tt-pilot perfetto NAME --from 31.4 --to 32.6 --cores
-```
-
-The command prints a link to a page on port 9001 of this machine. The page opens the recording in [Perfetto](https://ui.perfetto.dev) inside your browser and does not upload it. Press Ctrl-C when the page has loaded. If your browser runs on another machine, forward the port first. Any free local port works, such as `ssh -L 49001:127.0.0.1:9001 HOST` and then `http://127.0.0.1:49001`.
-
-| Group | Tracks |
-| --- | --- |
-| `engine PID` | what each request waited for, in the order of arrival, and the scheduler's counters |
-| `process PID` | host events and the calls that sent ops, per thread |
-| `chip N` | trace replays, ops, background programs, times that nobody read, counters |
-| `chip N cores` | the op on each core, with `--cores` |
-
-Read a request from left to right. Each slice names what the request waited for:
-
-| Slice | Meaning |
-| --- | --- |
-| `queue` | the scheduler had not started the request |
-| `wait for step` | the chips had not started the next step of this request |
-| `prefill`, `decode` | the chips ran the step |
-| `decode + prefill of others` | the chips ran one step with this request's token and with prompts of other requests |
-| `wait for read` | the chips had finished the step, but the engine had not collected its token |
-| `untraced ops`, `trace N` | drawn inside a step that has both: the ops that the host sent one by one, and a replay |
-| `no chip times` | the recording lacks the end of the step on the chips |
-
-The chips run one step at a time. A step belongs to all its requests, so the same step appears on several request tracks. The engine sends the next step before it reads a token, so the chips can work on the next step during `wait for read`. A slice of that next step starts at the read, and is missing if the chips had already finished.
-
-A token leaves the engine at the end of `wait for read`. If that wait is long, look at the `process` track at the same time. A long `model.execute` there means that the engine was still sending the next step.
-
-Click a slice to see its arrows and its details. An arrow leads from `scheduler.schedule` to `model.execute`, and from there to the requests, the calls' ops and the replays of the step. Perfetto points an arrow to the slice that starts later. The clocks of a chip and the host differ by up to `error_us`, so the arrow of a replay can point backwards by that much.
-
-A core slice shows when one core ran its part of an op. Its details hold the times of the kernels in cycles, because the recorder does not know when a kernel started. The core tracks add about 0.6 million slices for each second of Gemma 4 prefill. The browser holds the whole file in memory, so `--cores` needs `--to`.
-
-The same data is in the views `timeline`, `token_times`, `arrows` and `counters` and the macro `core_times`. Perfetto can also run SQL on what it shows.
+`tt-pilot perfetto NAME` opens the recording as a timeline in your browser, from the requests down to the Tensix cores. [Timeline in Perfetto](perfetto.md) explains how to read it.
 
 Compare `timeline.error_ns` with the separation between events. Zero denotes a host timestamp on the recording clock. NULL means the bound is unknown. `counters` reports rates over intervals and samples at their read times. Overlap alone cannot attribute a counter to one op.
 
-Perfetto holds a counter flat until the next sample. Check the unread track for gaps before treating a flat line as steady activity. Also check `health` for lost rows and `core_records.first_index` for missing prefixes. The track cannot identify every loss inside a stream.
+Check the view `unread` for gaps before treating missing work as idle time. Also check `health` for lost rows and `core_records.first_index` for missing prefixes. `unread` cannot identify every loss inside a stream.
 
 ## Read the numbers
 
