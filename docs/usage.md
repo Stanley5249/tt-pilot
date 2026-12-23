@@ -458,10 +458,13 @@ Read a request from left to right. Each slice names what the request waited for:
 | `wait for step` | the chips had not started the next step of this request |
 | `prefill`, `decode` | the chips ran the step |
 | `decode + prefill of others` | the chips ran one step with this request's token and with prompts of other requests |
-| `wait for read` | the chips had finished the step, but the engine had not read its token |
+| `wait for read` | the chips had finished the step, but the engine had not collected its token |
+| `untraced ops`, `trace N` | drawn inside a step that has both: the ops that the host sent one by one, and a replay |
 | `no chip times` | the recording lacks the end of the step on the chips |
 
-The chips run one step at a time. A step belongs to all its requests, so the same step appears on several request tracks. The engine sends the next step before it reads a token, so the chips can work on the next step during `wait for read`. A slice of that next step starts at the read, and is missing if the chips had already finished. If a step has ops outside traces and replays, the slices below show the time of each.
+The chips run one step at a time. A step belongs to all its requests, so the same step appears on several request tracks. The engine sends the next step before it reads a token, so the chips can work on the next step during `wait for read`. A slice of that next step starts at the read, and is missing if the chips had already finished.
+
+A token leaves the engine at the end of `wait for read`. If that wait is long, look at the `process` track at the same time. A long `model.execute` there means that the engine was still sending the next step.
 
 Click a slice to see its arrows and its details. An arrow leads from `scheduler.schedule` to `model.execute`, and from there to the requests, the calls' ops and the replays of the step. Perfetto points an arrow to the slice that starts later. The clocks of a chip and the host differ by up to `error_us`, so the arrow of a replay can point backwards by that much.
 
