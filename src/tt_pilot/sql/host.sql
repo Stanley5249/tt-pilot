@@ -25,7 +25,7 @@ UNION ALL BY NAME SELECT * RENAME (stretch AS segment) FROM read_parquet('$RUN/r
 CREATE VIEW raw_events AS FROM read_parquet(['$RUN/events/*.parquet', '$RUN/captures/*.parquet']);
 CREATE VIEW telemetry AS FROM read_parquet('$RUN/telemetry/*.parquet');
 CREATE VIEW run AS FROM read_json('$RUN/run.json', columns = {kind: 'VARCHAR', command: 'VARCHAR[]', note: 'VARCHAR', level: 'INTEGER',
-  disk_mb: 'BIGINT', started_ns: 'BIGINT', ended_ns: 'BIGINT', exit_code: 'INTEGER', collector_cpu_s: 'DOUBLE',
+  disk_mb: 'BIGINT', started_ns: 'BIGINT', ended_ns: 'BIGINT', exit_code: 'INTEGER', collector_pid: 'BIGINT', collector_cpu_s: 'DOUBLE',
   collector_peak_mb: 'BIGINT', dropped: 'MAP(VARCHAR, BIGINT)'});
 
 CREATE TEMP TABLE definitions AS

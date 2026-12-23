@@ -363,7 +363,7 @@ INSERT INTO columns ("view", name, meaning) VALUES
   ('sources', 'period_ns', 'Time between reads that was asked for.'),
   ('sources', 'x', 'Column of the tile in NoC 0 coordinates.'),
   ('sources', 'y', 'Row of the tile in NoC 0 coordinates.'),
-  ('moments', 'what', 'What a request waited for, or the step that was late.'),
+  ('moments', 'what', 'What a request waited for, or the trace of the step.'),
   ('moments', 'track', 'The track of timeline that has it.'),
   ('step_diff', 'at_us', 'Start of the op after the first op.'),
   ('step_ops', 'fpu', 'Share of the core time with an FPU instruction in flight.'),

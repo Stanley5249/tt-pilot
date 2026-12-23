@@ -14,14 +14,14 @@ rounds AS (
   SELECT chip, kind, way, min(p.begin_ns) AS start_ns, max(p.end_ns) AS last_ns, max(p.begin_ns) - min(p.begin_ns) + max(p.end_ns) - min(p.end_ns) AS spread,
     if(count(rate) = any_value(places) AND spread < 0.5 * (last_ns - start_ns), sum(rate), NULL) AS value, max(p.error_ns) + spread AS error_ns
   FROM places p GROUP BY session, chip, kind, way, round),
-used AS (SELECT a AS process, start_ns, b, c, d, lag(start_ns) OVER w AS before_ns, c - lag(c) OVER w AS cpu_ns FROM events WHERE name = 'process' WINDOW w AS (PARTITION BY a ORDER BY start_ns))
+used AS (SELECT if(a = (SELECT collector_pid FROM run), 'tt-pilot', 'process ' || a) AS owner, start_ns, b, c, d, lag(start_ns) OVER w AS before_ns, c - lag(c) OVER w AS cpu_ns FROM events WHERE name = 'process' WINDOW w AS (PARTITION BY a ORDER BY start_ns))
 SELECT 'chip ' || chip || ' ' || if(kind = 'eth', 'ethernet', kind) || ' ' || way AS counter, start_ns, last_ns AS end_ns, value, 'GB/s' AS unit, error_ns::BIGINT AS error_ns FROM rounds
 UNION ALL SELECT 'chip ' || chip || ' ' || unnest(['power', 'current', 'temperature', 'firmware clock']), before_ns, after_ns,
   unnest([power_w, current_a, asic_c, aiclk_mhz]::DOUBLE[]), unnest(['W', 'A', 'C', 'MHz']), NULL FROM firmware
 UNION ALL SELECT 'chip ' || chip || ' clock', ns, ns + length, 1000 / rate, 'MHz', error_ns FROM clock
 UNION ALL SELECT 'chip ' || chip || ' overwritten', time_ns::BIGINT, time_ns::BIGINT, overwritten::DOUBLE, 'records', 0 FROM telemetry
-UNION ALL SELECT 'process ' || process || ' memory', start_ns, start_ns, b / 1e9, 'GB', NULL FROM used
-UNION ALL SELECT 'process ' || process || ' cpu', before_ns, start_ns, if(cpu_ns >= 0, cpu_ns / (start_ns - before_ns), NULL), 'cores', NULL FROM used WHERE before_ns IS NOT NULL
+UNION ALL SELECT owner || ' memory', start_ns, start_ns, b / 1e9, 'GB', NULL FROM used
+UNION ALL SELECT owner || ' cpu', before_ns, start_ns, if(cpu_ns >= 0, cpu_ns / (start_ns - before_ns), NULL), 'cores', NULL FROM used WHERE before_ns IS NOT NULL
 UNION ALL SELECT DISTINCT 'host free memory', start_ns, start_ns, d / 1e9, 'GB', NULL FROM used
 UNION ALL SELECT 'engine ' || pid || ' ' || unnest(['running', 'waiting', 'kv cache']), end_ns, end_ns, unnest([a, b, c / 1e4]::DOUBLE[]),
   unnest(['requests', 'requests', '%']), 0 FROM events WHERE name = 'scheduler.schedule';
@@ -92,14 +92,17 @@ only from the moment of the read. no chip times: the recording lacks the end of 
 CREATE VIEW moments AS
 WITH waits AS (
   SELECT part AS what, 'request ' || arrival || ' (' || request || ')' AS track, (end_ns - start_ns) / 1e6 AS ms, median(ms) OVER (PARTITION BY part) AS usual_ms, start_ns, end_ns FROM token_times WHERE part <> 'no chip times' AND end_ns IS NOT NULL),
-late AS (
-  SELECT 'step of trace ' || trace AS what, 'replays' AS track, ms, usual_ms, start_ns, (start_ns + 1e6 * ms)::BIGINT AS end_ns FROM slow_steps() WHERE NOT EXISTS (FROM token_times))
+-- A step lasts until the next one starts, because the time between them is what a user waits for. All
+-- chips of a mesh run the same steps, so one is enough.
+periods AS (
+  SELECT 'step of trace ' || trace AS what, 'replays' AS track, period_ns / 1e6 AS ms, median(ms) OVER (PARTITION BY session, trace) AS usual_ms, start_ns, start_ns + period_ns AS end_ns
+  FROM steps WHERE chip = (SELECT min(chip) FROM steps) AND period_ns IS NOT NULL AND trace IS NOT NULL AND NOT EXISTS (FROM token_times))
 SELECT what, track, round((start_ns - (SELECT started_ns FROM run)) / 1e9, 3) AS at_s, round(ms, 1) AS ms, round(usual_ms, 1) AS usual_ms, start_ns, end_ns
-FROM (FROM waits UNION ALL FROM late) QUALIFY row_number() OVER (PARTITION BY what ORDER BY ms DESC, start_ns) = 1
+FROM (FROM waits UNION ALL FROM periods) QUALIFY row_number() OVER (PARTITION BY what ORDER BY ms DESC, start_ns) = 1
 ORDER BY ms DESC, what LIKE '%+%'; -- a prefill explains the step that it shares with a decode
 COMMENT ON VIEW moments IS
 'Where should I look first?
-Has the longest wait of a request for each reason, or without requests the latest step of each trace. `tt-pilot log` shows
+Has the longest wait of a request for each reason, or without requests the longest step of each trace. `tt-pilot log` shows
 the first row, and `tt-pilot perfetto` opens there.';
 
 -- An op adds its share of the chip when it starts and takes it away when it ends, so ops that overlap add up.

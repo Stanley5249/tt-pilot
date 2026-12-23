@@ -343,7 +343,7 @@ def test_a_flight_opens_at_its_slowest_moment(
     assert perfetto.export(served, file, from_s=0.001, to_s=0.002).view == (1 * MS, 2 * MS)
 
 
-def test_late_steps_are_the_moments_without_requests(process: Process) -> None:
+def test_long_steps_are_the_moments_without_requests(process: Process) -> None:
     process.open_chip()
     process.capture(1, "Op1DeviceOperation")
     for replay in range(1, 12):

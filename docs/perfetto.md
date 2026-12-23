@@ -17,7 +17,7 @@ A part with up to 4 million ops on cores shows each of them. That is a few secon
 
 A longer part becomes an overview. It keeps the requests, engine steps, replays, layers and host events, but replaces the ops with the mean use of each core. The page tells you when this happens. To see the ops of one step, click it in `engine steps` or `replays` and then its link `open_this_part`. You can also read a time on the axis and use `--from` and `--to`. All times count from the start of the flight, here and in `query`.
 
-A whole flight opens at its slowest moment, which is the longest single wait of a request. Without requests it is the step that was latest compared with the usual ones of its trace. `tt-pilot query 42 moments` lists the longest wait for each reason.
+A whole flight opens at its slowest moment, which is the longest single wait of a request. Without requests it is the longest step of a trace, up to the start of the next one. Perfetto selects that moment, so its arrows show, and pins the request to the top. `tt-pilot query 42 moments` lists the longest one for each reason, with the usual length.
 
 ## Tracks
 
@@ -28,7 +28,7 @@ A whole flight opens at its slowest moment, which is the longest single wait of 
 | `host process PID` | [host events](usage.md#host-events) and calls of ops, one track per thread, with the memory and CPU use of the process |
 | `chip N` | replays, ops inside their layers, background ops, missing records, and counters |
 | `chip N Tensix cores` | one track per core: its ops, or its use in an overview |
-| `host` | free memory |
+| `host` | free memory, and what tt-pilot itself takes |
 
 Perfetto adds a number of its own to the name of a group or track. Ignore it.
 
