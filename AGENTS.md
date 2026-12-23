@@ -21,13 +21,9 @@ Use the [`tenstorrent` skill](https://github.com/Stanley5249/tt-skills/blob/main
 - During `0.x`, remove obsolete fallbacks when replacing commands, configuration or saved formats.
 - Test a rule with the synthetic streams in [`conftest.py`](tests/conftest.py), which needs no device.
 
-## Safety
-
-- Ask before downloading model weights or publishing a release.
-- A recording can contain request ids, environment variables and paths. Look through it before sharing.
-
 ## Common mistakes
 
+- A recording can contain request ids, environment variables and paths. Look through it before sharing.
 - tt-metal reads the recorder's variables when a command opens the mesh, from the environment of that command. `client.run` must add them after it knows the worker.
 - DuckDB gives `&`, `|`, `<<` and `>>` the same precedence, so `a >> 5 & 31` needs no parentheses but `a | b << 4` does.
 - Steps with lost records are not `complete`, and busy steps lose more. Take step times from all steps and op costs from `costs()`.
