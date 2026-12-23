@@ -169,7 +169,7 @@ def test_the_timeline_shows_what_nobody_read(process: Process) -> None:
         ("0",)
     ]
     shown = rows(db, f"SELECT ph, name FROM perfetto(0, {50 * MS})")
-    assert ("C", "chip 0 dram read") in shown
+    assert ("C", "dram read") in shown
     assert shown.count(("X", "chip stopped answering")) == 1
 
 

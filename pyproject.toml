@@ -27,7 +27,7 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 # checksum.cpp is a kernel that the warm worker builds on the card.
-source-include = ["src/tt_pilot/*.cpp", "src/tt_pilot/sql/*.sql"]
+source-include = ["src/tt_pilot/*.cpp", "src/tt_pilot/sql/**/*.sql"]
 
 [tool.pyrefly]
 project-includes = ["src", "tests"]

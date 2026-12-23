@@ -13,13 +13,12 @@ import pytest
 from conftest import Op, Process, collect, rows
 
 from tt_pilot import perfetto
-from tt_pilot.cli import main
 from tt_pilot.evidence import open_evidence
 
 MS = 1_000_000
 type Event = dict[str, Any]
 
-SHOWN = {"calls", "clock", "counters", "cores", "events", "firmware", "flows", "ops", "steps", "telemetry", "timeline", "token_times", "unread"}  # fmt: skip
+SHOWN = {"calls", "chip_use", "clock", "counters", "cores", "events", "firmware", "flows", "ops", "steps", "telemetry", "timeline", "token_times", "unread"}  # fmt: skip
 HIDDEN = {
     "arrows": "drawn as arrows",
     "chips": "one moment per chip, before its first row",
@@ -95,22 +94,26 @@ def test_every_table_with_times_is_shown_or_has_a_reason(served: duckdb.DuckDBPy
 
 
 def test_shows_every_row(served: duckdb.DuckDBPyConnection, tmp_path: Path) -> None:
-    events = load(served, tmp_path, from_s=0, to_s=1e6, cores=True)
+    events = load(served, tmp_path, from_s=0, to_s=1e6)
     at = tracks(events)
     slices = Counter(at[e["tid"]][1].split()[0] for e in events if e["ph"] == "X")
     [(host, ops, steps, unread, cores, requests)] = rows(
         served,
         """SELECT (SELECT count(*) FROM events WHERE name <> 'process') + (SELECT count(*) FROM calls), (SELECT count(*) FROM ops),
         (SELECT count(*) FROM steps), (SELECT count(*) FROM unread), (SELECT count(*) FROM cores),
-        (SELECT count(*) FROM token_times)""",
+        (SELECT count(*) + count(DISTINCT request) FROM token_times)""",
     )
     assert slices["thread"] == host
     assert slices["ops"] + slices["background"] == ops == 9
-    assert slices["traces"] == steps == 4
-    assert slices["unread"] == unread
+    assert slices["replays"] == steps == 4
+    assert slices["missing"] == unread
     assert slices["core"] == cores == 18
-    assert slices["request"] == requests
-    values = rows(served, "SELECT count(*) FROM counters WHERE value IS NOT NULL")
+    assert slices["request"] == requests  # each request holds its parts
+    assert slices["engine"] == 2
+    query = (
+        "SELECT count(*) + (SELECT count(*) FROM chip_use) FROM counters WHERE value IS NOT NULL"
+    )
+    values = rows(served, query)
     assert [(sum(e["ph"] == "C" for e in events),)] == values
 
 
@@ -152,13 +155,37 @@ def test_a_step_with_other_prompts_shows_both_parts(process: Process) -> None:
     db = open_evidence(collect(process))
     shown = f"SELECT name, (start_ns - {10 * MS}) / 1e3, (end_ns - {10 * MS}) / 1e3 FROM timeline"
     assert rows(db, f"{shown} WHERE owner LIKE 'engine%' AND start_ns > {3 * MS} ORDER BY ALL") == [
-        ("decode + prefill of others", 0.5, 1000.9),
-        ("trace 0", 1000.0, 1000.9),
+        ("decode + prefill chunk", 0.5, 1000.9),
+        ("decode + prefill chunk", 0.5, 1000.9),  # the engine step
+        ("replay of trace 0", 1000.0, 1000.9),
         ("untraced ops", 0.501, 1.2),
         ("wait for read", 1000.9, 31000.0),
     ]
     errors = "SELECT DISTINCT error_ns > 0 FROM token_times WHERE step = 2"
     assert rows(db, errors) == [(True,)]  # the ends of a part come from a chip
+
+
+def test_a_request_that_lost_its_place_shows_it(process: Process) -> None:
+    process.open_chip()
+    process.capture(1, "PromptDeviceOperation")
+    process.event("request.scheduled", 1 * MS, args=(0, 10, 0, 10), text="a")
+    process.event("request.preempted", 15 * MS, text="a")
+    process.event("request.scheduled", 18 * MS, args=(0, 10, 0, 11), text="a")
+    for step, (at, text) in enumerate([(10, "0:0-10"), (20, "0:0-10"), (30, "0:10-11")], 1):
+        process.event("model.execute", at * MS, (at + 3) * MS, (step, 0, 1, 10), text=text)
+        process.replay([Op(1, (at + 2) * MS, MS, replay=step)])
+        process.event("runner.read_tokens", (at + 4) * MS, (at + 5) * MS, (step,))
+    parts = "SELECT part, (start_ns / 1e6)::INT FROM token_times ORDER BY start_ns"
+    assert rows(open_evidence(collect(process)), parts) == [
+        ("wait for step", 1),
+        ("prefill", 12),
+        ("wait for read", 13),
+        ("preempted", 15),
+        ("prefill", 22),
+        ("wait for step", 23),
+        ("prefill", 32),
+        ("wait for read", 33),
+    ]
 
 
 def test_times_match_the_recording(served: duckdb.DuckDBPyConnection, tmp_path: Path) -> None:
@@ -169,7 +196,9 @@ def test_times_match_the_recording(served: duckdb.DuckDBPyConnection, tmp_path: 
     expected = sorted(
         rows(
             served,
-            f"SELECT owner, track, name, (start_ns - {zero}) / 1e3, (coalesce(end_ns, start_ns) - start_ns) / 1e3 FROM timeline",
+            f"""SELECT owner, track, name, (start_ns - {zero}) / 1e3, (coalesce(end_ns, start_ns) - start_ns) / 1e3 FROM timeline
+            UNION ALL SELECT 'chip ' || chip || ' Tensix cores', 'core ' || x || ',' || y, label, (start_ns - {zero}) / 1e3, (end_ns - start_ns) / 1e3
+            FROM core_times(0, 1e18::BIGINT)""",
         )
     )
     assert [row[:3] for row in shown] == [row[:3] for row in expected]
@@ -197,10 +226,12 @@ def test_arrows_lead_from_the_schedule_to_the_chip_and_the_token(
     assert len(starts) == len(ends)
     found = Counter((s["name"], at[ends[s["id"]]["tid"]]) for s in starts)
     assert found == {
-        ("schedule", ("process 4242", "thread 1")): 2,
-        ("submit", ("chip 0", "traces")): 2,
-        ("submit", ("chip 1", "traces")): 2,
+        ("schedule", ("host process 4242", "thread 1")): 2,
+        ("submit", ("chip 0", "replays")): 2,
+        ("submit", ("chip 1", "replays")): 2,
         ("send", ("chip 0", "ops")): 1,
+        ("last core", ("chip 0 Tensix cores", "core 0,0")): 5,
+        ("last core", ("chip 1 Tensix cores", "core 0,0")): 4,
         ("token", ("engine 4242", "request 1 (a)")): 2,
     }
     for start in starts:
@@ -218,7 +249,41 @@ def test_arrows_lead_from_the_schedule_to_the_chip_and_the_token(
 def test_window_leaves_out_the_rest(served: duckdb.DuckDBPyConnection, tmp_path: Path) -> None:
     events = load(served, tmp_path, from_s=0.0195, to_s=0.0205)
     at = tracks(events)
-    assert {e["args"]["replay"] for e in events if at.get(e["tid"], "")[1:] == ("traces",) and e["ph"] == "X"} == {2}  # fmt: skip
+    assert {e["args"]["replay"] for e in events if at.get(e["tid"], "")[1:] == ("replays",) and e["ph"] == "X"} == {2}  # fmt: skip
+
+
+def test_slices_are_cut_at_the_ends_of_the_part(
+    served: duckdb.DuckDBPyConnection, tmp_path: Path
+) -> None:
+    events = load(served, tmp_path, from_s=0.004, to_s=0.0195)
+    ends = [(e["ts"], e["ts"] + e["dur"]) for e in events if e["ph"] == "X"]
+    assert min(start for start, _ in ends) == 4000
+    assert max(end for _, end in ends) == 19500
+    [request] = [e for e in events if e["name"].startswith("TTFT")]
+    assert request["args"]["ttft_ms"] == 8.0  # from all of the request
+
+
+def test_ops_of_a_layer_lie_inside_it(process: Process) -> None:
+    process.open_chip()
+    for program, layer in ((1, 0), (2, 0), (3, 1)):
+        process.event("scope", program * 100, program * 100 + 50, text=f"layer {layer}")
+        process.capture(program, "MatmulDeviceOperation", at=program * 100 + 10)
+    for replay in (1, 2):
+        process.replay([Op(p, replay * MS + p * 1000, 900, replay=replay) for p in (1, 2, 3)])
+    db = open_evidence(collect(process))
+    layers = f"""SELECT name, start_ns % {MS}, end_ns % {MS}, (detail->>'ops')::INT FROM timeline
+        WHERE track = 'ops' AND name LIKE 'layer%' ORDER BY start_ns"""
+    assert rows(db, layers) == [("layer 0", 1000, 2900, 2), ("layer 1", 3000, 3900, 1)] * 2
+
+
+def test_use_of_a_chip_adds_ops_that_overlap(process: Process) -> None:
+    process.open_chip()
+    for program in (1, 2):
+        process.capture(program, "MatmulDeviceOperation")
+    process.replay([Op(1, 1000, 1000), Op(2, 1500, 1000)])
+    use = "SELECT start_ns, value FROM chip_use WHERE counter = 'Tensix cores in use' ORDER BY 1"
+    shown = rows(open_evidence(collect(process)), use)
+    assert shown == [(1000, 100), (1500, 200), (2000, 100), (2500, 0)]
 
 
 def test_a_step_without_an_end_still_shows(process: Process, tmp_path: Path) -> None:
@@ -228,22 +293,43 @@ def test_a_step_without_an_end_still_shows(process: Process, tmp_path: Path) -> 
     process.replay([Op(1, 20_000, 500, replay=2)], records=5, read=False)
     db = open_evidence(collect(process))
     events = load(db, tmp_path)
-    assert sum(e["name"] == "trace 0" for e in events) == 2
+    assert sum(e["name"] == "replay of trace 0" for e in events) == 2
+
+
+def test_a_part_with_too_many_ops_becomes_an_overview(
+    process: Process, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process.open_chip()
+    for program in (1, 2):
+        process.event("scope", program * 100, program * 100 + 50, text="layer 0")
+        process.capture(program, "MatmulDeviceOperation", at=program * 100 + 10)
+    process.replay([Op(1, 1 * MS, 1 * MS), Op(2, 3 * MS, 1 * MS)])
+    monkeypatch.setattr(perfetto, "MOST", 1)
+    file = tmp_path / perfetto.TRACE
+    db = open_evidence(collect(process))
+    trace = perfetto.export(db, file, from_s=0.001, to_s=0.005)
+    assert trace.left_out == 4  # both on two cores
+    assert trace.tables == {"cores_overview": "Tensix cores", "layers": "Layers"}
+    events = json.loads(gzip.decompress(file.read_bytes()))
+    names = {e["name"] for e in events if e["ph"] == "X"}
+    assert names == {"replay of trace 0", "layer 0"}
+    assert sum(e["name"] == "core 0,0 in use" for e in events) == 2000
+    use = f"SELECT x, in_use_pct FROM core_use({1 * MS}, {5 * MS}, parts := 2) ORDER BY ALL"
+    assert rows(db, use) == [(0, 50), (0, 50), (1, 50), (1, 50)]
 
 
 def test_serves_a_page_with_the_trace_only_to_this_machine(tmp_path: Path) -> None:
     (tmp_path / perfetto.TRACE).write_bytes(b"trace")
-    with perfetto.server(tmp_path, "a <run>", port=0) as server:
+    trace = perfetto.Exported({"requests": "Requests"}, view=(5, 9), left_out=0)
+    with perfetto.server(tmp_path, "a <run>", trace, port=0) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         host, port = server.server_address[:2]
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as answer:
-            assert "<title>a &lt;run&gt;</title>" in answer.read().decode()
+            page = answer.read().decode()
+        assert "<title>a &lt;run&gt;</title>" in page
+        assert page.count("RunQueryAndShowTab") == 1
+        assert "&visStart=5&visEnd=9" in page
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/{perfetto.TRACE}") as answer:
             assert answer.read() == b"trace"
         server.shutdown()
     assert host == "127.0.0.1"
-
-
-def test_cores_of_a_whole_recording_are_refused(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["perfetto", "--cores"]) == 2
-    assert "--to" in capsys.readouterr().err

@@ -45,11 +45,11 @@ SELECT pid, opening, chip, replay, program, min(segment) AS segment, min(start) 
   sum(COLUMNS('^(cycles|fpu|sfpu|unpacker|packer|noc_read|noc_write|n?c?b?risc.*)$'))::BIGINT AS '\0'
 FROM cores GROUP BY ALL;
 
--- The path of named scopes around each captured call.
+-- The path of named scopes around each call.
 CREATE TABLE scopes AS
 SELECT c.pid, c.program, string_agg(s.text, '/' ORDER BY s.start_ns, s.end_ns DESC) AS scope
 FROM calls c JOIN events s ON s.name = 'scope' AND s.pid = c.pid AND s.thread = c.thread AND c.start_ns BETWEEN s.start_ns AND s.end_ns
-WHERE c.trace IS NOT NULL GROUP BY c.pid, c.program;
+GROUP BY c.pid, c.program;
 
 -- own_ns is how far an op moved the chip's finish line and gap_ns the idle time before it, so both add up to a step even
 -- when ops overlap. An op under four later ones is a background op, such as a prefetcher, and owns no time. A segment is

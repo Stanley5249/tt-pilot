@@ -318,23 +318,21 @@ def _query(args: argparse.Namespace) -> int:
 
 
 def _perfetto(args: argparse.Namespace) -> int:
-    if args.cores and args.to is None:
-        raise LookupError(
-            "--cores needs --to, because a browser cannot hold the cores of a whole recording"
-        )
     recording = Recording.find(args.recording)
     with tempfile.TemporaryDirectory() as folder:
         db = open_evidence(recording)
-        perfetto.export(
-            db,
-            Path(folder) / perfetto.TRACE,
-            from_s=getattr(args, "from"),
-            to_s=args.to,
-            cores=args.cores,
+        trace = perfetto.export(
+            db, Path(folder) / perfetto.TRACE, from_s=getattr(args, "from"), to_s=args.to
         )
         db.close()
-        with perfetto.server(Path(folder), recording.path.name) as server:
+        with perfetto.server(Path(folder), recording.path.name, trace) as server:
             print(f"http://127.0.0.1:{perfetto.PORT}", flush=True)
+            if trace.left_out:
+                print(
+                    f"tt-pilot: this is an overview, because Perfetto opens {trace.left_out / 1e6:.0f} million ops on cores too slowly. "
+                    "Pick a shorter time with --from and --to to see each op",
+                    file=sys.stderr,
+                )
             print("tt-pilot: press Ctrl-C when the page has loaded", file=sys.stderr, flush=True)
             with contextlib.suppress(KeyboardInterrupt):
                 server.serve_forever()
@@ -541,7 +539,6 @@ def _parser() -> argparse.ArgumentParser:
         "--from", type=float, metavar="S", help="start, in seconds after the first event"
     )
     sub.add_argument("--to", type=float, metavar="S", help="end, in seconds after the first event")
-    sub.add_argument("--cores", action="store_true", help="also show each core, for a short time")
     sub.set_defaults(action=_perfetto)
 
     sub = commands.add_parser("stop", help="close the card")
