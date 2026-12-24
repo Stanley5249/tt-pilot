@@ -33,21 +33,20 @@ The eight runs took 63 seconds, including the first one, which loads the model a
 
 ## Install
 
-On Linux with Python 3.12 or 3.13, add the [release wheel][release] to the same environment as your workload, TTNN and PyTorch. The CLI starts the worker with its own Python interpreter. Run `pixi run tt-pilot` from your project or use `uv run tt-pilot` in a uv project.
+On Linux with Python 3.12 or 3.13, add tt-pilot to the same environment as your workload, TTNN and PyTorch. The CLI starts the worker with its own Python interpreter. Run `pixi run tt-pilot` from your project or use `uv run tt-pilot` in a uv project.
 
 For Pixi, add one dependency to your project's `pyproject.toml`.
 
 ```toml
 [tool.pixi.pypi-dependencies]
-tt-pilot = { url = "https://github.com/Stanley5249/tt-pilot/releases/download/v0.2.0/tt_pilot-0.2.0-py3-none-any.whl" }
+tt-pilot = { git = "https://github.com/Stanley5249/tt-pilot" }
 ```
 
-Run `pixi install` and check `pixi run tt-pilot --help`. Commit the manifest and lockfile together. The wheel includes dependencies for [timeout diagnostics](docs/usage.md#what-to-trust). Keep any version pins your TTNN build needs for tt-triage.
+Run `pixi install` and check `pixi run tt-pilot --help`. Commit the manifest and lockfile together, because the lockfile keeps the commit that you installed. `pixi update tt-pilot` moves to the newest one. tt-pilot brings the dependencies for [timeout diagnostics](docs/usage.md#what-to-trust). Keep any version pins your TTNN build needs for tt-triage.
 
 [models]: https://github.com/Stanley5249/tt-models
 [decode]: https://github.com/Stanley5249/tt-models/blob/main/scripts/bench/decode.py
 [gemma]: https://github.com/Stanley5249/tt-models/blob/main/README.md#quick-start
-[release]: https://github.com/Stanley5249/tt-pilot/releases/tag/v0.2.0
 
 ## Try your own workload
 
