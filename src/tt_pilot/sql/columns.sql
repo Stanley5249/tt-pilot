@@ -25,7 +25,7 @@ INSERT INTO columns (name, meaning) VALUES
   ('slot', 'Row of the request in the engine''s batch.'),
   ('variant', 'Variant that the warm worker ran, NULL outside compare.'),
   ('round', 'Round of the comparison.'),
-  ('phase', 'Part that the workload named with tt_pilot.phase, or `recording` for all of it.'),
+  ('phase', 'Part that the workload named with a `tt-pilot.phase` event, or `recording` for all of it.'),
   ('what', 'What the row adds up or found: the group of ops that `per` asked for, or the wait of a moment.'),
   ('reason', 'Why the row''s time has no records or values.'),
   ('label', 'Name of the op. A generic op takes the name of its compute kernel.'),

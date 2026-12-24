@@ -126,16 +126,9 @@ This excerpt compares Gemma 4 decode with an unchanged copy (`same`) and with a 
 - Each variant is compared with the base runs around its own, so `base_us` can differ between variants.
 - Read both chips. A chip that gets slower makes the other one wait, and that wait shows in another program.
 
-Name the parts of a benchmark, so the table can tell a prefill trace from a decode trace:
+Name the parts of a benchmark, so the table can tell a prefill trace from a decode trace. A part is a [span](#name-parts-of-a-model) with the name `tt-pilot.phase`.
 
-```python
-from tt_pilot import phase
-
-with phase("decode"):
-    ...  # replay the trace
-```
-
-`trace` then counts the traces of that phase in the order in which they first ran. Without names, it counts those of the whole run. `run` and `compare` provide `tt_pilot` to the script. A script that also runs without them needs tt-pilot as a dependency of its project, and `phase` does nothing there.
+`trace` then counts the traces of that phase in the order in which they first ran. Without names, it counts those of the whole run.
 
 `compare` also lists what it could not compare, and why. `--json` has the same list in `withheld`. It does not mean "no change":
 
@@ -312,16 +305,16 @@ The kernels of a core share the ten numbers, so give each place its own. `query 
 
 ### Name parts of a model
 
-A `scope` event groups the ops enqueued inside it, also in every later replay of a trace captured there. `costs(per := 'scope')` then ranks layers.
+A `scope` event groups the ops enqueued inside it, also in every later replay of a trace captured there. `costs(per := 'scope')` then ranks layers. Scopes can be nested.
 
 ```python
-from tt_pilot import scope
-
-with scope("layer 3"):
-    ...  # enqueue or capture its ops
+if (recorder := getattr(ttnn._ttnn, "flight_recorder", None)) and recorder.enabled():
+    began = recorder.now_ns()
+    ...  # enqueue or capture the ops of layer 3
+    recorder.span("scope", began, recorder.now_ns(), text="layer 3")
 ```
 
-A model that must not depend on tt-pilot can write the same event with `ttnn._ttnn.flight_recorder.span`.
+tt-models has this as a [context manager](https://github.com/Stanley5249/tt-models/blob/main/src/tt_models/common/timeline.py) to copy.
 
 A process without TTNN, such as a load generator, can append JSON lines to `<pid>/events.jsonl` in the same directory. Use `time.monotonic_ns()` for the times.
 
@@ -370,12 +363,7 @@ tt-pilot query 42 "SELECT label, avg(ns) FROM ops WHERE scope LIKE 'layer 3%' GR
 tt-pilot query 42 "DESCRIBE ops"
 ```
 
-```python
-from tt_pilot.evidence import open_recording
-
-with open_recording("server") as db:
-    slow = db.execute("SELECT * FROM replays WHERE ns > 12e6").fetchall()
-```
+In a script, run `tt-pilot query 42 --json "SELECT ..."` and parse its output.
 
 ### What limits an op
 

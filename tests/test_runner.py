@@ -11,11 +11,10 @@ import sys
 import threading
 from collections.abc import Iterator
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
-from tt_pilot import cli, client, deadline, decide, hang, kernels, phase, scope
+from tt_pilot import cli, client, deadline, decide, hang, kernels
 from tt_pilot.compare import Case, Comparison
 from tt_pilot.cores import leave_step_core, step_core
 from tt_pilot.interpreter import Interpreter
@@ -387,24 +386,6 @@ def test_every_variant_needs_a_name_of_its_own(checkout: Path):
         with pytest.raises(EditError, match="name of its own"):
             comparison.go([Variant(name) for name in names], rounds=1)
         comparison.close()
-
-
-def test_names_are_spans_of_the_recorder(monkeypatch: pytest.MonkeyPatch):
-    with phase("without ttnn"):
-        pass
-    spans: list[tuple[object, ...]] = []
-
-    def span(name: str, began: int, ended: int, *, text: str) -> None:
-        spans.append((name, began, ended, text))
-
-    recorder = SimpleNamespace(enabled=lambda: True, now_ns=lambda: 5, span=span)
-    ttnn = SimpleNamespace(_ttnn=SimpleNamespace(flight_recorder=recorder))
-    monkeypatch.setitem(sys.modules, "ttnn", ttnn)
-    with phase("decode"):
-        pass
-    with scope("layer 3"):
-        pass
-    assert spans == [("tt-pilot.phase", 5, 5, "decode"), ("scope", 5, 5, "layer 3")]
 
 
 # -- the interpreter -------------------------------------------------------------------

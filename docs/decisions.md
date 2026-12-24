@@ -16,6 +16,8 @@ tt-pilot used to be a dependency of each project, because the worker ran with th
 
 The command line now starts the worker with the workload's Python, so one installation serves every project. The price is that a project cannot pin a version.
 
+A project shares only data with tt-pilot: the report file, the names of host events and the files of a recording. We removed the functions that a workload could import. An import would make tt-pilot a dependency again, and no project used them.
+
 ## Leave performance decisions to the reader
 
 Omit performance labels from both the terminal and JSON output of `compare`. Show timings, run counts and differences in the terminal. Report failures, missing measurements and whether the reported outputs match. People and agents decide whether a change helps their workload.
@@ -42,7 +44,7 @@ A heuristic must follow these rules:
 
 ## Validate reports at the boundary
 
-Keep the benchmark writer small so applications can report results without importing tt-pilot. Check the structure when tt-pilot reads a report. Prefer Pydantic when a complex structure needs validation or several readers and writers repeat the same conversion logic. Keep simple internal messages in their existing form. The timeout script runs inside tt-triage and must use only the standard library.
+Keep the format of a report small enough to write by hand, because a benchmark cannot import tt-pilot. Check the structure when tt-pilot reads a report. Prefer Pydantic when a complex structure needs validation or several readers and writers repeat the same conversion logic. Keep simple internal messages in their existing form. The timeout script runs inside tt-triage and must use only the standard library.
 
 ## One tool instead of three
 
@@ -62,7 +64,7 @@ When recording required a separate command, we often missed the run that first s
 
 A server with Inkling 2 Mini takes 2.5% longer, and two thirds of that go away when nobody reads chip 1. We tried reads of 1 KiB and 4 KiB instead of one large read per core. They took as long or longer, and at 1 KiB half of the records were lost. Pauses between reads of 4 KiB brought the cost down to 1.7%, which is not worth a second setting to tune.
 
-The price is disk: about 5 MB/s with Gemma 4. A recording keeps its newest 2 GB, and only the last five stay.
+The price is disk: about 5 MB/s with Gemma 4. A recording keeps its newest 2 GB, and a flight that nobody opens goes after three days.
 
 ## Compare recordings of servers without a rule
 

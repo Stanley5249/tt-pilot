@@ -7,8 +7,6 @@ from typing import Any
 
 import duckdb
 
-from tt_pilot import PHASE
-
 FEWEST_BASES = 2  # runs of the base, so that the table shows how much they differ
 
 type Side = list[dict[str, float | None]]
@@ -86,7 +84,7 @@ def _rounded(value: float | None) -> float | None:
 
 # The host's events always arrive, so they say which replay is which, whatever the recorder read of it. Traces are
 # captured again in every command, so each gets a number in the order of its first replay in the phase.
-SENT = f"""
+SENT = """
 CREATE TEMP TABLE sent AS
 WITH command AS (
   SELECT pid, start_ns, end_ns, text->>'variant' AS variant, (text->>'round')::INTEGER AS round
@@ -97,7 +95,7 @@ submitted AS (
 named AS (
   SELECT s.*, r.a AS trace, if(s.start_ns < p.end_ns, p.text, '') AS phase FROM submitted s
   ASOF JOIN (FROM events WHERE name = 'trace.replay') r ON r.pid = s.pid AND r.thread = s.thread AND r.start_ns <= s.start_ns
-  ASOF LEFT JOIN (FROM events WHERE name = '{PHASE}') p ON p.pid = s.pid AND p.start_ns <= s.start_ns),
+  ASOF LEFT JOIN (FROM events WHERE name = 'tt-pilot.phase') p ON p.pid = s.pid AND p.start_ns <= s.start_ns),
 placed AS (
   SELECT * REPLACE (coalesce(phase, '') AS phase), row_number() OVER (PARTITION BY variant, round, coalesce(phase, '') ORDER BY start_ns) AS position
   FROM named),
