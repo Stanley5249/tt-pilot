@@ -7,7 +7,7 @@ tt-pilot perfetto                              # the latest flight
 tt-pilot perfetto 42 --from 31.4 --to 32.6     # a part, in seconds of the flight
 ```
 
-The command prints a link such as `http://127.0.0.1:9002/42`. The page opens the flight in [Perfetto](https://ui.perfetto.dev) inside your browser and does not upload it. The link works as long as the flight exists, and `All flights` leads to the list.
+The command prints a link such as `http://127.0.0.1:9002/42`. The page opens the flight in [Perfetto](https://ui.perfetto.dev) inside your browser and does not upload it. The link works as long as the flight exists. `http://127.0.0.1:9002` lists all flights and opens each in a new tab.
 
 If your browser runs on another machine, forward the port first. Any free local port works, such as `ssh -L 49002:127.0.0.1:9002 HOST` and then `http://127.0.0.1:49002`.
 
@@ -21,16 +21,17 @@ A whole flight opens at its slowest moment, which is the longest single wait of 
 
 ## Tracks
 
+`flight` shows the command, from its start to its end. It holds these groups:
+
 | Group | Tracks |
 | --- | --- |
-| `flight` | the command, from its start to its end |
 | `engine PID` | engine steps, one track per request in the order of arrival, and the scheduler's counters |
-| `host process PID` | [host events](usage.md#host-events) and calls of ops, one track per thread, with the memory and CPU use of the process |
+| `host process PID` | [host events](usage.md#host-events) and calls of ops, `main thread` first, with the memory and CPU use of the process |
 | `chip N` | replays, ops inside their layers, background ops, missing records, and counters |
 | `chip N Tensix cores` | one track per core: its ops, or its use in an overview |
 | `host` | free memory, and what tt-pilot itself takes |
 
-Perfetto adds a number of its own to the name of a group or track. Ignore it.
+A PID tells two processes apart. The number of a chip is the one that TTNN uses, and `core 3,5` is the core in column 3 and row 5. Point at the name of a track and click its `?` to read what it shows.
 
 Click the arrow beside a group to open or close it. Zoom with Ctrl and the mouse wheel or with `W` and `S`, and move with `A` and `D`. Click a slice to see its details, and press `F` to zoom to it. A narrow slice shows only the first letters of its name, so zoom in to read it.
 
@@ -66,7 +67,8 @@ The tabs at the bottom are statistics of what the page shows. In `Requests` and 
 | Waits | What did all requests together wait for? |
 | Engine steps | How long do steps with and without a prefill chunk take, and did the chips work or wait during them? |
 | Host | What did the host spend its time on? `own_ms` leaves out the events inside an event. |
-| Layers | Which layer takes the most time on the chip? `idle_before_us` is the idle time of the chip before its ops, for one run of the layer. |
+| Layers | Which layer takes the most time on the chip? `median_idle_before_us` is the idle time of the chip before its ops, for one run of the layer. |
+| Replays | How long does a step of a trace take on the chip, and how long does the chip wait for the host before it? |
 | Ops | Which op takes the most time, on how many cores, and [what limits it](usage.md#what-limits-an-op)? |
 | Tensix cores | Which cores are busy, and which are idle? |
 
@@ -78,7 +80,7 @@ The box at the top runs SQL on the same data. Empty it, type `:`, and then the q
 
 ## Follow an op to its cores
 
-The `ops` track of a chip has two rows. The upper one shows layers and the lower one shows ops, which are often too short to see until you zoom in. Click an op. Its details name the tensors, the kernels, the number of cores and [what limited it](usage.md#what-limits-an-op). `own_us` is how far the op moved the end of the step, and `idle_before_us` is the idle time before it. An arrow named `last core` leads to the core that finished last. That core decided when the op ended, so compare it with the other cores of the op.
+The `ops` track of a chip has two rows. The upper one shows layers and the lower one shows ops, which are often too short to see until you zoom in. Click an op. Its details name the tensors, the kernels, the number of cores and [what limited it](usage.md#what-limits-an-op). `own_us` is how far the op moved the end of the step, and `idle_before_us` is the idle time before it. An arrow leads to the core that finished last. That core decided when the op ended, so compare it with the other cores of the op.
 
 The details of a core slice are in cycles of the chip clock, which is about 1000 cycles per microsecond on Wormhole:
 
@@ -96,15 +98,16 @@ The recorder knows how long each kernel ran but not when, so these numbers have 
 
 ## Arrows
 
-An arrow shows which work caused which. Click a slice to see its arrows.
+An arrow shows which work caused which. Click a slice to see its arrows. Perfetto does not show their names, but the view `arrows` of `query` has them.
 
-| Arrow       | From                                  | To                                  |
-| ----------- | ------------------------------------- | ----------------------------------- |
-| `schedule`  | `scheduler.schedule`                  | `model.execute` of the step it made |
-| `submit`    | `trace.submit` inside `model.execute` | the replay on each chip             |
-| `send`      | the call of an op outside a trace     | the op on each chip                 |
-| `token`     | `model.execute`                       | the requests in the step            |
-| `last core` | an op                                 | the core that finished it           |
+| Arrow       | From                                  | To                                     |
+| ----------- | ------------------------------------- | -------------------------------------- |
+| `schedule`  | `scheduler.schedule`                  | `model.execute` of the step it made    |
+| `submit`    | `trace.submit` inside `model.execute` | the replay on each chip                |
+| `send`      | the call of an op outside a trace     | the op on each chip                    |
+| `token`     | `model.execute`                       | the requests in the step               |
+| `read`      | `wait for read`                       | the `runner.read_tokens` that ended it |
+| `last core` | an op                                 | the core that finished it              |
 
 ## Counters
 
@@ -119,18 +122,43 @@ A counter shares the time with the op above it. That alone does not prove that t
 A long `prefill` or `decode` only says that the step had not ended. `chip_busy_pct` in `Engine steps` is the share of the step in which the chips ran ops. The details of a single step have it too.
 
 - Near 100, the chips limit the step. Continue with `Layers` and `Ops`.
-- Much lower, the chips waited for the host. Continue with `Host` and the `host process` track.
+- Much lower, the chips waited for the host. On the track `replays`, this time is named `wait for host`. Continue with `Host` and the `host process` track.
 
 A common case is `op.build` at the top of `Host`. The host built the program of an op because the server had not run it with these shapes before. The result stays in memory, so the next step with the same shapes is fast. Open a later part and check that its steps have no `op.build`. If users see it, add the shapes to the warm-up of the server.
 
-## An example
+## Examples
 
-Four people chat with a model, and one of them sees the text stop for a third of a second.
+These come from real flights.
 
-1. Open the tab `Longest waits`. Long prefill chunks come first, which is normal. Below them is a `wait for read` of 345 ms. Click its `id`, and press `F`.
-2. The slice sits right after a step. The token was ready on the chip, and nobody collected it for 345 ms.
-3. Look at the `host process` below the requests, at the same time. `model.execute` fills the wait. Click it. Its `step` is one higher, so the engine was sending the next step. That step holds a prefill chunk, and its ops are not in a trace, so the host sends them one by one.
+### A token that came late
+
+Four people chat with a model, and one of them sees the text stop for a quarter of a second.
+
+1. `Waits` lists a `wait for read` of 248 ms, while the mean is 3.6 ms. Find that row in `Longest waits`, click its `id` and press `F`.
+2. The chips had finished the step, but nobody collected the token. Follow the arrow to `runner.read_tokens` on the host thread.
+3. `model.execute` fills the time before it. Its `step` is one higher, so the engine was sending the next step. That step holds a prefill chunk, and its ops are not in a trace, so the host sends them one by one.
 4. The token waited for the host to send the prefill of somebody else. A faster chip would not have helped.
+
+### A cached prompt that was computed again
+
+A user sends the same long prompt twice. The second answer still takes 18 s to start.
+
+1. The flight opens at this wait. In `Requests`, the second request has 32,704 of its 32,768 `prompt_tokens` in `cached_tokens`.
+2. Click the step in `engine steps`. Its `prefill_tokens` is 64, but its `ops` is 245,090. A normal step has about 1,000.
+3. The cache worked for the scheduler, but the model computed the whole prompt again.
+
+### A step that the host slows down
+
+A benchmark runs one trace again and again, and `Ops` shows nothing unusual.
+
+1. `Replays` has the median time that the chip waited for the host: 2.9 ms for each step of 50 ms, and 12.3 ms in the worst case.
+2. On the track `replays`, `wait for host` fills that time. No op can win it back, so look at what the script does between two steps.
+
+### A step that is slower than its math
+
+1. Two versions of a model have the same `total_ms` in `Ops`, but `Replays` shows 0.90 ms and 0.94 ms.
+2. `median_idle_before_us` of one op is 0.46 in the fast version and more than 2 in the slow one. The chip waits before the op starts.
+3. `tt-pilot query 42 "gaps()"` lists what the dispatcher had to send in that time. Here it was a kernel of 32 KB, which did not fit beside the others and was sent in every step.
 
 ## What to trust
 

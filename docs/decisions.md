@@ -224,9 +224,11 @@ An earlier version had 17 commands. `gains`, `explain`, `layers`, `ops` and `gap
 
 ## Show the timeline in Perfetto
 
-We wanted to follow one slow token from its request to the cores. Perfetto already draws nested slices, counters and arrows, and it accepts a file from a page that holds it in a frame. So `tt-pilot perfetto` is one SQL macro and one page of a small server. A link with the address of the file was shorter, but Perfetto reads local files only from port 9001, so it failed behind a forwarded port.
+We wanted to follow one slow token from its request to the cores. Perfetto already draws nested slices, counters and arrows, and it accepts a file from a page that holds it in a frame. So `tt-pilot perfetto` is one SQL macro and one page of a small server. The page is only a frame, because a bar of our own above Perfetto looked like a second program. A link with the address of the file needs no frame, but Perfetto reads local files only from port 9001, and Chrome asks for a permission first, so it failed behind a forwarded port.
 
 We gave up control of the view. Perfetto chooses the direction of an arrow, and it cannot compare two recordings side by side or draw a map of the chip. A plugin could, but Perfetto loads only the plugins that it was built with, so we would have to host a fork. A separate page of our own can draw the map later.
+
+We first wrote the JSON format, which is easy to read. Perfetto adds the number of a process or thread to every name in it, so a chip was `chip 0 1000001`. Its [own format](../src/tt_pilot/sql/protobuf.sql) shows names as they are, and gives a track its help text, unit and place. The price is an empty minimap at the top, because Perfetto draws it only for processes.
 
 The statistics are queries that Perfetto runs on what it shows, through its documented startup commands. We first thought that a browser could not hold every op on every core. It can, but it needs about 1 GB and several seconds for each million, so a long recording becomes an overview.
 
@@ -248,7 +250,7 @@ One benchmark read notes from an earlier comparison, changing the work it measur
 
 ## Number every command
 
-Recordings used to live in `artifacts/recordings` of each project, with a time and an optional name. Three projects needed links, ignore rules and a cleaner for that folder, and a question about yesterday started with a search for the right path. Now each command of a user is a flight with a number, in one folder for the machine. The number is short enough to type and works from any project.
+Recordings used to live in `artifacts/recordings` of each project, with a time and an optional name. Three projects needed links, ignore rules and a cleaner for that folder, and a question about yesterday started with a search for the right path. Now each command of a user is a flight with a number, in one folder for the machine. The number is short enough to type and works from any project. A folder for each project would only make the path longer, and the page can list one project alone.
 
 The worker's recording used to hold all its commands, so a query about one of them had to filter by time. The collector now moves the finished files to the flight when the command ends. A file belongs to one flight, so nothing needs a filter, but each command waits about 0.7 s until its last records arrived. Counters that go on from an earlier flight are the exception: the SQL subtracts their first value.
 
