@@ -166,7 +166,7 @@ Give each case a unique name and use the same inputs and step count across varia
 - **Hangs.** On TTNN builds with dispatch timeout support, a program whose cores make no progress for 10 s counts as hung. Set another limit with `TT_PILOT_HANG=3`, or `0` for none. tt-metal then runs tt-triage while the cores still wait, the command ends, and `tt-pilot` prints where the cores wait, by kernel, RISC-V and source line, and which circular buffers hold pages:
 
   ```text
-  tt-pilot: a program hung, see /run/user/1000/tt-pilot/hang/report.json, so the next command gets a new process
+  tt-pilot: a program hung, see /home/me/.local/state/tt-pilot/flights/42/hang/report.json, so the next command gets a new process
   running: op 8 GenericOpDeviceOperation on 16 cores
   where the cores wait:
     sum_add_compute trisc0, 16 cores: model/try1/src/.../kernels/sum_add_compute.cpp:12 in cb_wait_front
@@ -289,6 +289,8 @@ tt-pilot record -- vllm serve MODEL
 Ask questions from another terminal while it runs. A live run is folded in memory each time, so questions take longer than after the run.
 
 `requests` splits each request's latency into queue, prefill, decode and the time that its decode waited for other prompts. It needs a server that records [request events](#host-events).
+
+The recorder takes some DRAM of each chip. If a server that fills the memory stops with an allocation error under `record`, start it with a shorter `--max-model-len`.
 
 `requests.ttft_ms` runs from scheduler arrival to the first token-ready event. It excludes the network and any front-end queue before the scheduler. `decode_ms` runs from the first to the last observed token readiness. The query prefers the end of `runner.read_tokens` and falls back to the latest sample or model completion for that step. For client latency, measure the request at the client.
 
@@ -454,7 +456,7 @@ Read `whole` first. A server window ends at warm-up completion, falling back to 
 
 ### Timeline
 
-`tt-pilot perfetto NAME` opens the recording as a timeline in your browser, from the requests down to the Tensix cores. [Timeline in Perfetto](perfetto.md) explains how to read it.
+`tt-pilot perfetto 42` opens the flight as a timeline in your browser, from the requests down to the Tensix cores. [Timeline in Perfetto](perfetto.md) explains how to read it.
 
 Compare `timeline.clock_error_ns` with the separation between events. Zero denotes a host timestamp on the recording clock. NULL means the bound is unknown. `counters` reports rates over intervals and samples at their read times. Overlap alone cannot attribute a counter to one op.
 

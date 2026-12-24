@@ -15,6 +15,7 @@ from pathlib import Path
 from signal import SIGINT, SIGTERM
 from typing import Any, Self
 
+from tt_pilot import hang
 from tt_pilot.client import alive
 
 SECRET = ("KEY", "TOKEN", "SECRET", "PASSWORD")
@@ -142,6 +143,8 @@ class Recording:
     def status(self) -> str:
         """Return how the recording ended, also when nobody wrote that down."""
         if self.ended_ns is not None:
+            if self.exit_code and (self.path / "hang" / hang.REPORT).exists():
+                return "hung"
             if self.exit_code in {-SIGINT, -SIGTERM, 128 + SIGINT, 128 + SIGTERM}:
                 return "stopped"  # as a user ends a server
             return {0: "complete", None: "ended"}.get(self.exit_code, "failed")

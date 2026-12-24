@@ -211,7 +211,7 @@
       command.append(link(`/${flight.flight}`, flight.command));
       if (flight.note) command.append(make("div", flight.note, "quiet"));
       const length = make("td", time(1000 * flight.seconds), "number");
-      if (flight.status === "failed" || flight.status === "collector died")
+      if (["failed", "hung", "collector died"].includes(flight.status))
         length.append(make("div", flight.status, "bad"));
       if (flight.status === "running") length.append(make("div", "running", "quiet"));
       const folder = make("td", flight.project, "project");

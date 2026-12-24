@@ -270,6 +270,7 @@ def test_record_prints_why_a_program_hung(capsys: pytest.CaptureFixture[str]) ->
     )
     assert main(["record", "--", sys.executable, "-c", code]) == 1
     assert "the cores wait" in capsys.readouterr().err
+    assert Recording.find().status == "hung"
 
 
 def test_an_unknown_run_lists_the_known_ones(

@@ -8,6 +8,7 @@ import contextlib
 import json
 import os
 import queue
+import shutil
 import signal
 import socket
 import sys
@@ -194,6 +195,7 @@ class Worker:
             if report.exists() and report.stat().st_mtime >= started:
                 # The cores still wait, and every wait for them would hang. Only a reset ends them.
                 summary = json.loads(report.read_text())["summary"]
+                report = _keep(report, job.request["flight"])
                 problem, code = f"a program hung, see {report}", code or 1
             else:
                 try:
@@ -229,6 +231,13 @@ class Worker:
             # Closing the mesh would wait for the hung cores. The next worker resets the card.
             os._exit(1)
         return not problem
+
+
+def _keep(report: Path, flight: str) -> Path:
+    """Copy a hang report to the flight, because the next hang writes to the same folder."""
+    if not flight:
+        return report
+    return shutil.copytree(report.parent, Path(flight) / "hang", dirs_exist_ok=True) / report.name
 
 
 def _send(client: socket.socket, message: dict[str, Any]) -> None:
