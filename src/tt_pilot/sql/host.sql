@@ -105,6 +105,10 @@ COMMENT ON VIEW host_spans IS
 'Which host spans take the time?
 An outer span includes its inner ones.';
 
+-- The part of a span that no earlier span of its group covers. The sum over a group counts each moment once.
+CREATE MACRO new_time(from_ns, to_ns, of_group) AS greatest(0, to_ns - greatest(from_ns, coalesce(max(to_ns) OVER (
+  PARTITION BY of_group ORDER BY from_ns, to_ns ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), from_ns)));
+
 -- A server is ready when its warmup ends, or else when it replays its first trace. A warm worker starts each command
 -- with the chips open. Activities overlap, such as builds during warmup, so `busy_s` counts each moment of one once and
 -- they do not add up. `other` is the time in none of them, such as Python and host work. An activity is NULL when the
@@ -135,10 +139,7 @@ clipped AS (
   SELECT w.*, p.activity, greatest(p.start_ns, w.begin_ns) AS start_ns, least(p.end_ns, w.until_ns) AS end_ns, p.bytes
   FROM windows w JOIN parts p ON p.pid = w.pid AND p.end_ns >= w.begin_ns AND p.start_ns <= w.until_ns),
 merged AS (
-  SELECT *, greatest(0, end_ns - greatest(start_ns, coalesce(max(end_ns) OVER (PARTITION BY pid, begin_ns, activity ORDER BY start_ns, end_ns
-    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), start_ns))) AS new_ns,
-    greatest(0, end_ns - greatest(start_ns, coalesce(max(end_ns) OVER (PARTITION BY pid, begin_ns ORDER BY start_ns, end_ns
-    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), start_ns))) AS any_ns FROM clipped),
+  SELECT *, new_time(start_ns, end_ns, (pid, begin_ns, activity)) AS new_ns, new_time(start_ns, end_ns, (pid, begin_ns)) AS any_ns FROM clipped),
 summed AS (
   SELECT pid, begin_ns, activity, count(*) AS n, sum(new_ns) AS busy, min(start_ns) AS first_ns, max(end_ns) AS last_ns, sum(bytes) AS bytes
   FROM merged GROUP BY ALL),
