@@ -7,7 +7,7 @@ Use the [`tenstorrent` skill](https://github.com/Stanley5249/tt-skills/blob/main
 - Cover the first steps in the [README](README.md), and workflows, event names and metric limits in [Usage](docs/usage.md). Readers must be able to finish a task without the skill.
 - Read [Design](docs/design.md) before changing the worker, collection or the views. State the rules any implementation must keep.
 - Keep tradeoffs and failures in [Decisions](docs/decisions.md) while they affect future choices. Drop obsolete advice.
-- `COMMENT ON` in the [SQL files](src/tt_pilot/sql) is the only description of a table, view or macro. Its first line is the question that it answers, and the other lines say how to read the answer. Give one only to what a reader would query, because it adds a line to `help`. A step on the way gets a `--` comment. [`columns.sql`](src/tt_pilot/sql/columns.sql) defines each column once for all views, so a column with another meaning needs [another name](docs/decisions.md#name-a-table-after-its-rows). Link to `help` or `--columns` from the docs instead of repeating a column or threshold.
+- `COMMENT ON` in the [SQL files](src/tt_pilot/sql) is the only description of a table, view or macro. Its first line is the question that it answers, and the other lines say how to read the answer. Give one only to what a reader would query, because it adds a line to `help`. A helper gets a `--` comment. [`columns.sql`](src/tt_pilot/sql/columns.sql) defines each column once for all views, so a column with another meaning needs [another name](docs/decisions.md#name-a-table-after-its-rows). Link to `help` or `--columns` from the docs instead of repeating a column or threshold.
 - The stream format belongs to tt-metal's `stream.hpp` and `hostdev/flight_recorder.h`. Give a field a new name when its meaning changes.
 
 ## Constraints
@@ -26,5 +26,5 @@ Use the [`tenstorrent` skill](https://github.com/Stanley5249/tt-skills/blob/main
 - A recording can contain request ids, environment variables and paths. Look through it before sharing.
 - tt-metal reads the recorder's variables when a command opens the mesh, from the environment of that command. `client.run` must add them after it knows the worker.
 - DuckDB gives `&`, `|`, `<<` and `>>` the same precedence, so `a >> 5 & 31` needs no parentheses but `a | b << 4` does.
-- Steps with lost records are not `complete`, and busy steps lose more. Take step times from all steps and op costs from `costs()`.
+- Replays with lost records are not `complete`, and busy replays lose more. Take replay times from all replays and op costs from `costs()`.
 - `os.kill` with the pid of a process that never started can signal ourselves. Keep such a pid at 0 and check it first.

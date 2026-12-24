@@ -80,7 +80,7 @@ The box at the top runs SQL on the same data. Empty it, type `:`, and then the q
 
 ## Follow an op to its cores
 
-The `ops` track of a chip has two rows. The upper one shows layers and the lower one shows ops, which are often too short to see until you zoom in. Click an op. Its details name the tensors, the kernels, the number of cores and [what limited it](usage.md#what-limits-an-op). `own_us` is how far the op moved the end of the step, and `idle_before_us` is the idle time before it. An arrow leads to the core that finished last. That core decided when the op ended, so compare it with the other cores of the op.
+The `ops` track of a chip has two rows. The upper one shows layers and the lower one shows ops, which are often too short to see until you zoom in. Click an op. Its details name the tensors, the kernels, the number of cores and [what limited it](usage.md#what-limits-an-op). `own_us` is how far the op moved the end of the replay, and `idle_before_us` is the idle time before it. An arrow leads to the core that finished last. That core decided when the op ended, so compare it with the other cores of the op.
 
 The details of a core slice are in cycles of the chip clock, which is about 1000 cycles per microsecond on Wormhole:
 

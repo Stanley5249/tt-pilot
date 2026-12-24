@@ -221,7 +221,7 @@ FROM placed p ASOF JOIN clock k ON k.session = p.session AND k.chip = p.chip AND
 ASOF JOIN clock l ON l.session = p.session AND l.chip = p.chip AND l.cycle <= p.stop;
 COMMENT ON MACRO TABLE core_times IS
 'When did each core run its part of each op?
-One step can hold ten thousand rows. The times of the kernels are in cycles, because the recorder does not know when a
+One replay can hold ten thousand rows. The times of the kernels are in cycles, because the recorder does not know when a
 kernel started.';
 
 -- A long recording has more ops than a viewer can hold, so this has a fixed number of values instead. An op that lasts

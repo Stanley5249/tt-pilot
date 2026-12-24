@@ -222,13 +222,13 @@ An earlier version had 17 commands. `gains`, `explain`, `layers`, `ops` and `gap
 
 `query` prints any table, view or macro, and runs any query. A macro such as `costs(per := 'label')` takes the options that a command had, and an agent can filter, join or sort its result. We kept `compare` in Python, because it opens several recordings. Views that nobody asked for went again: `memory`, which needed a hook in the allocator, and `room`, whose numbers seldom predicted a gain. We dropped the folding of repeated layers, because a `scope` names them, and the command for Perfetto, because a query with the `perfetto` macro writes the same file.
 
-In December 2026 we searched about 1,170 past commands that used a recording. Eight views had answered no question outside the work on tt-pilot itself, and a filter or a `GROUP BY` over a table that stays gives the same answers. So they went too. Ten steps on the way to other views left the list of `query`, because a reader had to skip them.
+In December 2026 we searched about 1,170 past commands that used a recording. Eight views had answered no question outside the work on tt-pilot itself, and a filter or a `GROUP BY` over a table that stays gives the same answers. So they went too. Ten helpers of other views left the list of `query`, because a reader had to skip them.
 
 ## Name a table after its rows
 
 We gave a small model only the names in the schema and asked what one row was. It took `steps` for the steps of the serving engine, but the rows were replays of a trace. It took `ops.program` for the key of `programs`, but it was the id of a call.
 
-- A table has the plural of its row, and its key has the singular: `replays.replay`, `calls.call`, `programs.program`.
+- A table has the plural of its row. If the row has a number, that column has the singular: `replays.replay`, `calls.call`, `programs.program`.
 - A word has one meaning. A step is always a step of the engine or of a benchmark, never a replay.
 - Prefer the word of TT-Metal or vLLM, unless the two disagree. Then use the more exact one, such as `engine_step`.
 - A column means the same in every view. If it cannot, it needs another name.

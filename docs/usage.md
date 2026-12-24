@@ -338,7 +338,7 @@ A process without TTNN, such as a load generator, can append JSON lines to `<pid
 
 ## Query
 
-`tt-pilot query 42` lists every table, view and macro with the question that it answers. The view `help` also says how to read each answer. `tt-pilot query 42 VIEW` prints one, and `tt-pilot query 42 "SELECT ..."` runs any SQL of [DuckDB](https://duckdb.org/docs/stable/sql/introduction).
+`tt-pilot query 42` lists the tables, views and macros that answer a question. The helpers behind them, such as `arrows`, are not in the list, and comments in the [SQL files](../src/tt_pilot/sql) describe them. The view `help` also says how to read each answer. `tt-pilot query 42 VIEW` prints one, and `tt-pilot query 42 "SELECT ..."` runs any SQL of [DuckDB](https://duckdb.org/docs/stable/sql/introduction).
 
 ```sh
 tt-pilot query 42 "help WHERE name = 'costs'"

@@ -106,8 +106,8 @@ COMMENT ON VIEW host_spans IS
 An outer span includes its inner ones.';
 
 -- A server is ready when its warmup ends, or else when it replays its first trace. A warm worker starts each command
--- with the chips open. Parts overlap, such as builds during warmup, so `busy_s` counts each moment of a part once and
--- the parts do not add up. `other` is the time in none of them, such as Python and host work. A part is NULL when the
+-- with the chips open. Activities overlap, such as builds during warmup, so `busy_s` counts each moment of one once and
+-- they do not add up. `other` is the time in none of them, such as Python and host work. An activity is NULL when the
 -- process never recorded such an event, or the disk limit removed events from the start of the window.
 CREATE VIEW startup AS
 WITH ready AS (
