@@ -356,18 +356,27 @@ def _perfetto(args: argparse.Namespace) -> int:
     if flight.path not in flights():
         raise LookupError(f"copy {flight.path} to {state() / 'flights'}/NUMBER to open it")
     begin, end = getattr(args, "from"), args.to
+    if args.save:
+        trace = perfetto.export(open_evidence(flight), args.save, from_s=begin, to_s=end)
+        print(f"{args.save}, {args.save.stat().st_size / 1e6:.1f} MB")
+        _tell_overview(trace)
+        return 0
     # Made here, so that its errors and its wait are in the terminal.
     _, trace = perfetto.trace(flight, begin, end, server.ADDRESS)
     part = "&".join(
         f"{name}={at:g}" for name, at in (("from", begin), ("to", end)) if at is not None
     )
     print(f"{server.ensure()}/{flight.path.name}{'?' * bool(part)}{part}")
+    _tell_overview(trace)
+    return 0
+
+
+def _tell_overview(trace: perfetto.Exported) -> None:
     if trace.left_out:
         client.say(
             f"this is an overview, because Perfetto opens {trace.left_out / 1e6:.0f} million ops on cores too slowly. "
-            "Pick a shorter time with --from and --to to see each op, or click the link of a step"
+            "Pick a shorter time with --from and --to to see each op"
         )
-    return 0
 
 
 def _log(args: argparse.Namespace) -> int:
@@ -600,6 +609,9 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915, one place for the wh
         "--from", type=float, metavar="S", help="start, in seconds after the start of the flight"
     )
     sub.add_argument("--to", type=float, metavar="S", help="end, in seconds of the flight")
+    sub.add_argument(
+        "--save", type=Path, metavar="FILE", help="write a .pftrace.gz file to send, instead"
+    )
     sub.set_defaults(action=_perfetto)
 
     sub = commands.add_parser(

@@ -311,7 +311,8 @@ drawn AS (
   -- The main thread has the number of its process.
   UNION ALL SELECT 'track', id, if(track = replace(owner, 'host process', 'thread'), 'main thread', track), NULL, NULL, NULL, NULL, {parent: parent, rank: id, unit: unit, help: track_help(track)}::JSON FROM tracks
   -- Perfetto starts its axis at the first event, so this slice makes its times those of the flight, whatever the part.
-  UNION ALL SELECT 'slice', id, concat_ws(' ', kind, array_to_string(command, ' ')), started_ns, greatest(coalesce(ended_ns, 0), to_ns) - started_ns, NULL, NULL,
+  -- A saved file has no link and nobody tells Perfetto where to look, so there the slice is as long as the part.
+  UNION ALL SELECT 'slice', id, concat_ws(' ', kind, array_to_string(command, ' ')), if(link = '', from_ns, started_ns), if(link = '', to_ns - from_ns, greatest(coalesce(ended_ns, 0), to_ns) - started_ns), NULL, NULL,
     if(overview, {note: note, overview: 'The ops are left out. Click a slice of engine steps or replays and its link open_this_part to see them.'}::JSON, {note: note}::JSON)
     FROM run JOIN groups ON owner = 'flight'
   UNION ALL SELECT 'slice', id, name, start_ns, end_ns - start_ns, NULL, NULL, if(overview AND link <> '' AND track IN ('engine steps', 'replays'),

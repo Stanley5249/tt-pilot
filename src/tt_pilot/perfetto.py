@@ -78,6 +78,7 @@ def export(
     """Write the part between two times, in seconds of the flight, as a compressed trace.
 
     A part with more than ``MOST`` ops on cores becomes an overview, whose steps link to their own parts.
+    link: the page of the flight. Without it, the file fills Perfetto when somebody opens it on its own.
     """
     [(zero, last)] = (
         db.execute("""SELECT any_value(started_ns), max(coalesce(end_ns, start_ns)) FROM
@@ -149,7 +150,7 @@ def compress(plain: Path, file: Path) -> None:
             source.seek(at)
             data = source.read(CHUNK)
         # Every part but the last ends at a whole byte and leaves the stream open, so together they are one stream.
-        stream = zlib.compressobj(1, wbits=-zlib.MAX_WBITS)
+        stream = zlib.compressobj(9, wbits=-zlib.MAX_WBITS)
         last = at + CHUNK >= size
         return stream.compress(data) + stream.flush(zlib.Z_FINISH if last else zlib.Z_SYNC_FLUSH)
 

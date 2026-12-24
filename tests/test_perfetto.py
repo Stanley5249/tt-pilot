@@ -252,7 +252,8 @@ def test_times_match_the_recording(served: duckdb.DuckDBPyConnection, tmp_path: 
     expected = sorted(
         rows(
             served,
-            """SELECT '' AS owner, 'flight' AS track, 'record test', 0, ended_ns FROM run
+            """SELECT '' AS owner, 'flight' AS track, 'record test', 0, max(coalesce(end_ns, start_ns)) FROM
+              (SELECT start_ns, end_ns FROM timeline UNION ALL SELECT start_ns, end_ns FROM counters)
             UNION ALL SELECT owner, track, name, start_ns, coalesce(end_ns, start_ns) - start_ns FROM timeline
             UNION ALL SELECT 'chip ' || chip || ' Tensix cores', 'core ' || x || ',' || y, label, start_ns, end_ns - start_ns
             FROM core_times(0, 1e18::BIGINT)""",
@@ -302,6 +303,16 @@ def test_slices_are_cut_at_the_ends_of_the_part(
     assert max(e["at"] + e["dur"] for e in parts) == 19.5 * MS
     [request] = [e for e in parts if e["name"].startswith("TTFT")]
     assert request["args"]["ttft_ms"] == 8.0  # from all of the request
+
+
+def test_only_a_saved_file_starts_at_its_part(
+    served: duckdb.DuckDBPyConnection, tmp_path: Path
+) -> None:
+    for link, at, dur in (("", 4 * MS, 15.5 * MS), ("http://here/1", 0, None)):
+        events = load(served, tmp_path, from_s=0.004, to_s=0.0195, link=link)
+        [flight] = [e for e in events if "name" in e and e["track"] == "flight"]
+        assert flight["at"] == at
+        assert flight["dur"] == (dur or flight["dur"])
 
 
 def test_a_core_that_ran_outside_the_part_is_left_out(process: Process, tmp_path: Path) -> None:
