@@ -1,6 +1,5 @@
 """What the recorder read from registers of the chips, and what nobody may conclude from it."""
 
-import pytest
 from conftest import Op, Process, ask, collect, rows, workload
 from test_evidence import step
 

@@ -90,7 +90,7 @@ See [why the host reads the registers](decisions.md#read-registers-from-the-host
 
 ## What is one row?
 
-SQL turns the raw files into a few tables of facts. Each one adds up the rows below it, and the key of a table is its name in the singular.
+SQL turns the raw files into a few tables of facts. A row belongs to the row above it, and the key of a table is its name in the singular. Add `session` or `pid` and `chip` to a join, because processes and chips count on their own.
 
 ```text
 What the engine asked for         What the host sent              What a chip ran

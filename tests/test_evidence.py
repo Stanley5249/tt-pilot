@@ -5,6 +5,7 @@ import shutil
 from dataclasses import replace
 from pathlib import Path
 
+import duckdb
 import pytest
 from conftest import Op, Process, ask, collect, empty_process, rows, workload
 
@@ -288,6 +289,12 @@ def test_trace_ops_come_in_the_order_they_start(process: Process) -> None:
         (3, 1.0, 0.5),
         (2, 2.0, 0.6),
     ]
+
+
+def test_an_unknown_group_is_an_error(process: Process) -> None:
+    workload(process, step(1, 10_000, 500))
+    with pytest.raises(duckdb.InvalidInputException, match="per is op, label, scope or call"):
+        ask(process, "FROM costs(per := 'replay')")
 
 
 def test_perfetto_holds_what_overlaps_the_window(process: Process) -> None:

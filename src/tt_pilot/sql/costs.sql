@@ -47,7 +47,7 @@ as a prefill, and an idle chip.';
 
 CREATE MACRO group_name(per, label, outputs, scope, call) AS
   CASE per WHEN 'label' THEN label WHEN 'scope' THEN coalesce(scope, '') WHEN 'call' THEN call || ' ' || label
-    ELSE concat_ws(' ', label, outputs) END;
+    WHEN 'op' THEN concat_ws(' ', label, outputs) ELSE error('per is op, label, scope or call') END;
 
 CREATE MACRO costs(on_chip := 0, of_trace := NULL, per := 'op') AS TABLE
 WITH grouped AS (
@@ -64,7 +64,7 @@ SELECT what, count(*) AS ops, round(sum(us), 1) AS us, round(sum(idle_before_us)
 FROM grouped GROUP BY what ORDER BY us DESC;
 COMMENT ON MACRO TABLE costs IS
 'Which ops own the replay, and how much could a fix save?
-Group with per := ''op'', ''label'', ''scope'' or ''call''. The savings overlap:
+Group with per := ''op'', ''label'', ''scope'' or ''call'', and `what` names the group. The savings overlap:
 uneven_us spreads the work evenly over the cores, over_best_us makes every op as fast as its best sibling,
 and over_least_us leaves only math and reads.
 limited_by is the most common label. limits() has all of them with their numbers.';
@@ -94,7 +94,7 @@ idle_max (0.1): below this pack_share, both count as idle.
 wait_min (0.3): from this buffer_share on, compute is the slow stage.
 sync_min (0.3): from this sync_share on, the op can be data: sync.
 buffer_min (0.5): from this buffer_share on, an op that compute does not limit is data: buffer.
-A share is NULL when nobody measured it.';
+A share is NULL when nobody measured it. The label `data` says only that no engine was busy: level 1 does not record why.';
 
 CREATE MACRO bounds(on_chip := 0, of_trace := NULL) AS TABLE
 WITH s AS (SELECT * FROM replays WHERE trace = busiest(on_chip, of_trace)), o AS (FROM trace_ops(on_chip := on_chip, of_trace := of_trace))
@@ -121,7 +121,7 @@ In cycles, last core to finish first.';
 
 CREATE MACRO marks(on_chip := 0, of_trace := NULL, per := 'label') AS TABLE
 WITH each AS (
-  SELECT o.call, CASE per WHEN 'label' THEN o.label WHEN 'scope' THEN concat_ws(' ', o.label, o.scope) ELSE o.call || ' ' || o.label END AS what,
+  SELECT o.call, CASE per WHEN 'label' THEN o.label WHEN 'scope' THEN concat_ws(' ', o.label, o.scope) WHEN 'call' THEN o.call || ' ' || o.label ELSE error('per is label, scope or call') END AS what,
     unnest(range(10)) AS mark, unnest(c.marks) * o.ns_per_cycle / 1e3 AS us, o.replay
   FROM cores c JOIN chips h USING (pid, opening, chip) JOIN ops o USING (session, chip, segment, replay, call)
   WHERE o.chip = on_chip AND o.trace = busiest(on_chip, of_trace)),
