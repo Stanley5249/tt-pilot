@@ -5,9 +5,10 @@ description = "Compare the speed and output of Tenstorrent workloads between edi
 readme = "README.md"
 license = "MIT OR Apache-2.0"
 license-files = ["LICENSE-APACHE", "LICENSE-MIT"]
+# The worker runs in the Python of the workload, and TTNN supports 3.12.
 requires-python = ">=3.12"
 # The workload brings its own ttnn and torch, and tt-triage its own packages through uv.
-dependencies = ["duckdb>=2.0.1,<3", "numpy>=1.26,<3"]
+dependencies = ["duckdb>=2.0.1,<3", "numpy>=2,<3"]
 
 [project.scripts]
 tt-pilot = "tt_pilot.cli:main"

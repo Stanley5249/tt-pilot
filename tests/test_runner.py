@@ -672,12 +672,7 @@ def test_the_worker_uses_the_python_on_path(tmp_path: Path, monkeypatch: pytest.
         client.python()
 
 
-def test_an_upgrade_replaces_the_worker(monkeypatch: pytest.MonkeyPatch):
+def test_another_copy_of_tt_pilot_replaces_the_worker(monkeypatch: pytest.MonkeyPatch):
     old = client.identity()
-
-    def newer(_name: str) -> str:
-        return "0.0.0"
-
-    monkeypatch.setattr(client, "version", newer)
-    assert client.identity() != old
-    assert client.changed(old) == "tt-pilot version"
+    monkeypatch.setattr(client, "PACKAGE", Path("/another/tt_pilot"))
+    assert client.changed(old) == "copy of tt-pilot"

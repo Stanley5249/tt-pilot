@@ -15,7 +15,6 @@ import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
@@ -85,21 +84,20 @@ def identity() -> str:
         for k, v in os.environ.items()
         if k.startswith(PREFIXES) and (not k.startswith(PER_RUN) or k == RECORD)
     }
-    # Two copies of tt-pilot can have one version, such as a checkout and the installed one.
-    ours = f"{version('tt-pilot')} {PACKAGE}"
-    return json.dumps([python(), ours, env], sort_keys=True)
+    # The worker itself sees when a file of tt-pilot changes, so only the copy matters here.
+    return json.dumps([python(), str(PACKAGE), env], sort_keys=True)
 
 
 def changed(old: str) -> str:
     """Name what differs between an earlier identity and ours. Values may be secrets, so they stay out."""
     try:
-        their_python, release, env = json.loads(old)
+        their_python, package, env = json.loads(old)
     except ValueError:  # cut short, or of another version
         return "environment"
-    our_python, our_release, our_env = json.loads(identity())
+    our_python, our_package, our_env = json.loads(identity())
     names = sorted(k for k in env.keys() | our_env.keys() if env.get(k) != our_env.get(k))
-    if release != our_release:
-        names.insert(0, "tt-pilot version")
+    if package != our_package:
+        names.insert(0, "copy of tt-pilot")
     if their_python != our_python:
         names.insert(0, "Python executable")
     return ", ".join(names)
