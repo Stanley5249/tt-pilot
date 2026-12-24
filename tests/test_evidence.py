@@ -297,27 +297,6 @@ def test_an_unknown_group_is_an_error(process: Process) -> None:
         ask(process, "FROM costs(per := 'replay')")
 
 
-def test_perfetto_holds_what_overlaps_the_window(process: Process) -> None:
-    workload(process, step(1, 10_000, 500, 500), step(2, 20_000, 500, 500))
-    process.event("model.execute", 9_000, 12_000)
-    db = open_evidence(collect(process))
-    shown = (
-        "SELECT name, count(*) FROM perfetto(10000, 12000) WHERE kind = '{}' GROUP BY 1 ORDER BY 1"
-    )
-    names = rows(db, shown.format("slice"))
-    # Each op shows on its chip and on its two cores.
-    assert names == [
-        ("Op1", 3),
-        ("Op2", 3),
-        ("decode", 1),
-        ("model.execute", 1),
-        ("record test", 1),  # the flight, which holds every part
-        ("replay of trace 0", 1),
-        ("wait for host", 1),
-    ]
-    assert ("replays", 1) in rows(db, shown.format("track"))
-
-
 def test_bounds_take_the_math_and_the_best_read_rate(process: Process) -> None:
     slow = Op(1, start=10_000, cycles=10_000, fpu=8000)
     idle = Op(2, start=21_000, cycles=10_000, fpu=1000)

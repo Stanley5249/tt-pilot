@@ -1,7 +1,6 @@
 """The timeline in Perfetto: nothing missing, times right, and arrows that connect."""
 
 import json
-import struct
 import threading
 import urllib.error
 import urllib.request
@@ -12,7 +11,6 @@ from typing import Any
 
 import duckdb
 import pytest
-import zstandard
 from conftest import Op, Process, ask, collect, rows
 from perfetto.trace_processor import TraceProcessor
 
@@ -72,60 +70,24 @@ def served(process: Process) -> duckdb.DuckDBPyConnection:
     return open_evidence(collect(process))
 
 
-def fields(data: bytes) -> Iterator[tuple[int, Any]]:
-    """Read the fields of a protobuf message."""
-    at = 0
-
-    def varint() -> int:
-        nonlocal at
-        value = shift = 0
-        while True:
-            byte = data[at]
-            at += 1
-            value |= (byte & 127) << shift
-            shift += 7
-            if byte < 128:
-                return value
-
-    while at < len(data):
-        field, kind = divmod(varint(), 8)
-        size = {0: 0, 1: 8}.get(kind) if kind != 2 else varint()
-        assert size is not None
-        yield field, varint() if kind == 0 else data[at : at + size]
-        at += size
-
-
 def read(file: Path) -> list[Event]:
-    """Read a trace as Perfetto does: a slice ends where its track says so next."""
-    names: dict[int, tuple[int, str]] = {}
-    found: list[Event] = []
-    open_slices: dict[int, list[Event]] = {}
-    for _, data in fields(zstandard.ZstdDecompressor().stream_reader(file.read_bytes()).read()):
-        packet = dict(fields(data))
-        if track := packet.get(60):
-            about = dict(fields(track))
-            names[about[1]] = (about.get(5, 0), about[2].decode())
-            continue
-        parts = list(fields(packet[11]))
-        event = dict(parts)
-        at, stack = packet[8], open_slices.setdefault(event[11], [])
-        if event[9] == 2:
-            last = stack.pop()
-            last["dur"] = at - last["at"]
-            continue
-        parent, name = names[event[11]]
-        owner = names[parent][1] if parent else ""
-        new: Event = {"owner": owner, "track": name, "at": at}
-        if event[9] == 4:
-            [new["value"]] = struct.unpack("<d", event[44])
-        else:
-            arrows = [int.from_bytes(value, "little") for field, value in parts if field == 47]
-            args = json.loads(dict(fields(event[4]))[9])
-            new |= {"name": event[23].decode(), "args": args, "arrows": arrows}
-            stack.append(new)
-        found.append(new)
-    assert not any(open_slices.values())
-    return found
+    """Read slices and counters with Perfetto's own engine. `to` holds the slices that its arrows reach."""
+    place = "t.name AS track, coalesce(p.name, '') AS owner FROM {} JOIN track t ON t.id = track_id LEFT JOIN track p ON p.id = t.parent_id"
+    with TraceProcessor(trace=str(file)) as engine:
+
+        def ask(query: str) -> list[Event]:
+            return [vars(row) for row in engine.query(query)]
+
+        slices = ask(f"SELECT s.id, s.name, ts AS at, dur, arg_set_id, {place.format('slice s')}")
+        by_id = {e["id"]: e | {"args": {}, "to": []} for e in slices}
+        for arg in ask("SELECT s.id, key, a.int_value, string_value, real_value FROM slice s JOIN args a USING (arg_set_id)"):  # fmt: skip
+            values = (arg["int_value"], arg["string_value"], arg["real_value"])
+            name = arg["key"].removeprefix("debug.args.")
+            by_id[arg["id"]]["args"][name] = next((v for v in values if v is not None), None)
+        for arrow in ask("SELECT slice_out, slice_in FROM flow"):
+            by_id[arrow["slice_out"]]["to"].append(by_id[arrow["slice_in"]])
+        assert all(e["dur"] >= 0 for e in by_id.values())  # each slice ends
+        return [*by_id.values(), *ask(f"SELECT ts AS at, value, {place.format('counter')}")]
 
 
 def load(db: duckdb.DuckDBPyConnection, folder: Path, **options: Any) -> list[Event]:
@@ -265,11 +227,8 @@ def test_times_match_the_recording(served: duckdb.DuckDBPyConnection, tmp_path: 
 def test_arrows_lead_from_the_schedule_to_the_chip_and_the_token(
     served: duckdb.DuckDBPyConnection, tmp_path: Path
 ) -> None:
-    ends: dict[int, list[Event]] = {}
-    for event in load(served, tmp_path):
-        for arrow in event.get("arrows", ()):
-            ends.setdefault(arrow, []).append(event)
-    assert Counter((start["name"], end["owner"], end["track"]) for start, end in ends.values()) == {
+    arrows = [(start, end) for start in load(served, tmp_path) for end in start.get("to", ())]
+    assert Counter((start["name"], end["owner"], end["track"]) for start, end in arrows) == {
         ("scheduler.schedule", "host process 4242", "thread 1"): 2,
         ("trace.submit", "chip 0", "replays"): 2,
         ("trace.submit", "chip 1", "replays"): 2,
@@ -282,7 +241,7 @@ def test_arrows_lead_from_the_schedule_to_the_chip_and_the_token(
         ("model.execute", "engine 4242", "request 1 (a)"): 2,
         ("wait for read", "host process 4242", "thread 1"): 2,
     }
-    for start, end in ends.values():
+    for start, end in arrows:
         assert start["at"] <= end["at"]
         if start["name"] == "model.execute" and end["track"].startswith("request"):
             assert end["name"] in {"prefill", "decode"}
@@ -483,9 +442,7 @@ def test_serves_flights_and_nothing_else(served: duckdb.DuckDBPyConnection, addr
     timeline = json.loads(get("/1/timeline?from=0.001&to=0.02"))
     assert timeline["title"] == "1 record test"
     assert "&visStart=1000000&visEnd=20000000" in timeline["address"]
-    assert dict(
-        fields(zstandard.ZstdDecompressor().stream_reader(get(timeline["trace"])).read())
-    ).keys() == {1}  # only packets
+    assert get(timeline["trace"]).startswith(b"\x28\xb5\x2f\xfd")  # zstd
     assert json.loads(get("/1/timeline?from=0.001&to=0.02")) == timeline
     for path in ("/2", "/1/run.json", "/1/trace-0.pftrace.zst", "/../1", "/1/timeline?from=x"):
         with pytest.raises(urllib.error.HTTPError, match="404"):

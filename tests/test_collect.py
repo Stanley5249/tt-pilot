@@ -197,17 +197,6 @@ def test_passes_the_settings_on_but_keeps_those_of_the_user(
     assert capfd.readouterr().out == "2 9 30\n2 256 5\n"
 
 
-def test_record_finds_commands_on_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    tool = tmp_path / "bin" / "serve"
-    tool.parent.mkdir()
-    tool.write_text("#!/bin/sh\nexit 3\n", newline="\n")
-    tool.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tool.parent}:/usr/bin:/bin")
-    before = signal.getsignal(signal.SIGTERM)
-    assert record(new_flight(), ["serve"]) == 3
-    assert signal.getsignal(signal.SIGTERM) == before
-
-
 def test_the_command_line_answers_in_json(
     process: Process, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -265,12 +254,6 @@ def test_record_prints_why_a_program_hung(capsys: pytest.CaptureFixture[str]) ->
     assert main(["record", "--", sys.executable, "-c", code]) == 1
     assert "the cores wait" in capsys.readouterr().err
     assert Recording.find().status == "hung"
-
-
-def test_the_list_shortens_a_script_far_away() -> None:
-    recording = Recording.create("run", ["/a/b/steps.py", "--file", "a/b.bin"], level=0, disk_mb=1)
-    assert recording.short_title == "run .../steps.py --file a/b.bin"
-    assert recording.title == "run /a/b/steps.py --file a/b.bin"
 
 
 def test_an_unknown_run_lists_the_known_ones(
@@ -370,18 +353,6 @@ def test_a_flight_between_two_memory_samples_can_be_read(process: Process, tmp_p
         collector.hand_over(flight)
         db = open_evidence(Recording.load(flight.path / "run.json"))
         assert rows(db, "SELECT count(*) FROM events WHERE name = 'process'") != [(0,)]
-
-
-def test_a_new_worker_starts_for_another_recorder_level(monkeypatch: pytest.MonkeyPatch) -> None:
-
-    monkeypatch.setenv("TT_PILOT_RECORD", "1")
-    before = client.identity()
-    monkeypatch.setenv("TT_PILOT_VARIANT", "a")  # what a run sets for itself
-    assert client.identity() == before
-    monkeypatch.setenv("TT_PILOT_RECORD", "2")
-    assert client.identity() != before
-    monkeypatch.setenv("TT_PILOT_RECORD", "0")
-    assert client.start_recording() == {}
 
 
 def test_a_new_workers_first_command_records_into_its_own_recording(

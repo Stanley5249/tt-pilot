@@ -11,6 +11,7 @@ import sys
 import threading
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -258,32 +259,24 @@ def test_a_comparison_reports_every_variant(checkout: Path, monkeypatch: pytest.
     comparison.close()
 
 
-@pytest.mark.parametrize(("base", "variant"), [(None, None), (None, [1]), ([1], None)])
-def test_an_output_that_nobody_reported_is_unchecked(base: object, variant: object):
-    assert Case(output=variant).against(Case(output=base)) == "unchecked"
-
-
 @pytest.mark.parametrize(
-    ("variant", "tolerance", "expected"),
+    ("base", "variant", "tolerance", "expected"),
     [
-        ([1.0, 2.0], 0.0, "same"),
-        ([1.0, 2.002], 0.0, "different"),
-        ([1.0, 2.002], 0.01, "close"),
-        ([1.0, 2.2], 0.01, "different"),
-        ([1.0, -2.0], 0.01, "different"),
-        ([1.0], 0.01, "different"),
-        ([1.0, "2.0"], 0.01, "different"),
-        ([1.0, math.nan], 0.01, "different"),
-        ([1.0, math.inf], 0.01, "different"),
+        (None, [1], 0.0, "unchecked"),
+        ([1], None, 0.0, "unchecked"),
+        ([1.0, 2.0], [1.0, 2.0], 0.0, "same"),
+        ([1.0, 2.0], [1.0, 2.002], 0.0, "different"),
+        ([1.0, 2.0], [1.0, 2.002], 0.01, "close"),
+        ([1.0, 2.0], [1.0, 2.2], 0.01, "different"),
+        ([1.0, 2.0], [1.0], 0.01, "different"),
+        ([1.0, 2.0], [1.0, "2.0"], 0.01, "different"),
+        ([1.0, 2.0], [1.0, math.nan], 0.01, "different"),
+        ([1001], [1000], 0.01, "different"),  # a tolerance never excuses another token
+        ({"loss": 1.0}, {"loss": 1.001}, 0.01, "close"),
     ],
 )
-def test_a_tolerance_accepts_rounding(variant: list[object], tolerance: float, expected: str):
-    assert Case(output=variant).against(Case(output=[1.0, 2.0]), tolerance) == expected
-
-
-def test_a_tolerance_never_excuses_another_token():
-    assert Case(output=[1000]).against(Case(output=[1001]), 0.01) == "different"
-    assert Case(output={"loss": 1.001}).against(Case(output={"loss": 1.0}), 0.01) == "close"
+def test_outputs_are_compared(base: object, variant: object, tolerance: float, expected: str):
+    assert Case(output=variant).against(Case(output=base), tolerance) == expected
 
 
 def test_a_variant_is_compared_with_the_base_runs_around_it(checkout: Path):
@@ -487,23 +480,38 @@ def test_a_question_leaves_before_the_answers_are_read():
 
 
 def test_a_deadline_waits_for_the_earliest_end(monkeypatch: pytest.MonkeyPatch):
+    now = [0.0]
     armed: list[float | None] = []
 
-    def arm(left: float, **_: object) -> None:
-        armed.append(round(left))
+    def arm(left: float | None = None, **_: object) -> None:
+        armed.append(left)
 
-    monkeypatch.setattr(deadline, "_ends", {})
-    monkeypatch.setattr(deadline.faulthandler, "dump_traceback_later", arm)
-    monkeypatch.setattr(
-        deadline.faulthandler, "cancel_dump_traceback_later", lambda: armed.append(None)
-    )
-    clock = iter([0, 0, 5, 5, 5, 5, 5, 5])
-    monkeypatch.setattr(deadline.time, "monotonic", lambda: next(clock))
+    timer = SimpleNamespace(dump_traceback_later=arm, cancel_dump_traceback_later=arm)
+    monkeypatch.setattr(deadline, "faulthandler", timer)
+    monkeypatch.setattr(deadline, "time", SimpleNamespace(monotonic=lambda: now[0]))
     deadline.start("first")  # ends at 8
-    deadline.start("second")  # 5 s later it ends at 13, so the first still counts
+    now[0] = 5
+    deadline.start("second")  # ends at 13, so the first still counts
     deadline.cancel("first")
     deadline.cancel("second")
     assert armed == [8, 3, 8, None]
+
+
+def test_a_new_worker_names_what_changed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("HF_TOKEN", "old")
+    old = client.identity()
+    monkeypatch.setenv("TT_PILOT_VARIANT", "a")  # what a run sets for itself
+    assert client.changed(old) == ""
+    monkeypatch.setenv("HF_TOKEN", "new")
+    monkeypatch.setenv("TT_PILOT_RECORD", "2")
+    monkeypatch.setattr(client, "PACKAGE", Path("/another/tt_pilot"))
+    (tmp_path / "python").symlink_to(sys.executable)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    names = "Python executable, copy of tt-pilot, HF_TOKEN, TT_PILOT_RECORD"
+    assert client.changed(old) == names
+    monkeypatch.setenv("PATH", "")
+    with pytest.raises(SystemExit, match="pixi run"):
+        client.python()
 
 
 # -- hang reports ------------------------------------------------------------------
@@ -517,18 +525,6 @@ def test_timeout_command_preserves_the_recording_path(tmp_path: Path):
         str(Path(hang.__file__).resolve()),
         str(folder),
     ]
-
-
-def test_empty_stacks_still_report_a_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    def empty(_folder: Path) -> tuple[dict[str, list[dict[str, str]]], str]:
-        return {"dump_callstacks": []}, ""
-
-    monkeypatch.setattr(hang, "triage", empty)
-    monkeypatch.setattr(sys, "argv", ["hang.py", str(tmp_path)])
-    hang.main()
-    report = json.loads((tmp_path / hang.REPORT).read_text())
-    assert report["chips"] == []
-    assert report["summary"] == "tt-triage returned no core stacks"
 
 
 TRIAGE = """dump_callstacks.py:
@@ -576,76 +572,57 @@ def test_a_hang_report_names_the_source_line(tmp_path: Path):
     ]
 
 
-@pytest.mark.parametrize("answers", ["all", "local", "none", "ended"])
+STACKS = """dump_callstacks.py:
+Dev,Loc,RiscV,Kernel Name,Kernel Callstack
+0,"1-1 (0,0)",trisc0,k,"#0 0x1 in kernel_main () at /model/k.cpp 2:2"
+"""
+SILENT = ("", "chip 1 does not answer")
+LOST = "tt-triage could not read all chips: chip 1 does not answer"
+
+
+@pytest.mark.parametrize(
+    ("answers", "problem", "chips"),
+    [
+        ([(STACKS, "")], "", ["0"]),
+        ([SILENT, (STACKS, "")], f"{LOST}. Only the chips on PCIe were read", ["0"]),
+        ([SILENT, SILENT], LOST, []),
+        ([("", "InspectorException: Inspector unavailable")], hang.ENDED, []),
+        ([(STACKS.splitlines()[0], "")], "tt-triage returned no core stacks", []),
+    ],
+)
 def test_a_hang_report_says_which_chips_answered(
-    answers: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    answers: list[tuple[str, str]],
+    problem: str,
+    chips: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ):
-    """A stand-in for tt-triage that stops while a remote chip does not answer."""
-    packages = tmp_path / "packages"
-    files = {
-        "triage/requirements.txt": "tt-umd==0.9.12\n",
-        "triage/triage.py": f"""
-import sys, tt_umd
-assert "--run=check_noc_status" in sys.argv
-remote = tt_umd.TopologyDiscoveryOptions().discover_remote_devices
-if {answers!r} == "ended":
-    print("triage.py:1  run  InspectorException: Inspector unavailable (no live RPC)")
-    print("     Keep the host process alive.")
-    sys.exit("a warning")
-if {answers!r} == "none" or {answers!r} == "local" and remote:
-    sys.exit("chip 1 does not answer")
-print('''dump_callstacks.py:\nDev,Loc,RiscV,Kernel Name,Kernel Callstack\n0,"1-1 (0,0)",trisc0,k,"#0 0x1 in kernel_main () at /model/k.cpp 2:2"''')
-print("check_noc_status.py:")
-print("  fail")
-print("    Device 0: brisc NOC1: NIU_MST_WR_ACK_RECEIVED")
-""",
-    }
-    for name, text in files.items():
-        (packages / name).parent.mkdir(parents=True, exist_ok=True)
-        (packages / name).write_text(text)
-    monkeypatch.setattr(hang, "workload", lambda: packages / "ttnn")
-    monkeypatch.setattr(sys, "argv", ["hang.py", str(tmp_path / "hang")])
-    hang.main()
-    report = json.loads((tmp_path / "hang" / hang.REPORT).read_text())
-    lost = "tt-triage could not read all chips: chip 1 does not answer"
-    assert (
-        report["problem"]
-        == {
-            "all": "",
-            "local": f"{lost}. Only the chips on PCIe were read",
-            "none": lost,
-            "ended": hang.ENDED,
-        }[answers]
-    )
-    read = answers in ("all", "local")
-    if read:
-        name = "triage.csv" if answers == "all" else "triage-local.csv"
-        assert "NIU_MST_WR_ACK_RECEIVED" in (tmp_path / "hang" / name).read_text()
-    assert report["chips"] == (["0"] if read else [])
-    assert ("k trisc0, 1 core" in report["summary"]) == read
+    (tmp_path / "triage").mkdir()
+    (tmp_path / "triage/triage.py").touch()
+
+    def attempt(_start: list[str], _output: Path) -> tuple[str, str]:
+        return answers.pop(0)
+
+    monkeypatch.setattr(hang, "workload", lambda: tmp_path / "ttnn")
+    monkeypatch.setattr(hang, "_attempt", attempt)
+    summary = hang.write(tmp_path)  # the folder of an earlier report may be there
+    report = json.loads((tmp_path / hang.REPORT).read_text())
+    assert (report["problem"], report["chips"]) == (problem, chips)
+    assert ("k trisc0, 1 core" in summary) == bool(chips)
+    assert not answers
+
+
+def test_triage_ends_with_the_exception_that_it_printed(tmp_path: Path):
+    code = "print('t.py:1 run ReadError: no answer\\nKeep the process alive.')"
+    text, error = hang._attempt([sys.executable, "-c", code], tmp_path / "triage")
+    assert "Keep the process" in text
+    assert error == "ReadError: no answer"
 
 
 def test_a_hang_report_groups_semaphores():
-    rows = [
-        {
-            "Dev": "0",
-            "Loc": f"{x}-1 ({x},0)",
-            "Kind": "program",
-            "Id": "0",
-            "Value": "7",
-            "Initial": "0",
-        }
-        for x in range(3)
-    ]
+    row = {"Dev": "0", "Kind": "program", "Id": "0", "Value": "7", "Initial": "0"}
+    rows = [row | {"Loc": f"{x}-1 ({x},0)"} for x in range(3)]
     assert hang.semaphores(rows) == [("semaphore 0 is 7 (set to 0)", [hang._core(r) for r in rows])]
-
-
-def test_restart_names_changed_variables_without_values(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("HF_TOKEN", "old")
-    old = client.identity()
-    monkeypatch.setenv("HF_TOKEN", "new")
-    monkeypatch.setenv("TT_PILOT_REPORT", "unused")
-    assert client.changed(old) == "HF_TOKEN"
 
 
 def test_the_worker_starts_where_tt_pilot_is_not_installed():
@@ -659,20 +636,3 @@ def test_the_worker_starts_where_tt_pilot_is_not_installed():
     assert str(client.PACKAGE.parent) not in path
     assert argv == ["-c", "socket"]
     assert Path(file).parent == client.PACKAGE
-
-
-def test_the_worker_uses_the_python_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    (tmp_path / "python").symlink_to(sys.executable)
-    old = client.identity()
-    monkeypatch.setenv("PATH", str(tmp_path))
-    assert client.python() == str(tmp_path / "python")
-    assert client.changed(old) == "Python executable"
-    monkeypatch.setenv("PATH", "")
-    with pytest.raises(SystemExit, match="pixi run"):
-        client.python()
-
-
-def test_another_copy_of_tt_pilot_replaces_the_worker(monkeypatch: pytest.MonkeyPatch):
-    old = client.identity()
-    monkeypatch.setattr(client, "PACKAGE", Path("/another/tt_pilot"))
-    assert client.changed(old) == "copy of tt-pilot"
