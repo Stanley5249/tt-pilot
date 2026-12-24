@@ -46,7 +46,7 @@ WITH chip AS (
     sum((seen_ns - from_ns) / 1e3 * mhz * cores) AS core_cycles FROM reported GROUP BY chip),
 -- A file's name has the number of its first row. An empty file has the number where a part of the stream begins.
 files AS (
-  SELECT split_part(file_name, '/', -2) AS stream, parse_filename(file_name, true) AS file, split_part(file, '-', 1) AS pid, split_part(file, '-', 2)::BIGINT AS first, num_rows
+  SELECT split_part(file_name, '/', -2) AS stream, replace(parse_filename(file_name, true), 'empty-', '') AS file, split_part(file, '-', 1) AS pid, split_part(file, '-', 2)::BIGINT AS first, num_rows
   FROM parquet_file_metadata('$RUN/*/*.parquet')),
 missing AS (SELECT coalesce(sum(n) FILTER (num_rows > 0), 0) AS n FROM (
   SELECT num_rows, first - lag(first + num_rows) OVER (PARTITION BY stream, pid ORDER BY first, num_rows) AS n FROM files)),

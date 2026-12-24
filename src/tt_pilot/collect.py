@@ -120,7 +120,9 @@ class Collector:
             return  # The writer needed the space. The next file's number shows the loss.
         stream = (path.parent.name, path.stem)
         begin = self._begin.get(stream, 0)
-        empty = folder / f"{pid}-{begin:012}-empty.parquet"
+        # DuckDB takes the rows of the first file for those of every file, so this name comes last. With an empty file
+        # first, a query of one second loads the op records of the whole flight.
+        empty = folder / f"empty-{pid}-{begin:012}.parquet"
         if not empty.exists():  # it tells a reader the columns and the first row to expect
             folder.mkdir(exist_ok=True)
             self._write(empty, pid, rows[:0])
@@ -160,7 +162,7 @@ COPY (SELECT {pid}::UINTEGER AS pid, * FROM stream) TO '{temporary}'
             return
         over = self.recording.size() - (self.recording.disk_mb << 20)
         for stream in LARGE:
-            files = [f for f in self.recording.files(stream) if not f.stem.endswith("-empty")]
+            files = [f for f in self.recording.files(stream) if not f.stem.startswith("empty-")]
             for file in files[:-1]:  # the newest one may still grow
                 if over <= 0:
                     break
