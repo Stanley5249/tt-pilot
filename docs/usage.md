@@ -264,7 +264,7 @@ Keep 100 ms when you compare times. At 5 ms a Gemma 4 step took 2.7% longer.
 
 #### A chip at its power limit
 
-Each chip of an N300 lowers its clock to stay at 85 W. It then shows `power_w` near `limit_w` and a low `mean_mhz`, even when it is far from `throttle_c`. The `throttler` word stays 0, so do not use it to rule this out.
+Each chip of an N300 lowers its clock to stay at 85 W. It then shows `mean_w` near `power_limit_w` and a low `mean_mhz`, even when it is far from `throttle_c`. The `throttler` word stays 0, so do not use it to rule this out.
 
 Identical code can get slower while the chip warms up during a comparison. A matmul ran at 597 MHz when the chip peaked at 42 °C, and at 561 MHz 42 s later at 57 °C. Check `mean_mhz` in `conditions`, which needs no register reads, or `clock_pct` in the output of `compare`. Use several `--rounds`, so that base runs surround each variant.
 
@@ -464,7 +464,7 @@ pixi run tt-pilot query 42 startup
 
 Read `whole` first. A server window ends at warm-up completion, falling back to the first replay submission or recording end. A warm worker has one window per command, including execution. `open chips` covers time from recording start to the first chip opening, including earlier host setup.
 
-`busy_s` counts overlapping intervals within a part once. Building programs can overlap loading the model, so adding parts can exceed the total. `other` covers time outside known parts. A missing measurement can leave a NULL. A long build suggests compilation, but the recorder cannot tell whether the JIT cache hit.
+`busy_s` counts overlapping intervals within an activity once. Building programs can overlap loading the model, so adding activities can exceed the total. `other` covers time outside known activities. A missing measurement can leave a NULL. A long build suggests compilation, but the recorder cannot tell whether the JIT cache hit.
 
 ### Timeline
 

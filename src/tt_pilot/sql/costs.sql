@@ -11,15 +11,15 @@ CREATE MACRO trace_ops(on_chip := 0, of_trace := NULL) AS TABLE
 WITH means AS (
   SELECT o.call, avg(o.start_ns - s.start_ns) / 1e3 AS at_us, min_by(o.label, o.start_ns) AS label, any_value(outputs) AS outputs, any_value(scope) AS scope, count(*) AS samples,
     avg(own_ns) / 1e3 AS us, avg(idle_before_ns) / 1e3 AS idle_before_us, var_samp(own_ns + idle_before_ns) / 1e6 / count(*) AS variance, mode(limited_by) AS limited_by,
-    avg(o.cores) AS cores, avg(ns) / 1e3 AS run_us, sum(o.cycles) / sum(o.cores * op_cycles) AS even, sum(fpu) / sum(o.cycles) AS fpu,
-    sum(sfpu) / sum(o.cycles) AS sfpu, sum(unpacker) / sum(o.cycles) AS unpacker, sum(brisc_buffer + ncrisc_buffer) / sum(brisc + ncrisc) AS wait_buffer,
-    sum(brisc_semaphore + ncrisc_semaphore) / sum(brisc + ncrisc) AS wait_semaphore, 32 * sum(noc_read) / sum(ns) AS read_gbps,
+    avg(o.cores) AS cores, avg(ns) / 1e3 AS run_us, sum(o.cycles) / sum(o.cores * op_cycles) AS even, sum(fpu) / sum(o.cycles) AS fpu_share,
+    sum(sfpu) / sum(o.cycles) AS sfpu_share, sum(unpacker) / sum(o.cycles) AS unpacker_share, avg(buffer_share) AS buffer_share,
+    avg(sync_share) AS sync_share, 32 * sum(noc_read) / sum(ns) AS read_gbps,
     32 * sum(noc_write) / sum(ns) AS write_gbps, 32 * avg(noc_read) AS read_bytes,
     avg(greatest(fpu, sfpu) / nullif(compute_cores, 0) * ns_per_cycle) / 1e3 AS math_us
   FROM ops o JOIN (SELECT session, chip, replay, start_ns FROM replays) s USING (session, chip, replay)
   WHERE chip = on_chip AND trace = busiest(on_chip, of_trace) AND whole AND own_ns IS NOT NULL GROUP BY o.call)
-SELECT m.*, l.sent_bytes, max(read_gbps) FILTER (run_us > 5) OVER () AS best_gbps,
-  least(us, greatest(coalesce(math_us, 0), coalesce(read_bytes / nullif(best_gbps, 0) / 1e3, 0))) AS least_us
+SELECT m.*, l.sent_bytes, max(read_gbps) FILTER (run_us > 5) OVER () AS best_read_gbps,
+  least(us, greatest(coalesce(math_us, 0), coalesce(read_bytes / nullif(best_read_gbps, 0) / 1e3, 0))) AS least_us
 FROM means m LEFT JOIN (SELECT a AS call, any_value(b) AS sent_bytes FROM events WHERE name = 'trace.launch' GROUP BY a) l USING (call)
 ORDER BY at_us;
 COMMENT ON MACRO TABLE trace_ops IS
@@ -36,7 +36,7 @@ beside AS (
 longest AS (
   SELECT session, chip, replay, arg_max(label, ns) AS op, max(ns) AS ns
   FROM (SELECT session, chip, replay, label, sum(own_ns) AS ns FROM ops WHERE trace IS NULL GROUP BY ALL) GROUP BY ALL)
-SELECT s.session, s.chip, s.trace, s.replay, s.start_ns, round(s.period_ns / 1e6, 2) AS ms, round(s.usual_period / 1e6, 2) AS usual_ms, s.complete AS read,
+SELECT s.session, s.chip, s.trace, s.replay, s.start_ns, round(s.period_ns / 1e6, 2) AS period_ms, round(s.usual_period / 1e6, 2) AS usual_period_ms, s.complete,
   round((s.ns - s.usual_ns) / 1e6, 2) AS replay_extra_ms, b.n AS other_ops, round(b.ns / 1e6, 2) AS other_ops_ms,
   if(s.complete, round((s.period_ns - s.ns - coalesce(b.ns, 0)) / 1e6, 2), NULL) AS idle_ms, l.op AS longest_op, round(l.ns / 1e6, 2) AS longest_op_ms
 FROM slow s LEFT JOIN beside b USING (session, chip, replay) LEFT JOIN longest l USING (session, chip, replay) ORDER BY s.start_ns, s.chip;
@@ -53,13 +53,13 @@ CREATE MACRO costs(on_chip := 0, of_trace := NULL, per := 'op') AS TABLE
 WITH grouped AS (
   SELECT *, group_name(per, label, outputs, scope, call) AS what
   FROM trace_ops(on_chip := on_chip, of_trace := of_trace))
-SELECT what, count(*) AS n, round(sum(us), 1) AS us, round(sum(idle_before_us), 1) AS idle_before_us,
+SELECT what, count(*) AS ops, round(sum(us), 1) AS us, round(sum(idle_before_us), 1) AS idle_before_us,
   round(100 * sum(us + idle_before_us) / sum(sum(us + idle_before_us)) OVER (), 1) AS pct, -- An op that was read once has no variance, and sum() would skip it.
   if(count(variance) = count(*), round(1.96 * sqrt(sum(variance)), 1), NULL) AS ci95_us,
   round(avg(cores))::INTEGER AS cores, mode(limited_by) AS limited_by, round(sum(us * (1 - even)), 1) AS uneven_us,
   round(sum(us) - count(*) * min(us), 1) AS over_best_us, round(sum(us - least_us), 1) AS over_least_us,
-  round(sum(fpu * us) / sum(us), 2) AS fpu, round(sum(sfpu * us) / sum(us), 2) AS sfpu, round(sum(unpacker * us) / sum(us), 2) AS unpacker,
-  round(sum(wait_buffer * us) / sum(us), 2) AS wait_buffer, round(sum(wait_semaphore * us) / sum(us), 2) AS wait_semaphore,
+  round(sum(fpu_share * us) / sum(us), 2) AS fpu_share, round(sum(sfpu_share * us) / sum(us), 2) AS sfpu_share, round(sum(unpacker_share * us) / sum(us), 2) AS unpacker_share,
+  round(sum(buffer_share * us) / sum(us), 2) AS buffer_share, round(sum(sync_share * us) / sum(us), 2) AS sync_share,
   round(sum(read_gbps * run_us) / sum(run_us), 1) AS read_gbps, round(sum(write_gbps * run_us) / sum(run_us), 1) AS write_gbps, min(samples) AS samples
 FROM grouped GROUP BY what ORDER BY us DESC;
 COMMENT ON MACRO TABLE costs IS
@@ -76,21 +76,21 @@ WITH judged AS (
   SELECT group_name(per, p.label, p.outputs, p.scope, p.call) AS what, o.own_ns / p.samples / 1e3 AS us,
     limit_of(o.limited_by = 'background', o.compute_cores, o.cycles, o.fpu, o.sfpu, o.unpacker, o.packer, o.buffer_share, o.sync_share,
       math_min := math_min, pack_min := pack_min, idle_max := idle_max, wait_min := wait_min, sync_min := sync_min, buffer_min := buffer_min) AS verdict,
-    (o.fpu + o.sfpu) / o.cycles AS math, greatest(o.unpacker, o.packer) / o.cycles AS pack, o.buffer_share, o.sync_share
+    (o.fpu + o.sfpu) / o.cycles AS math_share, greatest(o.unpacker, o.packer) / o.cycles AS pack_share, o.buffer_share, o.sync_share
   FROM ops o SEMI JOIN replays s USING (session, chip, replay)
   JOIN trace_ops(on_chip := on_chip, of_trace := of_trace) p ON p.call = o.call
   WHERE o.chip = on_chip AND o.trace = busiest(on_chip, of_trace) AND o.whole AND o.own_ns IS NOT NULL)
 SELECT what, verdict AS limited_by, count(*) AS samples, round(sum(us), 1) AS us,
-  round(100 * sum(us) / nullif(sum(sum(us)) OVER (PARTITION BY what), 0), 1) AS pct,
-  round(avg(math), 3) AS math, round(avg(pack), 3) AS pack, round(avg(buffer_share), 3) AS buffer_share, round(avg(sync_share), 3) AS sync_share
+  round(100 * sum(us) / nullif(sum(sum(us)) OVER (PARTITION BY what), 0), 1) AS label_pct,
+  round(avg(math_share), 3) AS math_share, round(avg(pack_share), 3) AS pack_share, round(avg(buffer_share), 3) AS buffer_share, round(avg(sync_share), 3) AS sync_share
 FROM judged GROUP BY what, verdict ORDER BY sum(sum(us)) OVER (PARTITION BY what) DESC, what, sum(us) DESC, verdict;
 COMMENT ON MACRO TABLE limits IS
 'What limits each op, and would another threshold say something else?
-Each label of a row in costs() has its part of the time (pct) and the average shares that decided it.
+Each label of a row in costs() has its part of the time (label_pct) and the average shares that decided it.
 Pass a threshold to change the labels of this query only, such as limits(per := ''label'', math_min := 0.4):
-math_min (0.5): from this share of math on, the FPU or SFPU is the limit.
-pack_min (0.6): from this share of pack on, the unpacker or packer is.
-idle_max (0.1): below this share of pack, both count as idle.
+math_min (0.5): from this math_share on, the FPU or SFPU is the limit.
+pack_min (0.6): from this pack_share on, the unpacker or packer is.
+idle_max (0.1): below this pack_share, both count as idle.
 wait_min (0.3): from this buffer_share on, compute is the slow stage.
 sync_min (0.3): from this sync_share on, the op can be data: sync.
 buffer_min (0.5): from this buffer_share on, an op that compute does not limit is data: buffer.
@@ -101,7 +101,7 @@ WITH s AS (SELECT * FROM replays WHERE trace = busiest(on_chip, of_trace)), o AS
 SELECT round((SELECT avg(period_ns) FROM s WHERE chip = on_chip AND period_ns < 1.5 * (SELECT median(period_ns) FROM s)) / 1e3) AS period_us,
   round((SELECT median(wait_for_host_ns) FROM s WHERE chip = on_chip) / 1e3) AS wait_for_host_us, round((SELECT avg(ns) FROM s WHERE chip = on_chip) / 1e3) AS replay_us,
   round((SELECT avg(ns) FROM s WHERE chip <> on_chip) / 1e3) AS other_chip_us, round(sum(us)) AS ops_us, round(sum(idle_before_us)) AS idle_us, count(*) AS ops,
-  round(sum(math_us)) AS math_us, round(sum(read_bytes) / 1e6) AS read_mb, round(any_value(best_gbps), 1) AS best_read_gbps,
+  round(sum(math_us)) AS math_us, round(sum(read_bytes) / 1e6) AS read_mb, round(any_value(best_read_gbps), 1) AS best_read_gbps,
   round(sum(least_us)) AS least_us
 FROM o;
 COMMENT ON MACRO TABLE bounds IS
@@ -109,7 +109,7 @@ COMMENT ON MACRO TABLE bounds IS
 least_us is the replay with no gaps and with every op at its math or at the best read rate.';
 
 CREATE MACRO op_cores(of_call, on_chip := 0) AS TABLE
-WITH c AS (SELECT *, start - min(start) OVER (PARTITION BY pid, opening, replay, segment) AS late FROM cores WHERE call = of_call AND chip = on_chip)
+WITH c AS (SELECT *, start_cycle - min(start_cycle) OVER (PARTITION BY pid, opening, replay, segment) AS late FROM cores WHERE call = of_call AND chip = on_chip)
 SELECT x, y, count(*) AS samples, round(avg(late)) AS start, round(avg(cycles)) AS cycles, round(avg(late + cycles)) AS "end",
   round(avg(fpu)) AS fpu, round(avg(sfpu)) AS sfpu, round(avg(unpacker)) AS unpacker, round(avg(packer)) AS packer, 32 * round(avg(noc_read)) AS read_bytes,
   32 * round(avg(noc_write)) AS write_bytes, round(avg(brisc)) AS brisc, round(avg(brisc_buffer)) AS brisc_buffer, round(avg(brisc_semaphore)) AS brisc_semaphore,

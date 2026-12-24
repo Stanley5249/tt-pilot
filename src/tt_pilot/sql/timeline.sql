@@ -7,18 +7,18 @@
 -- so the columns of flows need their table here.
 CREATE VIEW counters AS
 WITH places AS (
-  SELECT session, chip, kind, if(metric LIKE 'write%', 'write', metric) AS way, f.from_ns AS begin_ns, f.to_ns AS end_ns, clock_error_ns, bytes / (f.to_ns - f.from_ns) AS rate,
-    row_number() OVER (PARTITION BY session, source, metric ORDER BY f.from_ns) AS round, count(DISTINCT (source, metric)) OVER (PARTITION BY session, chip, kind, way) AS places
-  FROM flows f WHERE metric IN ('read', 'write', 'write_posted', 'sent', 'received') AND if(kind = 'eth', channel, bank) IS NOT NULL),
+  SELECT session, chip, tile, if(metric LIKE 'write%', 'write', metric) AS direction, f.from_ns AS begin_ns, f.to_ns AS end_ns, clock_error_ns, bytes / (f.to_ns - f.from_ns) AS rate,
+    row_number() OVER (PARTITION BY session, source, metric ORDER BY f.from_ns) AS round, count(DISTINCT (source, metric)) OVER (PARTITION BY session, chip, tile, direction) AS places
+  FROM flows f WHERE metric IN ('read', 'write', 'write_posted', 'sent', 'received') AND if(tile = 'eth', channel, bank) IS NOT NULL),
 rounds AS (
-  SELECT chip, kind, way, min(p.begin_ns) AS start_ns, max(p.end_ns) AS last_ns, max(p.begin_ns) - min(p.begin_ns) + max(p.end_ns) - min(p.end_ns) AS spread,
+  SELECT chip, tile, direction, min(p.begin_ns) AS start_ns, max(p.end_ns) AS last_ns, max(p.begin_ns) - min(p.begin_ns) + max(p.end_ns) - min(p.end_ns) AS spread,
     if(count(rate) = any_value(places) AND spread < 0.5 * (last_ns - start_ns), sum(rate), NULL) AS value, max(p.clock_error_ns) + spread AS clock_error_ns
-  FROM places p GROUP BY session, chip, kind, way, round),
+  FROM places p GROUP BY session, chip, tile, direction, round),
 used AS (SELECT if(a = (SELECT collector_pid FROM run), 'tt-pilot', 'process ' || a) AS owner, start_ns, b, c, d, lag(start_ns) OVER w AS before_ns, c - lag(c) OVER w AS cpu_ns FROM events WHERE name = 'process' WINDOW w AS (PARTITION BY a ORDER BY start_ns))
-SELECT 'chip ' || chip || ' ' || if(kind = 'eth', 'ethernet', kind) || ' ' || way AS counter, start_ns, last_ns AS end_ns, value, 'GB/s' AS unit, clock_error_ns::BIGINT AS clock_error_ns FROM rounds
+SELECT 'chip ' || chip || ' ' || if(tile = 'eth', 'ethernet', tile) || ' ' || direction AS counter, start_ns, last_ns AS end_ns, value, 'GB/s' AS unit, clock_error_ns::BIGINT AS clock_error_ns FROM rounds
 UNION ALL SELECT 'chip ' || chip || ' ' || unnest(['power', 'current', 'temperature', 'firmware clock']), before_ns, after_ns,
   unnest([power_w, current_a, asic_c, aiclk_mhz]::DOUBLE[]), unnest(['W', 'A', 'C', 'MHz']), NULL FROM firmware
-UNION ALL SELECT 'chip ' || chip || ' clock', ns, ns + length, 1000 / rate, 'MHz', clock_error_ns FROM clock
+UNION ALL SELECT 'chip ' || chip || ' clock', start_ns, start_ns + ns, 1000 / rate, 'MHz', clock_error_ns FROM clock
 UNION ALL SELECT 'chip ' || chip || ' overwritten', time_ns::BIGINT, time_ns::BIGINT, overwritten::DOUBLE, 'records', 0 FROM telemetry
 UNION ALL SELECT owner || ' memory', start_ns, start_ns, b / 1e9, 'GB', NULL FROM used
 UNION ALL SELECT owner || ' cpu', before_ns, start_ns, if(cpu_ns >= 0, cpu_ns / (start_ns - before_ns), NULL), 'cores', NULL FROM used WHERE before_ns IS NOT NULL
@@ -44,7 +44,7 @@ pairs AS (
   FROM segments WINDOW w AS (PARTITION BY session, chip ORDER BY segment)),
 late AS (SELECT DISTINCT session, chip FROM core_records WHERE first_index > 0)
 SELECT chip, least(last_ns, first_ns) AS start_ns, first_ns AS end_ns, if(last_error IS NULL OR first_error IS NULL, NULL, greatest(last_error, first_error)) AS clock_error_ns,
-  'op records skipped' AS what FROM pairs WHERE last_ns IS NOT NULL
+  'op records skipped' AS reason FROM pairs WHERE last_ns IS NOT NULL
 UNION ALL SELECT chip, c.time_ns, first_ns, first_error, 'first op records missing' FROM pairs p JOIN chips c USING (session, chip) SEMI JOIN late USING (session, chip) WHERE last_ns IS NULL
 UNION ALL SELECT chip, coalesce(unreadable_since_ns, opened_ns), ended_ns, 0, 'chip stopped answering'
   FROM coverage JOIN (SELECT chip, max(time_ns) AS opened_ns FROM chips GROUP BY chip) USING (chip), run WHERE error IS NOT NULL
@@ -55,7 +55,7 @@ Lists skipped or removed op records, a chip that stopped answering and counter i
 An op that lacks only some cores has whole = false instead. end_ns is NULL while a recording runs.';
 
 -- A step without a ready token computed a part of the prompt, so its work belongs to the wait for the next token.
-CREATE VIEW token_times AS
+CREATE VIEW request_waits AS
 WITH life AS (
   SELECT pid, text AS request, min(start_ns) FILTER (name = 'request.arrived') AS arrived_ns, min(start_ns) FILTER (name = 'request.scheduled') AS scheduled_ns
   FROM events WHERE name IN ('request.arrived', 'request.scheduled') GROUP BY ALL),
@@ -78,9 +78,9 @@ part AS (
   FROM ran WINDOW w AS (PARTITION BY pid, request, until_ns ORDER BY engine_step)
   UNION ALL SELECT pid, request, if(count(end_ns) = count(*), 'wait for read', 'no chip times'), max(engine_step), coalesce(max(end_ns) FILTER (end_ns > start_ns), any_value(since_ns)), until_ns, any_value(clock_error_ns)
   FROM work GROUP BY pid, request, until_ns)
-SELECT pid, request, dense_rank() OVER (PARTITION BY pid ORDER BY coalesce(arrived_ns, scheduled_ns), request) AS arrival, engine_step, part, start_ns, end_ns, clock_error_ns
+SELECT pid, request, dense_rank() OVER (PARTITION BY pid ORDER BY coalesce(arrived_ns, scheduled_ns), request) AS arrival, engine_step, part AS waiting_for, start_ns, end_ns, clock_error_ns
 FROM part JOIN life USING (pid, request) WHERE end_ns IS NULL OR end_ns > start_ns;
-COMMENT ON VIEW token_times IS
+COMMENT ON VIEW request_waits IS
 'What was a request waiting for at each moment?
 The parts of a step add up to the time between two tokens. prefill and decode are the times when a chip ran the step, for
 all requests in it. wait for step: the chips had not started the next step of this request. preempted: the same, after the
@@ -91,12 +91,12 @@ only from the moment of the read. no chip times: the recording lacks the end of 
 -- Every flight has a decode and a prefill, so the longest of each kind of wait says more than the longest waits of all.
 CREATE VIEW moments AS
 WITH waits AS (
-  SELECT part AS what, 'request ' || arrival || ' (' || request || ')' AS track, (end_ns - start_ns) / 1e6 AS ms, median(ms) OVER (PARTITION BY part) AS usual_ms, start_ns, end_ns FROM token_times WHERE part <> 'no chip times' AND end_ns IS NOT NULL),
+  SELECT waiting_for AS what, 'request ' || arrival || ' (' || request || ')' AS track, (end_ns - start_ns) / 1e6 AS ms, median(ms) OVER (PARTITION BY waiting_for) AS usual_ms, start_ns, end_ns FROM request_waits WHERE waiting_for <> 'no chip times' AND end_ns IS NOT NULL),
 -- A replay lasts until the next one starts, because the time between them is what a user waits for. All
 -- chips of a mesh run the same replays, so one is enough.
 periods AS (
   SELECT 'replay of trace ' || trace AS what, 'replays' AS track, period_ns / 1e6 AS ms, median(ms) OVER (PARTITION BY session, trace) AS usual_ms, start_ns, start_ns + period_ns AS end_ns
-  FROM replays WHERE chip = (SELECT min(chip) FROM replays) AND period_ns IS NOT NULL AND trace IS NOT NULL AND NOT EXISTS (FROM token_times))
+  FROM replays WHERE chip = (SELECT min(chip) FROM replays) AND period_ns IS NOT NULL AND trace IS NOT NULL AND NOT EXISTS (FROM request_waits))
 SELECT what, track, round((start_ns - (SELECT started_ns FROM run)) / 1e9, 3) AS at_s, round(ms, 1) AS ms, round(usual_ms, 1) AS usual_ms, start_ns, end_ns
 FROM (FROM waits UNION ALL FROM periods) QUALIFY row_number() OVER (PARTITION BY what ORDER BY ms DESC, start_ns) = 1
 ORDER BY ms DESC, what LIKE '%+%'; -- a prefill explains the step that it shares with a decode
@@ -123,7 +123,7 @@ FROM changes GROUP BY chip, counter, unit, at_ns;
 
 -- Host spans of one thread nest, and so do the rows of every other track, because a viewer stacks what overlaps.
 CREATE VIEW timeline AS
-WITH parts AS (SELECT *, 'request ' || arrival || ' (' || request || ')' AS track FROM token_times),
+WITH parts AS (SELECT *, 'request ' || arrival || ' (' || request || ')' AS track FROM request_waits),
 -- One step can hold ops outside traces and several replays, on two chips whose times differ a little.
 work AS (
   SELECT pid, engine_step, if(replay IS NULL, 'untraced ops', 'replay of trace ' || coalesce(any_value(trace)::VARCHAR, '?')) AS name, replay, sum(ops) AS ops, min(start_ns) AS first_ns, max(end_ns) AS last_ns,
@@ -141,7 +141,7 @@ busy AS (
 nested AS (
   SELECT t.pid, t.track, t.clock_error_ns, i.name, i.engine_step, i.replay, i.ops, least(t.end_ns, i.last_ns) AS end_ns,
     greatest(t.start_ns + 1, i.first_ns, max(i.last_ns) OVER (PARTITION BY t.pid, t.request, t.engine_step ORDER BY i.first_ns ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW)) AS start_ns
-  FROM parts t JOIN (FROM work QUALIFY count(*) OVER (PARTITION BY pid, engine_step) > 1) i USING (pid, engine_step) WHERE t.part LIKE 'prefill%' OR t.part LIKE 'decode%'),
+  FROM parts t JOIN (FROM work QUALIFY count(*) OVER (PARTITION BY pid, engine_step) > 1) i USING (pid, engine_step) WHERE t.waiting_for LIKE 'prefill%' OR t.waiting_for LIKE 'decode%'),
 -- Ops that follow each other in one scope, such as a layer of the model.
 islands AS (
   SELECT *, row_number() OVER (PARTITION BY session, chip ORDER BY start_ns, call) - row_number() OVER (PARTITION BY session, chip, replay, scope ORDER BY start_ns, call) AS island
@@ -164,7 +164,7 @@ UNION ALL SELECT 'chip ' || chip, if(limited_by = 'background', 'background ops'
   FROM ops o LEFT JOIN programs p USING (pid, program)
 UNION ALL SELECT 'chip ' || chip, 'ops', scope, start_ns, end_ns, {replay: replay, ops: ops, own_us: own_ns / 1e3, idle_before_us: idle_before_ns / 1e3}::JSON, clock_error_ns FROM scoped
 -- The counters fail at different times, so each has a track. Rounds that got out of step can overlap.
-UNION ALL SELECT 'chip ' || chip, if(what LIKE 'no rate of %', 'missing ' || what[12:], 'missing records'), what, start_ns, least(end_ns, lead(start_ns) OVER (PARTITION BY chip, what ORDER BY start_ns)), {clock_error_us: clock_error_ns / 1e3}::JSON, clock_error_ns FROM unread
+UNION ALL SELECT 'chip ' || chip, if(reason LIKE 'no rate of %', 'missing ' || reason[12:], 'missing records'), reason, start_ns, least(end_ns, lead(start_ns) OVER (PARTITION BY chip, reason ORDER BY start_ns)), {clock_error_us: clock_error_ns / 1e3}::JSON, clock_error_ns FROM unread
 UNION ALL SELECT 'host process ' || pid, 'thread ' || thread, if(name = 'scope', text, name), start_ns, end_ns, {a: a, b: b, c: c, d: d, text: text,
   engine_step: CASE WHEN name = 'scheduler.schedule' THEN nullif(d, 0) - 1 WHEN name IN ('model.execute', 'runner.execute', 'runner.sample', 'runner.read_tokens') THEN a END}::JSON, 0
   FROM events WHERE name <> 'process'
@@ -177,7 +177,7 @@ UNION ALL SELECT 'engine ' || pid, 'engine steps', CASE WHEN prefill_rows = 0 TH
 UNION ALL SELECT 'engine ' || pid, track, coalesce('TTFT ' || ttft_ms::BIGINT || ' ms' || coalesce(', TPOT ' || round(decode_ms / nullif(output - 1, 0), 1) || ' ms', ''), 'no token'), start_ns, end_ns, {request: request, prompt: prompt, cached: cached, output: output, ttft_ms: ttft_ms, tpot_ms: decode_ms / nullif(output - 1, 0),
   queue_ms: queue_ms, prefill_ms: prefill_ms, decode_ms: decode_ms, longest_token_wait_ms: worst_token_ms, preempted: preempted, finished: finished}::JSON, clock_error_ns
   FROM (SELECT pid, track, request, min(start_ns) AS start_ns, max(coalesce(end_ns, start_ns)) AS end_ns, max(clock_error_ns) AS clock_error_ns FROM parts GROUP BY ALL) JOIN requests USING (request)
-UNION ALL SELECT 'engine ' || pid, track, part, start_ns, end_ns, {engine_step: engine_step, prefilled: prefilled, prefill_beside: prefill_beside, drafts: drafts, accepted: accepted, clock_error_us: clock_error_ns / 1e3}::JSON, clock_error_ns
+UNION ALL SELECT 'engine ' || pid, track, waiting_for, start_ns, end_ns, {engine_step: engine_step, prefilled: prefilled, prefill_beside: prefill_beside, drafts: drafts, accepted: accepted, clock_error_us: clock_error_ns / 1e3}::JSON, clock_error_ns
   FROM parts LEFT JOIN tokens USING (pid, request, engine_step)
 UNION ALL SELECT 'engine ' || pid, track, name, start_ns, end_ns, {engine_step: engine_step, replay: replay, ops: ops, clock_error_us: clock_error_ns / 1e3}::JSON, clock_error_ns
   FROM nested WHERE end_ns > start_ns;
@@ -204,20 +204,20 @@ SELECT 'schedule', 'host process ' || s.pid, 'thread ' || s.thread, s.start_ns, 
 FROM events s JOIN events m ON m.pid = s.pid AND m.a = s.d - 1 AND m.name = 'model.execute' WHERE s.name = 'scheduler.schedule' AND s.d > 0 AND m.start_ns >= s.start_ns
 UNION ALL
 SELECT 'token', 'host process ' || t.pid, 'thread ' || m.thread, m.start_ns, 'engine ' || t.pid, 'request ' || t.arrival || ' (' || t.request || ')', greatest(t.start_ns, m.start_ns)
-FROM token_times t JOIN events m ON m.pid = t.pid AND m.name = 'model.execute' AND m.a = t.engine_step WHERE (t.part LIKE 'prefill%' OR t.part LIKE 'decode%') AND t.end_ns > m.start_ns
+FROM request_waits t JOIN events m ON m.pid = t.pid AND m.name = 'model.execute' AND m.a = t.engine_step WHERE (t.waiting_for LIKE 'prefill%' OR t.waiting_for LIKE 'decode%') AND t.end_ns > m.start_ns
 UNION ALL
 SELECT 'read', 'engine ' || t.pid, 'request ' || t.arrival || ' (' || t.request || ')', t.start_ns, 'host process ' || r.pid, 'thread ' || r.thread, greatest(r.start_ns, t.start_ns)
-FROM token_times t JOIN events r ON r.pid = t.pid AND r.name = 'runner.read_tokens' AND r.a = t.engine_step WHERE t.part = 'wait for read' AND r.end_ns > t.start_ns;
+FROM request_waits t JOIN events r ON r.pid = t.pid AND r.name = 'runner.read_tokens' AND r.a = t.engine_step WHERE t.waiting_for = 'wait for read' AND r.end_ns > t.start_ns;
 
 -- One core runs one op at a time, so the cores of a track never overlap. Both ends use the lines of `clock`, which meet.
 CREATE MACRO core_times(from_ns, to_ns) AS TABLE
 WITH near AS (SELECT session, pid, chip, segment, replay, call, label FROM ops WHERE end_ns >= from_ns AND start_ns <= to_ns),
 placed AS (
-  SELECT n.session, n.label, c.*, c.start + c.cycles AS stop FROM cores c JOIN chips h USING (pid, opening, chip)
+  SELECT n.session, n.label, c.*, c.start_cycle + c.cycles AS stop FROM cores c JOIN chips h USING (pid, opening, chip)
   JOIN near n ON n.session = h.session AND n.pid = c.pid AND n.chip = c.chip AND n.segment = c.segment AND n.replay IS NOT DISTINCT FROM c.replay AND n.call = c.call)
-SELECT p.chip, p.x, p.y, p.call, p.replay, p.label, k.ns + ((p.start - k.cycle) * k.rate)::BIGINT AS start_ns, l.ns + ((p.stop - l.cycle) * l.rate)::BIGINT AS end_ns,
+SELECT p.chip, p.x, p.y, p.call, p.replay, p.label, k.start_ns + ((p.start_cycle - k.cycle) * k.rate)::BIGINT AS start_ns, l.start_ns + ((p.stop - l.cycle) * l.rate)::BIGINT AS end_ns,
   p.session, p.segment, p.compute, p.cycles, p.fpu, p.sfpu, p.unpacker, p.packer, p.noc_read, p.noc_write, p.brisc, p.brisc_buffer, p.brisc_semaphore, p.ncrisc, p.ncrisc_buffer, p.ncrisc_semaphore, p.marks
-FROM placed p ASOF JOIN clock k ON k.session = p.session AND k.chip = p.chip AND k.cycle <= p.start
+FROM placed p ASOF JOIN clock k ON k.session = p.session AND k.chip = p.chip AND k.cycle <= p.start_cycle
 ASOF JOIN clock l ON l.session = p.session AND l.chip = p.chip AND l.cycle <= p.stop;
 COMMENT ON MACRO TABLE core_times IS
 'When did each core run its part of each op?

@@ -51,9 +51,9 @@ files AS (
 missing AS (SELECT coalesce(sum(n) FILTER (num_rows > 0), 0) AS n FROM (
   SELECT num_rows, first - lag(first + num_rows) OVER (PARTITION BY stream, pid ORDER BY first, num_rows) AS n FROM files)),
 -- A chip at its power limit can be slow for most of a run, so compare with its fastest readings and not with the median.
-speed AS (SELECT chip, 1e3 / rate AS mhz, length AS ns, quantile_cont(1e3 / rate, 0.99) OVER (PARTITION BY chip) AS full_mhz FROM clock WHERE length > 4e6),
+speed AS (SELECT chip, 1e3 / rate AS mhz, ns, quantile_cont(1e3 / rate, 0.99) OVER (PARTITION BY chip) AS full_mhz FROM clock WHERE ns > 4e6),
 checks AS (
-  SELECT 0 AS rank, 'exit_code' AS "check", exit_code AS value, if(exit_code <> 0, 'note', 'ok') AS level, coalesce('expected: ' || nullif(note, ''), '') AS meaning FROM run
+  SELECT 0 AS rank, 'exit_code' AS "check", exit_code AS value, if(exit_code <> 0, 'note', 'ok') AS grade, coalesce('expected: ' || nullif(note, ''), '') AS meaning FROM run
   UNION ALL SELECT 1, 'rows_lost', n - coalesce(list_sum(map_values(dropped)), 0), grade(n - coalesce(list_sum(map_values(dropped)), 0), 0, 0), 'rows whose files were gone before the collector came' FROM missing, run
   UNION ALL SELECT 2, unnest(map_keys(dropped)) || '_removed', unnest(map_values(dropped)), 'note', 'rows that the disk limit removed, the oldest first' FROM run
   UNION ALL SELECT 3, 'chip' || chip || '_unreadable_s', round((unreadable_since_ns - started_ns) / 1e9, 1), 'bad', 'seconds into the recording at which the chip was last read: ' || error
@@ -73,8 +73,8 @@ checks AS (
   UNION ALL SELECT 12, 'chip' || chip || '_reader_pct', round(100 * read_ns / ns, 1), 'ok', 'time that a host thread spent reading this chip' FROM chip
   UNION ALL SELECT 13, 'collector_cpu_pct', round(1e11 * collector_cpu_s / (ended_ns - started_ns), 1), grade(1e11 * collector_cpu_s / (ended_ns - started_ns), 25, 80), 'of one host core; peak memory ' || collector_peak_mb || ' MB' FROM run WHERE ended_ns IS NOT NULL
   UNION ALL SELECT 14, 'host_free_gb', round(min(d) / 1e9, 1), grade(-min(d) / 1e9, -4, -1), 'least available host memory; largest process ' || round(max(b) / 1e9, 1) || ' GB' FROM events WHERE name = 'process')
-SELECT "check", value, level, meaning FROM checks WHERE value IS NOT NULL ORDER BY rank, "check";
+SELECT "check", value, grade, meaning FROM checks WHERE value IS NOT NULL ORDER BY rank, "check";
 COMMENT ON VIEW health IS
 'Can this recording be trusted?
-Says what is missing, how exact the clock is and what recording cost. level is a label for value.';
+Says what is missing, how exact the clock is and what recording cost. grade is a label for value.';
 

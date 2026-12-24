@@ -65,13 +65,8 @@ def fetch(db: duckdb.DuckDBPyConnection, query: str) -> Rows:
 
 
 def columns(db: duckdb.DuckDBPyConnection, query: str) -> Rows:
-    """Say what each column of a query means, without running it. A view that the query names decides first."""
-    meanings = dict(
-        db.execute(
-            "SELECT name, meaning FROM columns WHERE view IS NULL OR list_contains(?, view) ORDER BY view NULLS FIRST",
-            [re.findall(r"\w+", query)],
-        ).fetchall()
-    )
+    """Say what each column of a query means, without running it."""
+    meanings = dict(db.execute("SELECT name, meaning FROM columns").fetchall())
     described = db.execute(f"DESCRIBE {_statement(db, query)}").fetchall()
     return [
         {"column": name, "type": kind, "meaning": meanings.get(name)}
@@ -112,9 +107,9 @@ def show(rows: Rows, args: argparse.Namespace) -> None:
 def _report(recording: Recording) -> None:
     """Say what a flight shows first and what is wrong with it. The command's own exit code matters more."""
     try:
-        for row in fetch(open_evidence(recording), "health WHERE level <> 'ok'"):
+        for row in fetch(open_evidence(recording), "health WHERE grade <> 'ok'"):
             print(
-                f"tt-pilot: {row['level']}: {row['check']} = {row['value']}, {row['meaning']}",
+                f"tt-pilot: {row['grade']}: {row['check']} = {row['value']}, {row['meaning']}",
                 file=sys.stderr,
             )
     except (LookupError, duckdb.Error) as error:

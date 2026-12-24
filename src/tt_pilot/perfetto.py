@@ -101,7 +101,7 @@ def export(
         margin = (slowest[1] - slowest[0]) // 2
         view = slowest[0] - margin - zero, slowest[1] + margin - zero
     [(requests,)] = db.execute(
-        "SELECT count(*) FROM token_times WHERE coalesce(end_ns, start_ns) >= $1 AND start_ns <= $2",
+        "SELECT count(*) FROM request_waits WHERE coalesce(end_ns, start_ns) >= $1 AND start_ns <= $2",
         [start, end],
     ).fetchall()
     [(replays,)] = db.execute(

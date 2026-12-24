@@ -17,16 +17,16 @@ lines AS (
     lead(cycle) OVER w - cycle AS ticks, length / ticks AS rate,
     (lead(ns, 10) OVER w - ns) / (lead(cycle, 10) OVER w - cycle) AS long_rate
   FROM good WINDOW w AS (PARTITION BY session, chip ORDER BY cycle))
-SELECT session, chip, cycle, cycle + ticks AS last_cycle, ns, rate, length,
+SELECT session, chip, cycle, cycle + ticks AS last_cycle, ns AS start_ns, rate, length AS ns,
   (read_ns + greatest(0, length - ticks * coalesce(quantile_cont(long_rate, 0.01) OVER of_chip, min(rate) OVER of_chip)))::BIGINT AS clock_error_ns
 FROM lines WHERE rate IS NOT NULL WINDOW of_chip AS (PARTITION BY session, chip);
 COMMENT ON TABLE clock IS
 'How do chip cycles map to host time?
-Each row is a line: ns + (cycles - cycle) * rate, exact to clock_error_ns until last_cycle. Nothing bounds the error after it.';
+Each row is a line: start_ns + (cycles - cycle) * rate, exact to clock_error_ns until last_cycle. Nothing bounds the error after it.';
 
 -- tt-metal's hostdev/flight_recorder.h describes the two exponents in `flags`.
 CREATE VIEW cores AS
-SELECT pid, opening, chip, x, y, segment, replay, call, start_hi::BIGINT << 32 | start_lo AS start, cycles::BIGINT << t AS cycles,
+SELECT pid, opening, chip, x, y, segment, replay, call, start_hi::BIGINT << 32 | start_lo AS start_cycle, cycles::BIGINT << t AS cycles,
   (flags & 8) <> 0 AS compute, fpu::BIGINT << t AS fpu, sfpu::BIGINT << t AS sfpu, unpacker::BIGINT << t AS unpacker,
   packer::BIGINT << t AS packer, noc_read::BIGINT << w AS noc_read, noc_write::BIGINT << w AS noc_write,
   brisc0::BIGINT << t AS brisc, brisc1::BIGINT << t AS brisc_buffer, brisc2::BIGINT << t AS brisc_semaphore,
@@ -39,8 +39,8 @@ COMMENT ON VIEW cores IS
 Times are in chip cycles. noc_read and noc_write are in words of 32 bytes.';
 
 CREATE TEMP TABLE folded AS
-SELECT pid, opening, chip, replay, call, min(segment) AS segment, min(start) AS start, max(start) AS last_start,
-  max(start + cycles) AS "end", min(start + cycles) AS first_end, count(*)::INTEGER AS cores,
+SELECT pid, opening, chip, replay, call, min(segment) AS segment, min(start_cycle) AS start, max(start_cycle) AS last_start,
+  max(start_cycle + cycles) AS "end", min(start_cycle + cycles) AS first_end, count(*)::INTEGER AS cores,
   count_if(compute)::INTEGER AS compute_cores, max(resolution_cycles) AS resolution_cycles,
   sum(COLUMNS('^(cycles|fpu|sfpu|unpacker|packer|noc_read|noc_write|n?c?b?risc.*)$'))::BIGINT AS '\0'
 FROM cores GROUP BY ALL;
@@ -88,8 +88,8 @@ WITH placed AS (
   -- The clock may change while an op runs, so each end has an error of its own. Without both, the error is unknown.
   SELECT h.session, f.* EXCLUDE (opening), k.rate, c.trace, c.program,
     CASE WHEN f.start <= k.last_cycle AND f."end" <= l.last_cycle THEN greatest(k.clock_error_ns, l.clock_error_ns) END AS clock_error_ns,
-    coalesce(f.cores >= c.cores, true) AS whole, k.ns + ((f.start - k.cycle) * k.rate)::BIGINT AS start_ns,
-    l.ns + ((f."end" - l.cycle) * l.rate)::BIGINT AS end_ns, if(c.opens_trace, r.begin::BIGINT, NULL) AS arrived
+    coalesce(f.cores >= c.cores, true) AS whole, k.start_ns + ((f.start - k.cycle) * k.rate)::BIGINT AS start_ns,
+    l.start_ns + ((f."end" - l.cycle) * l.rate)::BIGINT AS end_ns, if(c.opens_trace, r.begin::BIGINT, NULL) AS arrived
   FROM folded f JOIN chips h USING (pid, opening, chip)
   LEFT JOIN calls c ON c.pid = f.pid AND c.call = f.call
   LEFT JOIN read_parquet('$RUN/replays/*.parquet') r ON r.pid = f.pid AND r.opening = f.opening AND r.chip = f.chip AND r.replay = f.replay
@@ -139,9 +139,9 @@ WITH sent AS (
   ASOF JOIN (FROM events WHERE name = 'trace.replay') r ON r.pid = s.pid AND r.thread = s.thread AND r.start_ns <= s.start_ns),
 seen AS (
   SELECT h.session, r.*, t.* EXCLUDE (pid, opening, replay),
-    k.ns + ((r.begin::BIGINT - k.cycle) * k.rate)::BIGINT AS start_ns,
+    k.start_ns + ((r.begin::BIGINT - k.cycle) * k.rate)::BIGINT AS start_ns,
     CASE WHEN r.begin <= k.last_cycle AND r."end" <= l.last_cycle THEN greatest(k.clock_error_ns, l.clock_error_ns) END AS clock_error_ns,
-    l.ns + ((r."end"::BIGINT - l.cycle) * l.rate)::BIGINT AS last_ns
+    l.start_ns + ((r."end"::BIGINT - l.cycle) * l.rate)::BIGINT AS last_ns
   FROM read_parquet('$RUN/replays/*.parquet') r JOIN chips h USING (pid, opening, chip)
   LEFT JOIN sent t ON t.pid = r.pid AND t.opening = r.opening AND t.replay = r.replay
   ASOF LEFT JOIN clock k ON k.session = h.session AND k.chip = r.chip AND k.cycle <= r.begin
@@ -183,8 +183,8 @@ CREATE VIEW traces AS
 SELECT trace, chip, count(*) AS replays, count(ns) AS timed_replays, round(median(ns) / 1e6, 3) AS median_ms, round(avg(ns) / 1e6, 3) AS mean_ms,
   round(1.96 * stddev_samp(ns) / sqrt(count(ns)) / 1e6, 3) AS ci95_ms, round(quantile_cont(ns, 0.95) / 1e6, 3) AS p95_ms,
   round(median(period_ns) / 1e6, 3) AS period_ms, round(median(wait_for_host_ns) / 1e6, 3) AS wait_for_host_ms, count_if(complete) AS complete_replays,
-  round(100 * sum(ns) / sum(sum(ns)) OVER (PARTITION BY chip), 1) AS pct
-FROM replays GROUP BY trace, chip ORDER BY pct DESC, chip;
+  round(100 * sum(ns) / sum(sum(ns)) OVER (PARTITION BY chip), 1) AS chip_pct
+FROM replays GROUP BY trace, chip ORDER BY chip_pct DESC, chip;
 COMMENT ON VIEW traces IS
 'How long does a replay of each trace take, and how long does the chip wait for the host?';
 

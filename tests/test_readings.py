@@ -73,7 +73,7 @@ def test_traffic_counts_whole_replays_and_intervals(process: Process) -> None:
     # 32 and 64 bytes a microsecond, in steps of 10 ms
     assert ask(
         process,
-        "SELECT chip, way, gb_per_s, mb_per_replay, busiest, unevenness, covered_ms, gaps FROM traffic",
+        "SELECT chip, direction, gb_per_s, mb_per_replay, busiest, unevenness, covered_ms, gaps FROM traffic",
     ) == [(0, "read", 0.096, 0.96, 1, 1.333, 80, 0)]
 
 
@@ -87,7 +87,7 @@ def test_health_names_slipped_blocks_and_late_reads(process: Process) -> None:
         process.read_block(1, at * MS, [at])
     assert ask(
         process,
-        """SELECT "check", value, level FROM health
+        """SELECT "check", value, grade FROM health
         WHERE "check" LIKE '%slipped%' OR "check" LIKE '%late_reads%' ORDER BY ALL""",
     ) == [("chip0_late_reads_pct", 50, "note"), ("chip0_slipped_blocks", 1, "bad")]
 
@@ -129,7 +129,7 @@ def test_the_timeline_shows_what_nobody_read(process: Process) -> None:
     ]
     assert rows(
         db,
-        """SELECT chip, what, start_ns, if(end_ns = (SELECT ended_ns FROM run), 'end', end_ns::VARCHAR), clock_error_ns
+        """SELECT chip, reason, start_ns, if(end_ns = (SELECT ended_ns FROM run), 'end', end_ns::VARCHAR), clock_error_ns
         FROM unread ORDER BY ALL""",
     ) == [
         (0, "first op records missing", 0, str(10 * MS), 1),

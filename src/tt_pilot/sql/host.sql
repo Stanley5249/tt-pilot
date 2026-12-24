@@ -98,7 +98,7 @@ COMMENT ON TABLE calls IS
 call is the id that TT-Metal gives the call, its runtime id. program is its row in programs.';
 
 CREATE VIEW host_spans AS
-SELECT name, count(*) AS n, round(sum(end_ns - start_ns) / 1e6, 1) AS total_ms, round(median(end_ns - start_ns) / 1e6, 3) AS median_ms,
+SELECT name, count(*) AS spans, round(sum(end_ns - start_ns) / 1e6, 1) AS total_ms, round(median(end_ns - start_ns) / 1e6, 3) AS median_ms,
   round(quantile_cont(end_ns - start_ns, 0.95) / 1e6, 3) AS p95_ms, round(max(end_ns - start_ns) / 1e6, 1) AS max_ms
 FROM events WHERE end_ns > start_ns GROUP BY name ORDER BY total_ms DESC;
 COMMENT ON VIEW host_spans IS
@@ -124,38 +124,38 @@ captured AS (
   ASOF JOIN (FROM events WHERE name = 'trace.end') e ON e.pid = b.pid AND e.thread = b.thread AND e.a = b.a AND e.start_ns >= b.start_ns),
 parts AS (
   SELECT pid, CASE name WHEN 'worker.load_model' THEN 'load model' WHEN 'worker.warmup' THEN 'warm up' WHEN 'op.build' THEN 'build programs'
-    WHEN 'queue.write' THEN 'write to chips' WHEN 'queue.read' THEN 'read from chips' WHEN 'queue.finish' THEN 'wait for chips' END AS part,
+    WHEN 'queue.write' THEN 'write to chips' WHEN 'queue.read' THEN 'read from chips' WHEN 'queue.finish' THEN 'wait for chips' END AS activity,
     start_ns, end_ns, if(name IN ('queue.write', 'queue.read'), b, NULL) AS bytes
   FROM events WHERE name IN ('worker.load_model', 'worker.warmup', 'op.build', 'queue.write', 'queue.read', 'queue.finish')
   UNION ALL SELECT pid, 'capture traces', start_ns, end_ns, NULL FROM captured
   UNION ALL SELECT pid, 'open chips', (SELECT started_ns FROM run), min(time_ns), NULL FROM chips GROUP BY pid),
-names AS (SELECT unnest(['open chips', 'load model', 'build programs', 'write to chips', 'read from chips', 'wait for chips', 'capture traces', 'warm up']) AS part),
-known AS (SELECT DISTINCT pid, part FROM parts),
+names AS (SELECT unnest(['open chips', 'load model', 'build programs', 'write to chips', 'read from chips', 'wait for chips', 'capture traces', 'warm up']) AS activity),
+known AS (SELECT DISTINCT pid, activity FROM parts),
 clipped AS (
-  SELECT w.*, p.part, greatest(p.start_ns, w.begin_ns) AS start_ns, least(p.end_ns, w.until_ns) AS end_ns, p.bytes
+  SELECT w.*, p.activity, greatest(p.start_ns, w.begin_ns) AS start_ns, least(p.end_ns, w.until_ns) AS end_ns, p.bytes
   FROM windows w JOIN parts p ON p.pid = w.pid AND p.end_ns >= w.begin_ns AND p.start_ns <= w.until_ns),
 merged AS (
-  SELECT *, greatest(0, end_ns - greatest(start_ns, coalesce(max(end_ns) OVER (PARTITION BY pid, begin_ns, part ORDER BY start_ns, end_ns
+  SELECT *, greatest(0, end_ns - greatest(start_ns, coalesce(max(end_ns) OVER (PARTITION BY pid, begin_ns, activity ORDER BY start_ns, end_ns
     ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), start_ns))) AS new_ns,
     greatest(0, end_ns - greatest(start_ns, coalesce(max(end_ns) OVER (PARTITION BY pid, begin_ns ORDER BY start_ns, end_ns
     ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), start_ns))) AS any_ns FROM clipped),
 summed AS (
-  SELECT pid, begin_ns, part, count(*) AS n, sum(new_ns) AS busy, min(start_ns) AS first_ns, max(end_ns) AS last_ns, sum(bytes) AS bytes
+  SELECT pid, begin_ns, activity, count(*) AS n, sum(new_ns) AS busy, min(start_ns) AS first_ns, max(end_ns) AS last_ns, sum(bytes) AS bytes
   FROM merged GROUP BY ALL),
 rows AS (
-  SELECT w.*, part, if(k.part IS NULL, NULL, coalesce(s.n, 0)) AS n, if(k.part IS NULL, NULL, coalesce(s.busy, 0)) AS busy, s.first_ns, s.last_ns, s.bytes
-  FROM windows w CROSS JOIN names LEFT JOIN known k USING (pid, part) LEFT JOIN summed s USING (pid, begin_ns, part)
+  SELECT w.*, activity, if(k.activity IS NULL, NULL, coalesce(s.n, 0)) AS n, if(k.activity IS NULL, NULL, coalesce(s.busy, 0)) AS busy, s.first_ns, s.last_ns, s.bytes
+  FROM windows w CROSS JOIN names LEFT JOIN known k USING (pid, activity) LEFT JOIN summed s USING (pid, begin_ns, activity)
   UNION ALL SELECT w.*, 'other', NULL, w.until_ns - w.begin_ns - coalesce((SELECT sum(any_ns) FROM merged m WHERE m.pid = w.pid AND m.begin_ns = w.begin_ns), 0), NULL, NULL, NULL FROM windows w
   UNION ALL SELECT w.*, 'whole', NULL, w.until_ns - w.begin_ns, w.begin_ns, w.until_ns, NULL FROM windows w),
 -- Removed events leave the start of a window without them.
 cut AS (SELECT (SELECT coalesce(dropped['events'], 0) > 0 FROM run) AS removed, min(start_ns) AS oldest FROM events)
-SELECT pid, round((begin_ns - (SELECT started_ns FROM run)) / 1e9, 2) AS at_s, variant, round, until, part, n,
-  if(removed AND begin_ns < oldest AND part <> 'whole', NULL, round(busy / 1e9, 3)) AS busy_s,
+SELECT pid, round((begin_ns - (SELECT started_ns FROM run)) / 1e9, 2) AS at_s, variant, round, until, activity, n AS events,
+  if(removed AND begin_ns < oldest AND activity <> 'whole', NULL, round(busy / 1e9, 3)) AS busy_s,
   round((first_ns - begin_ns) / 1e9, 3) AS first_s, round((last_ns - begin_ns) / 1e9, 3) AS last_s, round(bytes / 1e9, 3) AS gb
-FROM rows, cut ORDER BY begin_ns, pid, CASE part WHEN 'whole' THEN 0 WHEN 'other' THEN 2 ELSE 1 END, busy_s DESC NULLS LAST, part;
+FROM rows, cut ORDER BY begin_ns, pid, CASE activity WHEN 'whole' THEN 0 WHEN 'other' THEN 2 ELSE 1 END, busy_s DESC NULLS LAST, activity;
 COMMENT ON VIEW startup IS
 'Where did the time go until a server was ready, or in each command of a warm worker?
-Read the row `whole` first. busy_s counts each moment of a part once, but parts overlap, so they do not add up.
-`other` is the time in none of the parts. first_s and last_s count from the start of the window.
+Read the row `whole` first. busy_s counts each moment of an activity once, but activities overlap, so they do not add up.
+`other` is the time in none of them. first_s and last_s count from the start of the window.
 A long build suggests that kernels were compiled. The recording does not say whether the kernel cache had them.';
 

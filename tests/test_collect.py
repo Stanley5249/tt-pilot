@@ -44,7 +44,7 @@ def test_files_hold_the_rows_as_written(process: Process) -> None:
 def test_core_start_survives_a_48_bit_wrap(process: Process) -> None:
     start = 2**48 + 123
     workload(process, [Op(1, start=start, cycles=100)])
-    assert ask(process, "SELECT DISTINCT start FROM cores") == [(start,)]
+    assert ask(process, "SELECT DISTINCT start_cycle FROM cores") == [(start,)]
 
 
 def test_another_collector_finishes_what_a_dead_one_began(process: Process) -> None:
@@ -68,7 +68,7 @@ def test_a_missing_file_counts_as_lost_rows(process: Process) -> None:
     for i in range(10):
         process.event("e", i + 1)
     (process.path / "events.000001").unlink()
-    assert ask(process, "SELECT value, level FROM health WHERE \"check\" = 'rows_lost'") == [
+    assert ask(process, "SELECT value, grade FROM health WHERE \"check\" = 'rows_lost'") == [
         (4, "bad")
     ]
 

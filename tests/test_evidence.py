@@ -103,7 +103,7 @@ def test_slow_replays_tell_other_ops_from_idle_time(process: Process) -> None:
     process.replay(step(10, 130_000, 500))
     assert ask(
         process,
-        "SELECT replay, read, replay_extra_ms, other_ops, other_ops_ms, idle_ms, longest_op FROM slow_replays()",
+        "SELECT replay, complete, replay_extra_ms, other_ops, other_ops_ms, idle_ms, longest_op FROM slow_replays()",
     ) == [(9, True, 0, 1, 0.03, 0.01, "Prefill")]
 
 
@@ -119,7 +119,7 @@ def test_chip_lost_before_telemetry(process: Process, last_ns: int) -> None:
     assert rows(db, "SELECT written, lost, error FROM coverage WHERE chip=1") == [
         (None, None, "no answer")
     ]
-    assert rows(db, """SELECT level FROM health WHERE "check" LIKE 'chip1_unreadable%'""") == [
+    assert rows(db, """SELECT grade FROM health WHERE "check" LIKE 'chip1_unreadable%'""") == [
         ("bad",)
     ]
 
@@ -143,7 +143,7 @@ def test_coverage_names_the_chip_and_cores_that_lost_records(process: Process) -
         (0, 0, 5, 0),
         (0, 1, 10, 5),
     ]
-    bad = "SELECT \"check\" FROM health WHERE level = 'bad' AND \"check\" LIKE 'chip%'"
+    bad = "SELECT \"check\" FROM health WHERE grade = 'bad' AND \"check\" LIKE 'chip%'"
     assert rows(db, bad) == [("chip1_unreadable_s",), ("chip0_lost_pct",), ("chip0_invalid",)]
 
 
@@ -192,7 +192,7 @@ def test_names_what_held_an_op_back(
     workload(process, [Op(1, 10_000, 100_000, **counters)])  # type: ignore[arg-type]
     db = open_evidence(collect(process))
     assert rows(db, "SELECT limited_by FROM ops") == [(verdict,)]
-    assert rows(db, "SELECT limited_by, pct FROM limits()") == [(verdict, 100.0)]
+    assert rows(db, "SELECT limited_by, label_pct FROM limits()") == [(verdict, 100.0)]
 
 
 def test_limits_show_the_verdicts_that_the_most_common_one_hides(process: Process) -> None:
@@ -201,7 +201,9 @@ def test_limits_show_the_verdicts_that_the_most_common_one_hides(process: Proces
     workload(process, *([op] for op in [*quick, slow]))
     db = open_evidence(collect(process))
     assert rows(db, "SELECT us, limited_by FROM costs()") == [(3.3, "data")]
-    assert rows(db, "SELECT limited_by, samples, us, pct, math, buffer_share FROM limits()") == [
+    assert rows(
+        db, "SELECT limited_by, samples, us, label_pct, math_share, buffer_share FROM limits()"
+    ) == [
         ("compute: fpu", 1, 2.7, 80.0, 0.75, None),
         ("data", 2, 0.7, 20.0, 0.1, None),
     ]
@@ -212,7 +214,7 @@ def test_thresholds_change_only_the_verdicts_of_limits(process: Process) -> None
     prefetcher = Op(9, start=10_000, cycles=9000)
     workload(process, [prefetcher, *(Op(p, 9000 + 1100 * p, 1000, fpu=400, **waits) for p in range(1, 7))])  # type: ignore[arg-type]  # fmt: skip
     db = open_evidence(collect(process))
-    verdicts = "SELECT limited_by, samples, us, pct, sync_share FROM limits(per := 'scope'{})"
+    verdicts = "SELECT limited_by, samples, us, label_pct, sync_share FROM limits(per := 'scope'{})"
     before = rows(db, "FROM ops ORDER BY call")
     background = ("background", 1, 0.0, 0.0, None)
     for threshold, verdict in {
@@ -445,7 +447,7 @@ def test_costs_have_no_interval_when_one_op_was_read_once(process: Process) -> N
     second = [replace(op, start=op.start + 10_000, replay=2) for op in first]
     process.replay(second, read=False)
     process.ops(second[:1])
-    assert ask(process, "SELECT n, samples, ci95_us FROM costs(per := 'label')") == [(2, 1, None)]
+    assert ask(process, "SELECT ops, samples, ci95_us FROM costs(per := 'label')") == [(2, 1, None)]
 
 
 @pytest.mark.parametrize("by", ["op", "label", "scope"])
@@ -706,7 +708,7 @@ def test_startup_counts_overlapping_parts_once(process: Process) -> None:
     recording.started_ns = 0
     recording.save()
     db = open_evidence(recording)
-    assert rows(db, "SELECT part, n, busy_s, first_s, last_s, gb FROM startup") == [
+    assert rows(db, "SELECT activity, events, busy_s, first_s, last_s, gb FROM startup") == [
         ("whole", None, 3.0, 0.0, 3.0, None),
         ("warm up", 1, 1.8, 1.2, 3.0, None),
         ("load model", 1, 1.0, 0.1, 1.1, None),
@@ -722,7 +724,7 @@ def test_startup_counts_overlapping_parts_once(process: Process) -> None:
     recording.dropped["events"] = 1  # so the oldest events may be gone
     recording.save()
     found = rows(
-        open_evidence(recording), "SELECT part, busy_s FROM startup WHERE busy_s IS NOT NULL"
+        open_evidence(recording), "SELECT activity, busy_s FROM startup WHERE busy_s IS NOT NULL"
     )
     assert found == [("whole", 3.0)]
 
@@ -772,19 +774,16 @@ def test_every_column_has_a_meaning(process: Process) -> None:
         "op_cores": "1",
     }
     used = {
-        (str(name), str(column[0]))
+        str(column[0])
         for name, parameters in rows(db, "SELECT name, len(parameters) FROM help")
         for column in rows(
             db,
             f"DESCRIBE FROM {name}" + (f"({arguments.get(str(name), '')})" if parameters else ""),
         )
     }
-    special = set(rows(db, "SELECT view, name FROM columns WHERE view IS NOT NULL"))
-    assert special <= used
-    shared = [str(name) for (name,) in rows(db, "SELECT name FROM columns WHERE view IS NULL")]
-    plain = {column for _, column in used - special}
-    assert (set(shared) - plain, plain - set(shared)) == (set(), set())
-    assert len(shared) == len(plain)
+    named = [str(name) for (name,) in rows(db, "SELECT name FROM columns")]
+    assert (set(named) - used, used - set(named)) == (set(), set())
+    assert len(named) == len(used)
 
 
 def test_columns_explains_a_query_without_running_it(process: Process) -> None:
@@ -795,8 +794,6 @@ def test_columns_explains_a_query_without_running_it(process: Process) -> None:
         ("own_ns", False),
         ("other", True),
     ]
-    [value] = [row["meaning"] for row in columns(db, "counters") if row["column"] == "value"]
-    assert value == "The number, in `unit`."
 
 
 def test_query_reads_sql_from_stdin(

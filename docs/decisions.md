@@ -30,7 +30,7 @@ A heuristic must follow these rules:
 
 `compare` used to print a margin with every change. The margin assumed that two runs differ by 0.1%, and the table did not say so. In a comparison of Gemma 4 with an unchanged copy, `ff_compute` moved by 0.9 us and its margin was 12.9 us. The table now shows the fastest and the slowest run of each side. The margin appears only with `--least`, which needs it to decide about another run, and `--noise-percent` sets the assumption.
 
-`limited_by` is a label. `limits()` shows the shares behind it and takes other thresholds. The `level` in `health` is a label beside `value`.
+`limited_by` is a label. `limits()` shows the shares behind it and takes other thresholds. The `grade` in `health` is a label beside `value`.
 
 `compare` also printed verdicts once. A reader could not tell a verdict from a measurement, so we removed them. Trimming needs an explicit request, because the slowest steps can be the regression.
 
@@ -222,11 +222,11 @@ An earlier version had 17 commands. `gains`, `explain`, `layers`, `ops` and `gap
 
 `query` prints any table, view or macro, and runs any query. A macro such as `costs(per := 'label')` takes the options that a command had, and an agent can filter, join or sort its result. We kept `compare` in Python, because it opens several recordings. Views that nobody asked for went again: `memory`, which needed a hook in the allocator, and `room`, whose numbers seldom predicted a gain. We dropped the folding of repeated layers, because a `scope` names them, and the command for Perfetto, because a query with the `perfetto` macro writes the same file.
 
-In December 2026 we searched about 1,170 past commands that used a recording. Eight views had answered no question outside the work on tt-pilot itself, so they went too. A filter or a `GROUP BY` over a table that stays gives the same answers. Ten steps on the way to other views left the list of `query`, because a reader had to skip them.
+In December 2026 we searched about 1,170 past commands that used a recording. Eight views had answered no question outside the work on tt-pilot itself, and a filter or a `GROUP BY` over a table that stays gives the same answers. So they went too. Ten steps on the way to other views left the list of `query`, because a reader had to skip them.
 
 ## Name a table after its rows
 
-We gave a small model only the names in the schema and asked what one row was. It took `steps` for the steps of the serving engine, but the rows were replays of a trace. It took `ops.program` for the key of `programs`, but it was the id of a call. Agents had made the same guesses.
+We gave a small model only the names in the schema and asked what one row was. It took `steps` for the steps of the serving engine, but the rows were replays of a trace. It took `ops.program` for the key of `programs`, but it was the id of a call.
 
 - A table has the plural of its row, and its key has the singular: `replays.replay`, `calls.call`, `programs.program`.
 - A word has one meaning. A step is always a step of the engine or of a benchmark, never a replay.

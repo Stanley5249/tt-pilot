@@ -167,4 +167,4 @@ A benchmark runs one trace again and again, and `Ops` shows nothing unusual.
 - Perfetto draws a counter flat until its next value. A track named `missing ...` marks the times without values or records, so look there before you trust a flat line or an idle chip.
 - Run `tt-pilot query 42 health` to see whether the flight lost data.
 
-The same data is in the views `timeline`, `token_times`, `arrows`, `counters` and `chip_use` and the macros `core_times` and `core_use`. An op with its own kernels is called `routed_compute` here and `generic:routed_compute` there.
+The same data is in the views `timeline`, `request_waits`, `arrows`, `counters` and `chip_use` and the macros `core_times` and `core_use`. An op with its own kernels is called `routed_compute` here and `generic:routed_compute` there.

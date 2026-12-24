@@ -23,7 +23,7 @@ CREATE TABLE flows AS
 WITH pairs AS (
   SELECT *, lag(before_ns) OVER w AS before0, lag(after_ns) OVER w AS after0, lag(value) OVER w AS value0
   FROM readings WHERE kind IN ('dram', 'eth') WINDOW w AS (PARTITION BY session, source, metric ORDER BY before_ns))
-SELECT p.session, p.chip, p.kind, p.metric, s.x, s.y, s.noc, s.channel, s.queue, s.bank, source, (before0 + after0) // 2 AS from_ns, (before_ns + after_ns) // 2 AS to_ns,
+SELECT p.session, p.chip, p.kind AS tile, p.metric, s.x AS noc_x, s.y AS noc_y, s.noc, s.channel, s.queue, s.bank, source, (before0 + after0) // 2 AS from_ns, (before_ns + after_ns) // 2 AS to_ns,
   (after0 - before0 + after_ns - before_ns) // 2 AS clock_error_ns, if(after_ns - before0 < 4e9, (value - value0 + 4294967296) % 4294967296, NULL) AS counted,
   if(p.metric IN ('read', 'write', 'write_posted', 'sent', 'received'), counted * if(p.kind = 'eth', 16, 32), NULL) AS bytes, to_ns - from_ns > 2 * period_ns AS late
 FROM pairs p JOIN sources s USING (session, source) WHERE before0 IS NOT NULL;
@@ -74,13 +74,13 @@ SELECT * REPLACE (if(replays > 0, replays, NULL) AS replays, if(replays > 0, fir
 CREATE VIEW conditions AS
 WITH r AS (
   SELECT w.variant, w.round, w.phase, w.from_ns, c.chip, count(f.before_ns) AS readings, count_if(f.marker_at IS DISTINCT FROM 0 AND f.before_ns IS NOT NULL) AS bad_readings,
-    min(f.aiclk_mhz) AS lowest_mhz, avg(power_w) AS power_w, max(power_w) AS peak_w, max(power_limit_w) AS limit_w, max(current_a) AS peak_a, max(current_limit_a) AS limit_a,
+    min(f.aiclk_mhz) AS lowest_mhz, avg(power_w) AS mean_w, max(power_w) AS peak_w, max(power_limit_w) AS power_limit_w, max(current_a) AS peak_a, max(current_limit_a) AS current_limit_a,
     max(asic_c) AS peak_c, max(throttle_c) AS throttle_c, count_if(throttler <> 0) AS throttled, max(faults) AS faults
   FROM windows w JOIN chips c USING (pid) LEFT JOIN firmware f ON f.session = c.session AND f.chip = c.chip AND f.before_ns BETWEEN w.from_ns AND w.to_ns GROUP BY ALL),
 k AS (
-  SELECT w.from_ns, w.phase, c.chip, sum(k.ticks) * 1e3 / sum(k.length) AS mhz, sum(k.length) / 1e6 AS clocked_ms FROM windows w JOIN chips c USING (pid)
-  JOIN (SELECT *, round(length / rate) AS ticks FROM clock) k ON k.session = c.session AND k.chip = c.chip AND k.ns BETWEEN w.from_ns AND w.to_ns GROUP BY ALL)
-SELECT r.variant, r.round, r.phase, r.chip, round(mhz, 1) AS mean_mhz, lowest_mhz, round(power_w, 1) AS power_w, peak_w, limit_w, peak_a, limit_a, round(peak_c, 1) AS peak_c, throttle_c,
+  SELECT w.from_ns, w.phase, c.chip, sum(k.ticks) * 1e3 / sum(k.ns) AS mhz, sum(k.ns) / 1e6 AS clocked_ms FROM windows w JOIN chips c USING (pid)
+  JOIN (SELECT *, round(ns / rate) AS ticks FROM clock) k ON k.session = c.session AND k.chip = c.chip AND k.start_ns BETWEEN w.from_ns AND w.to_ns GROUP BY ALL)
+SELECT r.variant, r.round, r.phase, r.chip, round(mhz, 1) AS mean_mhz, lowest_mhz, round(mean_w, 1) AS mean_w, peak_w, power_limit_w, peak_a, current_limit_a, round(peak_c, 1) AS peak_c, throttle_c,
   throttled, faults, readings, bad_readings
 FROM r LEFT JOIN k ON k.from_ns = r.from_ns AND k.phase IS NOT DISTINCT FROM r.phase AND k.chip = r.chip ORDER BY r.from_ns, chip;
 COMMENT ON VIEW conditions IS
@@ -90,19 +90,19 @@ moments when it was read, so they can miss a short dip.';
 
 CREATE VIEW traffic AS
 WITH f AS (
-  SELECT w.from_ns, w.variant, w.round, w.phase, w.chip, any_value(w.replays) / any_value(w.last_ns - w.first_ns) AS replays_per_ns, f.source, f.metric, f.kind, f.noc, f.bank, f.channel,
+  SELECT w.from_ns, w.variant, w.round, w.phase, w.chip, any_value(w.replays) / any_value(w.last_ns - w.first_ns) AS replays_per_ns, f.source, f.metric, f.tile, f.noc, f.bank, f.channel,
     if(count(f.bytes) = count(*), sum(f.bytes), NULL) AS bytes, sum(f.to_ns - f.from_ns) AS ns, count(*) AS intervals, count_if(f.bytes IS NULL OR late) AS gaps
   FROM window_replays w JOIN flows f ON f.session = w.session AND f.chip = w.chip AND f.from_ns >= w.first_ns AND f.to_ns <= w.last_ns
   WHERE f.metric IN ('read', 'write', 'write_posted', 'sent', 'received') GROUP BY ALL),
 place AS (
-  SELECT from_ns, variant, round, phase, chip, kind, if(metric LIKE 'write%', 'write', metric) AS way, if(kind = 'eth', channel, bank) AS place, any_value(replays_per_ns) AS replays_per_ns,
+  SELECT from_ns, variant, round, phase, chip, tile, if(metric LIKE 'write%', 'write', metric) AS direction, if(tile = 'eth', channel, bank) AS place, any_value(replays_per_ns) AS replays_per_ns,
     if(count(bytes) = count(*), sum(bytes / ns), NULL) AS measured_rate, min(ns) AS ns, min(intervals) AS intervals, sum(gaps) AS gaps FROM f GROUP BY ALL),
 complete AS (
-  SELECT *, if(bool_and(measured_rate IS NOT NULL) OVER (PARTITION BY from_ns, variant, round, phase, chip, kind, way), measured_rate, NULL) AS rate
+  SELECT *, if(bool_and(measured_rate IS NOT NULL) OVER (PARTITION BY from_ns, variant, round, phase, chip, tile, direction), measured_rate, NULL) AS rate
   FROM place WHERE place IS NOT NULL)
-SELECT variant, round, phase, chip, kind, way, round(sum(rate), 3) AS gb_per_s, round(sum(rate) / any_value(replays_per_ns) / 1e6, 3) AS mb_per_replay, round(max(rate), 3) AS busiest_gb_per_s,
+SELECT variant, round, phase, chip, tile, direction, round(sum(rate), 3) AS gb_per_s, round(sum(rate) / any_value(replays_per_ns) / 1e6, 3) AS mb_per_replay, round(max(rate), 3) AS busiest_gb_per_s,
   arg_max(place, rate) AS busiest, round(max(rate) / avg(rate), 3) AS unevenness, round(min(ns) / 1e6) AS covered_ms, min(intervals) AS intervals, sum(gaps)::BIGINT AS gaps
-FROM complete GROUP BY from_ns, variant, round, phase, chip, kind, way ORDER BY from_ns, chip, kind, way;
+FROM complete GROUP BY from_ns, variant, round, phase, chip, tile, direction ORDER BY from_ns, chip, tile, direction;
 COMMENT ON VIEW traffic IS
 'How many bytes did DRAM and the Ethernet links move per window and replay, and was one bank busier?
 Rates and bank or link comparisons are NULL if any included interval has an unknown byte count.
