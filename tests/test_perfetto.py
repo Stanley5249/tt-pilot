@@ -304,6 +304,18 @@ def test_slices_are_cut_at_the_ends_of_the_part(
     assert request["args"]["ttft_ms"] == 8.0  # from all of the request
 
 
+def test_a_core_that_ran_outside_the_part_is_left_out(process: Process, tmp_path: Path) -> None:
+    process.open_chip()
+    process.capture(1, "Op1DeviceOperation")
+    process.replay([Op(1, 1 * MS, 1 * MS)])
+    db = open_evidence(collect(process))
+    # The op itself reaches into the part, but no core of it does.
+    db.execute(f"CREATE TEMP TABLE longer AS SELECT * REPLACE (end_ns + {MS} AS end_ns) FROM ops")
+    db.execute("CREATE TEMP VIEW ops AS FROM longer")
+    events = load(db, tmp_path, from_s=0.0025, to_s=0.004)
+    assert not [e for e in events if e["owner"].endswith("cores") and "name" in e]
+
+
 def test_ops_of_a_layer_lie_inside_it(process: Process) -> None:
     process.open_chip()
     for program, layer in ((1, 0), (2, 0), (3, 1)):

@@ -276,7 +276,8 @@ used AS (
   SELECT * REPLACE (greatest(start_ns, from_ns) AS start_ns, least(end_ns, to_ns) AS end_ns), 'chip ' || chip || ' Tensix cores' AS owner, 'core ' || x || ',' || y AS track,
     -- The core that finished last decided when the op ended.
     row_number() OVER (PARTITION BY session, chip, segment, replay, call ORDER BY end_ns DESC, x, y) = 1 AS last
-  FROM core_times(from_ns, to_ns) WHERE NOT overview),
+  -- An op can reach into the part while some of its cores ran only outside it.
+  FROM core_times(from_ns, to_ns) WHERE NOT overview AND end_ns >= from_ns AND start_ns <= to_ns),
 means AS (FROM core_use(from_ns, to_ns) WHERE overview),
 values AS (
   SELECT owner, coalesce(nullif(counter[length(owner) + 2:], ''), counter) AS name, start_ns, unit, value FROM (
