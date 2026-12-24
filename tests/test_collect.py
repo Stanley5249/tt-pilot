@@ -197,15 +197,11 @@ def test_passes_the_settings_on_but_keeps_those_of_the_user(
     assert capfd.readouterr().out == "2 9 30\n2 256 5\n"
 
 
-def test_record_finds_commands_of_its_own_environment(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """A tt-pilot in the environment of a workload must start what is installed beside it."""
+def test_record_finds_commands_on_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     tool = tmp_path / "bin" / "serve"
     tool.parent.mkdir()
     tool.write_text("#!/bin/sh\nexit 3\n", newline="\n")
     tool.chmod(0o755)
-    monkeypatch.setattr(sys, "prefix", str(tmp_path))
     monkeypatch.setenv("PATH", f"{tool.parent}:/usr/bin:/bin")
     before = signal.getsignal(signal.SIGTERM)
     assert record(new_flight(), ["serve"]) == 3

@@ -12,8 +12,8 @@ Use the [`tenstorrent` skill](https://github.com/Stanley5249/tt-skills/blob/main
 
 ## Constraints
 
-- Only [`worker.py`](src/tt_pilot/worker.py) and what it runs may import ttnn or torch. Keep both out of the dependencies, because the workload brings its own.
-- `hang.py` runs inside tt-triage's process and imports only the standard library.
+- Only [`worker.py`](src/tt_pilot/worker.py) and what it runs may import ttnn or torch. It runs in [the workload's Python](docs/design.md#which-python-runs-what), so it may import no other package. Keep ttnn and torch out of the dependencies.
+- `hang.py` runs while a program hangs, and imports only the standard library.
 - Keep decoding and per-recording metrics in SQL. Follow the [collection and comparison boundaries](docs/design.md#how-does-a-recording-explain-a-change).
 - Keep a heuristic off by default, or show its result as a [label beside the measured numbers](docs/decisions.md#label-a-heuristic-and-keep-the-numbers-beside-it).
 - Answer questions about one recording with a query over the views, so a reader can repeat it with `tt-pilot query`.

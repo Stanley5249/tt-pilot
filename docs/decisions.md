@@ -10,6 +10,12 @@ The warm worker imports both packages from the application's environment. Compar
 
 This lets us use uv to develop tt-pilot and test the worker in a workload's Pixi environment. It also means that a passing host test suite cannot establish compatibility with a new TTNN wheel.
 
+## Install once for all projects
+
+tt-pilot used to be a dependency of each project, because the worker ran with the Python of the command line. Each project pinned its own version, although all of them share the flights and the worker, and each new version needed a lockfile change in every project.
+
+The command line now starts the worker with the workload's Python, so one installation serves every project. The price is that a project cannot pin a version.
+
 ## Leave performance decisions to the reader
 
 Omit performance labels from both the terminal and JSON output of `compare`. Show timings, run counts and differences in the terminal. Report failures, missing measurements and whether the reported outputs match. People and agents decide whether a change helps their workload.
@@ -270,4 +276,4 @@ The worker's recording used to hold all its commands, so a query about one of th
 
 The list has one thing to look at per flight, the longest wait. We compute it when the query cache is built and never in the background, because a scan of millions of ops would disturb the next benchmark.
 
-The page uses the server of Python's standard library. It has six addresses and no state, so a web framework would only add a dependency to the environment of the workload.
+The page uses the server of Python's standard library. It has six addresses and no state, so it needs no web framework.

@@ -136,7 +136,7 @@ def _run(args: argparse.Namespace) -> int:
     if args.fresh:
         client.stop()
         os.environ.update(env)
-        os.execv(sys.executable, [sys.executable, *argv])  # noqa: S606
+        os.execv(python := client.python(), [python, *argv])  # noqa: S606
     with _flight("run", argv) as flight:
         flight.exit_code = client.run(argv, args.timeout, env, flight=flight.path).code
     return flight.exit_code
@@ -145,6 +145,7 @@ def _run(args: argparse.Namespace) -> int:
 @contextlib.contextmanager
 def _flight(kind: str, argv: list[str]) -> Generator[Recording]:
     """Begin a flight of the warm worker, and give it its records at the end."""
+    client.python()  # a command outside the workload's environment is not a flight
     flight = Recording.create(
         kind, argv, level=client.record_level(), disk_mb=client.RECORD_DISK_MB
     )
@@ -305,6 +306,11 @@ def _record(args: argparse.Namespace) -> int:
         print(json.loads(report.read_text())["summary"], file=sys.stderr)
     _report(recording)
     return code
+
+
+def _hang(args: argparse.Namespace) -> int:
+    print(hang.write(args.folder))
+    return 0
 
 
 def _create(command: list[str], args: argparse.Namespace) -> Recording:
@@ -606,6 +612,12 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915, one place for the wh
         "--by", choices=("op", "label", "scope"), default="op", help="what a row is (default: op)"
     )
     sub.set_defaults(action=_diff)
+
+    sub = commands.add_parser(
+        "hang", description="Say where a program hangs, while its process still runs."
+    )
+    sub.add_argument("folder", type=Path, help="where the report goes")
+    sub.set_defaults(action=_hang)
 
     sub = commands.add_parser("stop", description="Close the card.")
     sub.set_defaults(action=_stop)

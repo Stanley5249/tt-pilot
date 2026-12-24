@@ -25,13 +25,26 @@ Chip 1                   | op A | op B | op C |
 
 The script reports one duration. SQL's `replays` table has two rows for this replay, one per chip. Adding the two chip times would count overlapping work twice and omit the work on the host. Other benchmark steps can include several replays or none.
 
+## Which Python runs what?
+
+tt-pilot has its own environment, and the workload has another one with TTNN.
+
+| Process | Python | Packages |
+| --- | --- | --- |
+| Command line, collector, page server and tt-triage | tt-pilot's | duckdb, numpy and the dependencies of tt-triage |
+| Worker, and the benchmark in it | The first `python` on `PATH` | The workload's |
+
+The worker imports the `tt_pilot` package from tt-pilot's environment and nothing else from there. What it imports from `tt_pilot` may need only the standard library, ttnn and torch. A package of ours in the worker could hide that the workload lacks it.
+
+tt-triage must match the TTNN that hangs. The hang report finds it through the memory map of the process that has the card open, so it also works for a server that `record` started through another command.
+
 ## What survives between commands?
 
 The worker runs one Python command at a time. Each command gets its own arguments, environment and working directory. The worker imports project modules again on the next command. Saving a file has no effect on a command already running.
 
 | Resource | When the worker can reuse it |
 | --- | --- |
-| Python packages | The environment and the tt-pilot version match. If a class survives cleanup and its source changes, the worker restarts. |
+| Python packages | The workload's Python, the environment and the copy of tt-pilot match. If a class survives cleanup and its source changes, the worker restarts. |
 | Mesh | The next call to `open_mesh_device` requests the same configuration. |
 | Weights | The same file loads onto the open mesh with default options. The worker checks cached weights after each command. |
 | Compiled kernels | The source and local headers have the same contents, even in another copy of the project. |

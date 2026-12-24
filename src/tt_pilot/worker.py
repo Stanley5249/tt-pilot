@@ -261,5 +261,6 @@ def _terminal(files: list[int]) -> Any:
             os.close(file)
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Serve at the socket that the command line names. `tt_pilot.client.START` calls this."""
     Worker(Path(sys.argv[1])).serve()

@@ -21,7 +21,6 @@ import sys
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
-from importlib.util import find_spec
 from pathlib import Path
 
 # Seconds without progress after which a program of the warm worker counts as hung. A run sets its own with TT_PILOT_HANG.
@@ -34,6 +33,7 @@ SCRIPTS = (
     "check_noc_status",
 )
 REPORT = "report.json"
+LOADED = re.compile(r"(/.*/ttnn)/_ttnn\b.*\.so$", re.MULTILINE)  # in the memory map of a process
 # Files of tt-metal that a kernel includes or that start it. Every other file in a call stack is a kernel's own.
 HEADERS = re.compile(r"(^|/)(tt_metal/(hw|api|impl|tt-llk|third_party)|sfpi)/|^\./[^/]+$")
 RAISED = re.compile(r"\b\w+(?:Error|Exception): .+")
@@ -241,15 +241,30 @@ ENDED = (
 )
 
 
+def workload() -> Path | None:
+    """The TTNN package of the process that has the card open. It need not be in our own environment."""
+    for file in Path("/proc/driver/tenstorrent").glob("*/pids"):
+        for pid in file.read_text().split():
+            try:
+                maps = Path(f"/proc/{pid}/maps").read_text()
+            except OSError:  # it ended, or it belongs to another user
+                continue
+            if found := LOADED.search(maps):
+                return Path(found[1])
+    return None
+
+
 def triage(folder: Path) -> tuple[dict[str, list[dict[str, str]]], str]:
-    """Run tt-triage on the hung devices of this process and keep its output. Also return what it could not do."""
-    spec = find_spec("triage")
-    if spec is None or spec.origin is None:
+    """Run tt-triage on the hung devices and keep its output. Also return what it could not do."""
+    if (ttnn := workload()) is None:
+        return {}, ENDED
+    script = str(ttnn.with_name("triage") / "triage.py")
+    if not Path(script).is_file():
         return {}, "this TTNN has no tt-triage"
-    script = str(Path(spec.origin).with_name("triage.py"))
     problem = ""
     for name, start in (("triage", [script]), ("triage-local", ["-c", LOCAL, script])):
-        text, error = _attempt([sys.executable, "-W", "ignore", *start], folder / name)
+        # -E: the variables of the workload are for its own Python.
+        text, error = _attempt([sys.executable, "-E", "-W", "ignore", *start], folder / name)
         if "dump_callstacks" in (tables := _sections(text)):
             return tables, problem and f"{problem}. Only the chips on PCIe were read"
         if "Inspector unavailable" in error:
@@ -286,9 +301,8 @@ def _attempt(start: list[str], output: Path) -> tuple[str, str]:
     return text, late or next(reversed(raised or said), "no output")
 
 
-def main() -> None:
-    """Write a report into the folder that the command line names, and print its summary."""
-    folder = Path(sys.argv[1])
+def write(folder: Path) -> str:
+    """Write a report into the folder and return its summary."""
     folder.mkdir(parents=True, exist_ok=True)
     begin = time.perf_counter()
     tables, problem = triage(folder)
@@ -320,6 +334,13 @@ def main() -> None:
     tmp = folder / f".{REPORT}.{os.getpid()}"
     tmp.write_text(json.dumps(report, indent=1), newline="\n")
     tmp.replace(folder / REPORT)
+    return text
+
+
+def main() -> None:
+    """Write a report into the folder that the command line names, and say where it is."""
+    folder = Path(sys.argv[1])
+    write(folder)
     # The command's own output may be captured, as pytest does, so the client prints the summary.
     sys.stderr.write(f"tt-pilot: a program made no progress, see {folder / REPORT}\n")
     sys.stderr.flush()

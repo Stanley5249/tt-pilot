@@ -6,7 +6,7 @@ Find out why a TTNN workload is slow, and compare its speed and output between e
 
 Does a deeper read buffer help decode? On a Wormhole N300d with TTNN 0.83.0+conda.5, we changed `DOWN_DEPTH` to 4 for a batch of four. We also ran an unchanged copy, `same`, to see how much equal code varies.
 
-The [tt-models][models] project includes tt-pilot and the [decode benchmark][decode]. Run `pixi install` there and follow the [Gemma 4 download instructions][gemma] for the original BF16 checkpoint. Leave the server stopped so the benchmark can open the card.
+The [tt-models][models] project has the [decode benchmark][decode]. [Install tt-pilot](#install), run `pixi install` in tt-models and follow the [Gemma 4 download instructions][gemma] for the original BF16 checkpoint. Leave the server stopped so the benchmark can open the card.
 
 ```sh
 pixi run tt-pilot compare --rounds 2 --try same \
@@ -33,16 +33,15 @@ The eight runs took 63 seconds, including the first one, which loads the model a
 
 ## Install
 
-On Linux with Python 3.12 or 3.13, add tt-pilot to the same environment as your workload, TTNN and PyTorch. The CLI starts the worker with its own Python interpreter. Run `pixi run tt-pilot` from your project or use `uv run tt-pilot` in a uv project.
+tt-pilot is one tool for all your projects, so install it once instead of adding it to each of them. It needs Linux and [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
-For Pixi, add one dependency to your project's `pyproject.toml`.
-
-```toml
-[tool.pixi.pypi-dependencies]
-tt-pilot = { git = "https://github.com/Stanley5249/tt-pilot" }
+```sh
+uv tool install --python 3.12 git+https://github.com/Stanley5249/tt-pilot
 ```
 
-Run `pixi install` and check `pixi run tt-pilot --help`. Commit the manifest and lockfile together, because the lockfile keeps the commit that you installed. `pixi update tt-pilot` moves to the newest one. tt-pilot brings the dependencies for [timeout diagnostics](docs/usage.md#what-to-trust). Keep any version pins your TTNN build needs for tt-triage.
+`uv tool upgrade tt-pilot` moves to the newest commit.
+
+`run` and `compare` start the first `python` on `PATH`, which must have TTNN and PyTorch. `pixi run tt-pilot` puts the Python of a Pixi project there, and so does `uv run tt-pilot` for a uv project. The other commands work in any folder.
 
 [models]: https://github.com/Stanley5249/tt-models
 [decode]: https://github.com/Stanley5249/tt-models/blob/main/scripts/bench/decode.py

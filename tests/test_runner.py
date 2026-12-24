@@ -6,6 +6,7 @@ import os
 import random
 import shlex
 import socket
+import subprocess
 import sys
 import threading
 from collections.abc import Iterator
@@ -606,15 +607,11 @@ print("check_noc_status.py:")
 print("  fail")
 print("    Device 0: brisc NOC1: NIU_MST_WR_ACK_RECEIVED")
 """,
-        "tt_umd.py": "class TopologyDiscoveryOptions:\n    discover_remote_devices = True\n",
-        "ttexalens.py": "",
-        "capnp.py": "",
     }
     for name, text in files.items():
         (packages / name).parent.mkdir(parents=True, exist_ok=True)
         (packages / name).write_text(text)
-    monkeypatch.syspath_prepend(str(packages))
-    monkeypatch.setenv("PYTHONPATH", str(packages))
+    monkeypatch.setattr(hang, "workload", lambda: packages / "ttnn")
     monkeypatch.setattr(sys, "argv", ["hang.py", str(tmp_path / "hang")])
     hang.main()
     report = json.loads((tmp_path / "hang" / hang.REPORT).read_text())
@@ -657,6 +654,30 @@ def test_restart_names_changed_variables_without_values(monkeypatch: pytest.Monk
     monkeypatch.setenv("HF_TOKEN", "new")
     monkeypatch.setenv("TT_PILOT_REPORT", "unused")
     assert client.changed(old) == "HF_TOKEN"
+
+
+def test_the_worker_starts_where_tt_pilot_is_not_installed():
+    """-S leaves out the installed packages, so this also shows that the worker needs none of ours."""
+    check = "import tt_pilot, json; print(json.dumps([sys.path, sys.argv, tt_pilot.__file__]))"
+    start = [sys.executable, "-S", "-E", "-P", "-c", client.START.replace("main()", check)]
+    done = subprocess.run(
+        [*start, str(client.PACKAGE.parent), "socket"], capture_output=True, text=True, check=True
+    )
+    path, argv, file = json.loads(done.stdout)
+    assert str(client.PACKAGE.parent) not in path
+    assert argv == ["-c", "socket"]
+    assert Path(file).parent == client.PACKAGE
+
+
+def test_the_worker_uses_the_python_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    (tmp_path / "python").symlink_to(sys.executable)
+    old = client.identity()
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert client.python() == str(tmp_path / "python")
+    assert client.changed(old) == "Python executable"
+    monkeypatch.setenv("PATH", "")
+    with pytest.raises(SystemExit, match="pixi run"):
+        client.python()
 
 
 def test_an_upgrade_replaces_the_worker(monkeypatch: pytest.MonkeyPatch):

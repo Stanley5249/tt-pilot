@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 import select
+import shutil
 import signal
 import socket
 import struct
@@ -15,7 +16,6 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from importlib.metadata import version
-from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
@@ -41,8 +41,13 @@ PREFIXES = (
     "HOME",
     "XDG_",
 )
+# Starts the worker in the workload's Python, where tt-pilot may not be installed. Our package is found once, by its
+# folder, so nothing else from the environment of tt-pilot can be imported there.
+START = "import sys; sys.path.insert(0, sys.argv.pop(1)); import tt_pilot; del sys.path[0]; from tt_pilot.worker import main; main()"
 # Seconds without an answer, after which a worker counts as hung. A TTNN call may keep Python's lock while it works.
 SILENT = 300
+PACKAGE = Path(__file__).resolve().parent
+WHERE = "so run this in the environment of the workload, such as with `pixi run tt-pilot`"
 # A run sets these for itself. TT_PILOT_RECORD decides how the worker starts, so it is not among them.
 PER_RUN = ("TT_PILOT_",)
 # The recorder level of new workers: 0 for none, or 1 or 2 as for `tt-pilot record --level`.
@@ -66,6 +71,13 @@ def home() -> Path:
     return path
 
 
+def python() -> str:
+    """The Python of the workload: the first on PATH, as `pixi run` and `uv run` put it there."""
+    if not (found := shutil.which("python")):
+        sys.exit(f"tt-pilot: no python on PATH, {WHERE}")
+    return str(Path(found).absolute())
+
+
 def identity() -> str:
     """What a process reads only when it starts. A command with another one needs a new worker."""
     env = {
@@ -73,20 +85,22 @@ def identity() -> str:
         for k, v in os.environ.items()
         if k.startswith(PREFIXES) and (not k.startswith(PER_RUN) or k == RECORD)
     }
-    return json.dumps([sys.executable, version("tt-pilot"), env], sort_keys=True)
+    # Two copies of tt-pilot can have one version, such as a checkout and the installed one.
+    ours = f"{version('tt-pilot')} {PACKAGE}"
+    return json.dumps([python(), ours, env], sort_keys=True)
 
 
 def changed(old: str) -> str:
     """Name what differs between an earlier identity and ours. Values may be secrets, so they stay out."""
     try:
-        python, release, env = json.loads(old)
+        their_python, release, env = json.loads(old)
     except ValueError:  # cut short, or of another version
         return "environment"
     our_python, our_release, our_env = json.loads(identity())
     names = sorted(k for k in env.keys() | our_env.keys() if env.get(k) != our_env.get(k))
     if release != our_release:
         names.insert(0, "tt-pilot version")
-    if python != our_python:
+    if their_python != our_python:
         names.insert(0, "Python executable")
     return ", ".join(names)
 
@@ -222,8 +236,9 @@ def worker() -> tuple[socket.socket, str]:
         if busy := users():
             names = "\n".join(f"  {pid} {command}" for pid, command in busy.items())
             sys.exit(f"tt-pilot: another process uses the card:\n{names}")
-        if find_spec("ttnn") is None:
-            sys.exit(f"tt-pilot: no TTNN in {sys.prefix}, so install tt-pilot beside the workload")
+        probe = "import sys; from importlib.util import find_spec; sys.exit(not find_spec('ttnn'))"
+        if subprocess.run([python(), "-P", "-c", probe], check=False).returncode:  # noqa: S603
+            sys.exit(f"tt-pilot: {python()} has no TTNN, {WHERE}")
         wanted.write_text(identity(), newline="\n")
         if (home() / "open").exists():
             # The last worker died with the card open, so the card may hang.
@@ -234,7 +249,7 @@ def worker() -> tuple[socket.socket, str]:
         recorder_env = start_recording()
         with (home() / "log").open("a") as log:
             process = subprocess.Popen(  # noqa: S603
-                [sys.executable, "-P", "-m", "tt_pilot.worker", str(home() / "socket")],
+                [python(), "-P", "-c", START, str(PACKAGE.parent), str(home() / "socket")],
                 env=os.environ | hang_env() | recorder_env,
                 stdin=subprocess.DEVNULL,
                 stdout=log,

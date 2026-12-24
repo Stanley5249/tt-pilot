@@ -135,7 +135,7 @@ with phase("decode"):
     ...  # replay the trace
 ```
 
-`trace` then counts the traces of that phase in the order in which they first ran. Without names, it counts those of the whole run. Outside tt-pilot, `phase` does nothing.
+`trace` then counts the traces of that phase in the order in which they first ran. Without names, it counts those of the whole run. `run` and `compare` provide `tt_pilot` to the script. A script that also runs without them needs tt-pilot as a dependency of its project, and `phase` does nothing there.
 
 `compare` also lists what it could not compare, and why. `--json` has the same list in `withheld`. It does not mean "no change":
 
@@ -180,7 +180,7 @@ Give each case a unique name and use the same inputs and step count across varia
 
   Run tt-triage only when you are ready to stop the workload. On Wormhole and Blackhole, [some checks halt cores and leave them halted](https://github.com/tenstorrent/tt-metal/blob/v0.83.0/tools/triage/tt-triage.md#scripts-that-change-device-state). Even a passing `check_noc_status` can prevent the mesh from closing. Wait for the process to exit before resetting the card.
 
-  TTNN supplies tt-triage. [Install tt-pilot](../README.md#install) in the same environment to get its debugging dependencies. When a remote chip does not answer, tt-pilot runs tt-triage again for the chips on PCIe alone. The report lists the chips that answered and does not guess why the other one is silent.
+  tt-triage comes from the TTNN of the program that hangs, and its dependencies come with tt-pilot. When a remote chip does not answer, tt-pilot runs tt-triage again for the chips on PCIe alone. The report lists the chips that answered and does not guess why the other one is silent.
 
 - **Failures.** After a crash or a hang, the next command resets the card and starts a new process, which takes about 14 s. A command that hangs on the host ends after `--timeout` and 10 s more. Without a timeout, the next client ends a process that has not answered for 5 minutes.
 
@@ -274,7 +274,7 @@ On such a chip, more cores or a busier engine also lower the clock. Judge an edi
 
 A command under `record` ends when a wait for the device sees no progress for 30 s. tt-metal first runs tt-triage, then the op that waited raises. `record` prints [the report](#what-to-trust) and keeps it in the `hang` folder of the recording, beside everything that was recorded until then. Set `TT_METAL_OPERATION_TIMEOUT_SECONDS` for another limit. Reset the card with `tt-smi -r` only after the command has ended.
 
-A command that you start without `record` waits forever, and nothing can be read once its process has ended. While it still hangs, write a report from another terminal with `python -m tt_pilot.hang FOLDER` in the same environment.
+A command that you start without `record` waits forever, and nothing can be read once its process has ended. While it still hangs, write a report from another terminal with `tt-pilot hang FOLDER`.
 
 "Timed out waiting for ETH heartbeat" when a program opens the card usually means that the program before it hung and was then killed, not that a link broke. A dispatch core on Ethernet stops its heartbeat while it waits for a hung op and more commands are queued behind it. Reset the card with `tt-smi -r`. A program that its own timeout ended leaves a card that opens again.
 

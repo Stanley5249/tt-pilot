@@ -6,7 +6,14 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then the 
 
 Run `just fix` and `just ci` before committing. Commit `uv.lock` with any manifest change.
 
-The unit tests need neither a card nor TTNN. Tests of the runner skip without TTNN, so also run `pytest` in the environment of a workload.
+The unit tests need neither a card nor TTNN. Tests of the interpreter skip without TTNN, so also run them with the Python of a workload. In the folder of a Pixi project, with `TT_PILOT` as the path of this checkout:
+
+```sh
+pixi run env PYTHONPATH="$TT_PILOT/src:$TT_PILOT/.venv/lib/python3.12/site-packages" \
+    python -m pytest -c "$TT_PILOT/pyproject.toml" "$TT_PILOT/tests/test_runner.py"
+```
+
+To try a change on a workload, run `pixi run "$TT_PILOT/.venv/bin/tt-pilot"` in its folder.
 
 ## Check the whole path
 
