@@ -105,7 +105,7 @@ def export(
         [start, end],
     ).fetchall()
     [(replays,)] = db.execute(
-        "SELECT count(*) FROM steps WHERE end_ns >= $1 AND start_ns <= $2", [start, end]
+        "SELECT count(*) FROM replays WHERE end_ns >= $1 AND start_ns <= $2", [start, end]
     ).fetchall()
     overview = ops > MOST
     # The rows have an order of their own. Without the limit, DuckDB takes most of the memory for a long server.
@@ -130,7 +130,7 @@ def export(
         tables["replays"] = "Replays"
     if requests:
         tables |= {
-            "steps": "Engine steps",
+            "engine_steps": "Engine steps",
             "waits": "Waits",
             "tokens": "Longest waits",
             "requests": "Requests",

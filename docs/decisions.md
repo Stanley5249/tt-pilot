@@ -166,7 +166,7 @@ Level 2 times how long the two data movement kernels of each op wait for buffers
 
 Both levels now do their work in the firmware of one processor, after the core has reported an op as done. Level 1 adds one store to the BRISC kernel. Level 2 adds a few instructions to the two data movement kernels and none to the compute kernels. We dropped the times of single RISCs and of NoC waits, because the rest of a kernel's time gives the second. A decode step of Gemma 4 now costs 0.13% more at level 1 and 0.5% at level 2. Level 1 stays the default, because a model with larger kernels can still cross the limit of the ring.
 
-`trace.launch` records how many bytes each op makes the dispatcher send, so `step_ops() ORDER BY idle_before_us DESC` shows this problem for any model.
+`trace.launch` records how many bytes each op makes the dispatcher send, so `trace_ops() ORDER BY idle_before_us DESC` shows this problem for any model.
 
 ## Keep the newest records when the disk is full
 
@@ -221,6 +221,20 @@ An interrupted script could leave a valid recording and a card that hung the nex
 An earlier version had 17 commands. `gains`, `explain`, `layers`, `ops` and `gaps` were 850 lines of Python over the same tables, each with its own options and output. An agent that needed one more column had to leave the command and write SQL anyway.
 
 `query` prints any table, view or macro, and runs any query. A macro such as `costs(per := 'label')` takes the options that a command had, and an agent can filter, join or sort its result. We kept `compare` in Python, because it opens several recordings. Views that nobody asked for went again: `memory`, which needed a hook in the allocator, and `room`, whose numbers seldom predicted a gain. We dropped the folding of repeated layers, because a `scope` names them, and the command for Perfetto, because a query with the `perfetto` macro writes the same file.
+
+In December 2026 we searched about 1,170 past commands that used a recording. Eight views had answered no question outside the work on tt-pilot itself, so they went too. A filter or a `GROUP BY` over a table that stays gives the same answers. Ten steps on the way to other views left the list of `query`, because a reader had to skip them.
+
+## Name a table after its rows
+
+We gave a small model only the names in the schema and asked what one row was. It took `steps` for the steps of the serving engine, but the rows were replays of a trace. It took `ops.program` for the key of `programs`, but it was the id of a call. Agents had made the same guesses.
+
+- A table has the plural of its row, and its key has the singular: `replays.replay`, `calls.call`, `programs.program`.
+- A word has one meaning. A step is always a step of the engine or of a benchmark, never a replay.
+- Prefer the word of TT-Metal or vLLM, unless the two disagree. Then use the more exact one, such as `engine_step`.
+- A column means the same in every view. If it cannot, it needs another name.
+- Rename everywhere at once and leave no alias. The cache builds itself again, so no recording needs a migration.
+
+`limits` and `coverage` also said little without their question. We kept them, because no other name did better and `query` prints the question beside each name.
 
 ## Show the timeline in Perfetto
 

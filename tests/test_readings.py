@@ -64,7 +64,7 @@ def test_counters_wrap_once_but_never_guess(process: Process) -> None:
     ]
 
 
-def test_traffic_counts_whole_steps_and_intervals(process: Process) -> None:
+def test_traffic_counts_whole_replays_and_intervals(process: Process) -> None:
     workload(process, *(step(n, n * 10 * MS, 5 * MS) for n in range(1, 12)))
     for bank in (0, 1):
         process.source(bank, "dram", ("read",), 20 * MS, noc=0, channel=0, bank=bank)
@@ -73,7 +73,7 @@ def test_traffic_counts_whole_steps_and_intervals(process: Process) -> None:
     # 32 and 64 bytes a microsecond, in steps of 10 ms
     assert ask(
         process,
-        "SELECT chip, way, gb_per_s, mb_per_step, busiest, unevenness, covered_ms, gaps FROM traffic",
+        "SELECT chip, way, gb_per_s, mb_per_replay, busiest, unevenness, covered_ms, gaps FROM traffic",
     ) == [(0, "read", 0.096, 0.96, 1, 1.333, 80, 0)]
 
 
@@ -145,9 +145,9 @@ def test_the_timeline_shows_what_nobody_read(process: Process) -> None:
         ("chip 0", "ops", 1),
         ("chip 0", "ops", None),
     ]
-    assert rows(db, "SELECT detail->>'step' FROM timeline WHERE name = 'scheduler.schedule'") == [
-        ("0",)
-    ]
+    assert rows(
+        db, "SELECT detail->>'engine_step' FROM timeline WHERE name = 'scheduler.schedule'"
+    ) == [("0",)]
     shown = rows(db, f"SELECT kind, name FROM perfetto(0, {50 * MS})")
     assert ("value", "dram read") in shown
     assert shown.count(("slice", "chip stopped answering")) == 1

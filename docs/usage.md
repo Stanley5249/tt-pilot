@@ -20,7 +20,7 @@ The [Tenstorrent glossary](https://github.com/Stanley5249/tt-skills/blob/main/sk
 | Round | One pass over the variants that are still measured, followed by another run of the base. |
 | Core record | What the recorder saw of one program on one Tensix core. It can hold several counters and kernel marks. |
 | Op | The core records of one program execution on one chip, a row in `ops`. |
-| Step | One replay on one chip, a row in `steps`. |
+| Call | One op that the host sent or captured, a row in `calls`. Every replay of a trace runs the same calls again. |
 | Stream | All entries of one kind that one process wrote, in order. It can span many files. |
 | Segment | The core records between two skips of the chip reader, stored as `segment`. A new file or replay does not start one. |
 
@@ -37,7 +37,7 @@ tt-pilot record -- vllm serve MODEL     # says: flight 42
 tt-pilot log                            # lists the flights and the longest wait of each
 tt-pilot perfetto 42                    # opens the timeline at that wait
 tt-pilot query 42 requests              # answers a question with numbers
-tt-pilot diff 41 42                     # compares the steps of two flights
+tt-pilot diff 41 42                     # compares the replays of two flights
 ```
 
 `log` also prints the address of a page with the same list, `http://127.0.0.1:9002`. There a click on a flight or on one of its waits opens the [timeline](perfetto.md). `log` and `perfetto` start this page in the background, and it ends after 12 hours without a visitor. Like the timeline, it only answers this machine. From another one, forward the port with `ssh -L 9002:127.0.0.1:9002 HOST`.
@@ -231,7 +231,7 @@ Use `ops.clock_error_ns` for uncertainty when comparing clocks and `resolution_c
 
 `record` tries to read every op on every core. A Gemma 4 server wrote about 9 MB of Parquet per second, so the default limit held more than five minutes at that rate.
 
-For a longer run, use `slow_steps()` to locate delays in the retained replay times. Check `dropped` in `run.json` before relying on earlier events. Raise `--disk` when you need a longer history of ops.
+For a longer run, use `slow_replays()` to locate delays in the retained replay times. Check `dropped` in `run.json` before relying on earlier events. Raise `--disk` when you need a longer history of ops.
 
 Chip 1 of an N300 answers through Ethernet at 7 to 27 MB/s. A model that writes more records than that loses some, most of them at busy moments, so averages lean towards quiet ones. `query` warns when a chip lost more than 5%. `coverage` has the counts per chip, and `core_records` per core.
 
@@ -352,17 +352,17 @@ SQL
 
 `--columns` prints the type and meaning of each column instead of the rows. It takes any view, macro or SQL. The table `columns` holds all definitions. With `-` the query comes from stdin, so quotes and `$` need no escaping.
 
-| Start with                               | When you ask                                          |
-| ---------------------------------------- | ----------------------------------------------------- |
-| `health`                                 | Can this recording be trusted?                        |
-| `summary`, then `costs()`                | Which ops make a step slow?                           |
-| `slow_steps()`                           | Why was one step slower than the others?              |
-| `requests`, then `request_steps`         | [Why was a request slow](#follow-a-slow-request)?     |
-| `startup`                                | [Why did the start take long](#inspect-startup)?      |
-| `conditions`, `traffic`                  | [Did the chips run alike](#read-the-chips-registers)? |
-| `timeline`                               | [What happened around one moment](#timeline)?         |
+| Start with                       | When you ask                                          |
+| -------------------------------- | ----------------------------------------------------- |
+| `health`                         | Can this recording be trusted?                        |
+| `traces`, then `costs()`         | Which ops make a replay slow?                         |
+| `slow_replays()`, then `ops`     | [Why was one replay slow](#find-a-slow-replay)?       |
+| `requests`, then `request_steps` | [Why was a request slow](#follow-a-slow-request)?     |
+| `startup`                        | [Why did the start take long](#inspect-startup)?      |
+| `conditions`, `traffic`          | [Did the chips run alike](#read-the-chips-registers)? |
+| `timeline`                       | [What happened around one moment](#timeline)?         |
 
-The macros take named arguments. They look at the costliest trace on chip 0 unless you pass `on_chip := 1` or `of_trace := 4`. `costs` groups by `per := 'op'`, `'label'`, `'scope'` or `'program'`.
+The macros take named arguments. They look at the costliest trace on chip 0 unless you pass `on_chip := 1` or `of_trace := 4`. `costs` groups by `per := 'op'`, `'label'`, `'scope'` or `'call'`.
 
 ```sh
 tt-pilot query 42 "costs(per := 'scope', on_chip := 1) ORDER BY idle_before_us DESC"
@@ -374,7 +374,7 @@ tt-pilot query 42 "DESCRIBE ops"
 from tt_pilot.evidence import open_recording
 
 with open_recording("server") as db:
-    slow = db.execute("SELECT * FROM steps WHERE ns > 12e6").fetchall()
+    slow = db.execute("SELECT * FROM replays WHERE ns > 12e6").fetchall()
 ```
 
 ### What limits an op
@@ -405,7 +405,7 @@ The waits are NULL at level 1. A wait of 0 can also be one that was too short to
 | --- | --- |
 | `uneven_us` | Even work over the cores, so that the op ends when its average core does |
 | `over_best_us` | Every op of the row as fast as the fastest one |
-| `over_least_us` | Every op limited only by its math, or by its reads at the best rate of this step |
+| `over_least_us` | Every op limited only by its math, or by its reads at the best rate of this replay |
 | `idle_before_us` | No idle time before the op |
 
 These estimates overlap. `least_us` assumes no gaps and uses the best observed read rate. A new schedule can beat that rate. Only rule out a goal if the assumptions must hold. For example, removing a group's entire time cannot save more than that time **if every other contribution stays fixed**. Fusion and prefetch can change those contributions.
@@ -414,7 +414,7 @@ These estimates overlap. `least_us` assumes no gaps and uses the best observed r
 
 Dispatch sends a program's binaries while the one before it still runs, as long as both fit into the kernel ring in L1. A few hundred bytes more can be too much. Then every launch of that program waits, and the loss looks like the fault of whatever the code does. To tell them apart, compile the new code in but never run it. If that alone is slower, open the device with a smaller `worker_l1_size`, which leaves more L1 for the ring, and compare again. The recorder adds code of its own, so confirm such a result by timing both builds without it.
 
-**Find the core that decides.** An op waits for its last core on either chip, so spare time on average is not enough. `op_cores(PROGRAM)` lists what each core did, last to finish first. At level 2 it also has the time that the two data movement kernels ran and waited. One Wormhole DRAM bank gives at most 24 GB/s to all its readers together, so a core that already reads near that rate cannot take more.
+**Find the core that decides.** An op waits for its last core on either chip, so spare time on average is not enough. `op_cores(CALL)` lists what each core did, last to finish first. At level 2 it also has the time that the two data movement kernels ran and waited. One Wormhole DRAM bank gives at most 24 GB/s to all its readers together, so a core that already reads near that rate cannot take more.
 
 ### Compare two flights
 
@@ -428,20 +428,32 @@ Name several flights per side when you can. `spread_us` then shows how far apart
 
 For a benchmark that you can repeat, use `tt-pilot compare`. It compares the same steps on both sides and judges them by how much the base varies.
 
-`change_us` is the time that an op owns plus the gap before it, so the rows of a chip add up to the step. Read both chips. If one chip gets slower, the other one waits for it at the next exchange, and the loss then shows up in an op that you did not touch. The times of an op are empty when its records were lost, because the op may still have run.
+`change_us` is the time that an op owns plus the gap before it, so the rows of a chip add up to the replay. Read both chips. If one chip gets slower, the other one waits for it at the next exchange, and the loss then shows up in an op that you did not touch. The times of an op are empty when its records were lost, because the op may still have run.
+
+### Find a slow replay
+
+`slow_replays()` tells apart a slow replay, other ops after it and an idle chip. Take its `replay` and compare each op with its median over all replays.
+
+```sh
+tt-pilot query 42 - <<'SQL'
+SELECT label, scope, own_ns, own_ns - usual_ns AS extra_ns, idle_before_ns
+FROM (SELECT *, median(own_ns) OVER (PARTITION BY pid, chip, call) AS usual_ns FROM ops)
+WHERE replay = 1234 AND chip = 0 ORDER BY extra_ns DESC LIMIT 10
+SQL
+```
 
 ### Follow a slow request
 
 Find the request with the longest time to first token and inspect its longest waits.
 
 ```sh
-pixi run tt-pilot query 42 "SELECT step, wait_ms, chip, replay, complete, sent, ops, slow_op FROM request_steps WHERE request = (SELECT arg_max(request, ttft_ms) FROM requests) ORDER BY wait_ms DESC NULLS LAST LIMIT 5"
+pixi run tt-pilot query 42 "SELECT engine_step, wait_ms, chip, replay, complete, sent, ops, slow_op FROM request_steps WHERE request = (SELECT arg_max(request, ttft_ms) FROM requests) ORDER BY wait_ms DESC NULLS LAST LIMIT 5"
 ```
 
 Read one step at a time. The same wait appears on several rows when a step runs on several chips or submits several replays. The work can serve multiple requests. Do not sum these waits or charge the entire step to one request.
 
 - `engine_steps` matches the schedule to the step by process and step number. The schedule columns are NULL when no schedule names the step. A runner can skip the model if all requests have stopped.
-- `step_work` uses calls and replay submissions inside the model span on the same host thread. It matches them to device records by program or replay number. Device execution can finish after the host span ends.
+- `step_work` uses calls and replay submissions inside the model span on the same host thread. It matches them to device records by the number of the call or replay. Device execution can finish after the host span ends.
 - Check `complete` before interpreting a replay. Outside traces, `replay` is NULL. Compare the number of calls sent across all chips with the ops observed on each chip. A NULL chip indicates no matching device record. `slow_op` contributed the most time among observed ops. Missing records can change that answer.
 
 ### Inspect startup
@@ -465,10 +477,10 @@ Check the view `unread` for gaps before treating missing work as idle time. Also
 ## Read the numbers
 
 - Host and device times share the host's monotonic clock, in nanoseconds. `clock_error_ns` bounds the error. Differences on one chip are much more exact than differences between chips or between a chip and the host.
-- `own_ns` is how far an op moved the end of its step, so `own_ns` and `idle_before_ns` add up to the step even when ops overlap. `ns` is the op's own span. It starts when the dispatcher lets the op run and its kernels are loaded.
+- `own_ns` is how far an op moved the end of its replay, so `own_ns` and `idle_before_ns` add up to the replay even when ops overlap. `ns` is the op's own span. It starts when the dispatcher lets the op run and its kernels are loaded.
 - Counters such as `fpu` and `brisc_buffer` are sums over the op's cores, in cycles. `costs` prints them as shares.
 - `fpu` and `sfpu` count cycles with an instruction in flight. `unpacker` also counts cycles in which it waits for free registers.
-- Check `timed_steps` against `steps` in `summary`. Work after the trace can extend a replay record. `steps.after_last_op_ns` shows the excluded time. If the end is unknown, `ns` is NULL. With no complete read, `inferred_size` flags a guess based on the smallest record count. A constant tail can then go undetected.
+- Check `timed_replays` against `replays` in `traces`. Work after the trace can extend a replay record. `replays.after_last_op_ns` shows the excluded time. If the end is unknown, `ns` is NULL. With no complete read, `inferred_size` flags a guess based on the smallest record count. A constant tail can then go undetected.
 - The recorder covers Tensix worker cores. A CCL op shows its workers, but not how busy the Ethernet links are. [Read the registers](#read-the-chips-registers) for that.
 - A chip lowers its clock when it gets hot or reaches its power limit. `health` shows the share of time more than 3% below its fastest rate in the recording. `ns_per_cycle` in `ops` has the rate at each op.
 

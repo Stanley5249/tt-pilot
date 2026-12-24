@@ -1,4 +1,4 @@
-"""Say which programs make a step slower or faster, between two recordings or the runs of a comparison."""
+"""Say which programs make a replay slower or faster, between two recordings or the runs of a comparison."""
 
 import itertools
 import statistics
@@ -25,16 +25,16 @@ def _measure(runs: list[duckdb.DuckDBPyConnection], chip: int, by: str) -> Side:
     side: Side = []
     for recording in runs:
         rows = recording.execute(f"""
-SELECT 'step', avg(ns) / 1e3 FROM steps WHERE chip = {chip} AND trace = busiest({chip}, NULL)
+SELECT 'replay', avg(ns) / 1e3 FROM replays WHERE chip = {chip} AND trace = busiest({chip}, NULL)
 UNION ALL SELECT what, us + idle_before_us FROM costs(on_chip := {chip}, per := '{by}')""").fetchall()
         found: dict[str, float | None] = dict(rows)
-        if found["step"] is None:
-            raise LookupError("no timed steps on this chip")
-        # A recording may have lost an op that ran. One complete step shows all that did.
+        if found["replay"] is None:
+            raise LookupError("no timed replays on this chip")
+        # A recording may have lost an op that ran. One complete replay shows all that did.
         for (name,) in recording.execute(f"""
-SELECT DISTINCT {NAMES[by]} FROM calls c JOIN programs p USING (pid, number) LEFT JOIN scopes x USING (pid, program)
-WHERE c.trace = busiest({chip}, NULL) AND c.program NOT IN (SELECT program FROM step_ops(on_chip := {chip}))
-  AND NOT EXISTS (FROM steps WHERE chip = {chip} AND trace = busiest({chip}, NULL) AND complete)""").fetchall():
+SELECT DISTINCT {NAMES[by]} FROM calls c JOIN programs p USING (pid, program) LEFT JOIN scopes x USING (pid, call)
+WHERE c.trace = busiest({chip}, NULL) AND c.call NOT IN (SELECT call FROM trace_ops(on_chip := {chip}))
+  AND NOT EXISTS (FROM replays WHERE chip = {chip} AND trace = busiest({chip}, NULL) AND complete)""").fetchall():
             found[name] = None
         side.append(found)
     return side
@@ -47,7 +47,7 @@ def compare(
     chip: int = 0,
     by: str = "op",
 ) -> list[dict[str, Any]]:
-    """Return the step and then its parts, the largest difference first. What the recordings cannot tell is None.
+    """Return the replay and then its parts, the largest difference first. What the recordings cannot tell is None.
 
     No two runs of a server take the same steps, so this is no verdict. With several recordings on a side, `spread_us`
     is how far apart those of one side are.
@@ -75,7 +75,7 @@ def compare(
                 "name": name,
             }
         )
-    return sorted(rows, key=lambda row: (row["name"] != "step", -abs(row["change_us"] or 0)))
+    return sorted(rows, key=lambda row: (row["name"] != "replay", -abs(row["change_us"] or 0)))
 
 
 def _rounded(value: float | None) -> float | None:
@@ -113,7 +113,7 @@ WITH read AS (
   JOIN whole_replays r ON r.session = h.session AND r.chip = h.chip AND r.submit_ns = s.submit_ns)
 SELECT r.variant, r.round, r.phase, r.k, r.chip, r.position, o.label, sum(o.own_ns + o.idle_before_ns) / 1e3
 FROM read r JOIN ops o USING (session, chip, replay) WHERE o.trace = r.trace GROUP BY ALL
-UNION ALL SELECT variant, round, phase, k, chip, position, 'step', ns / 1e3 FROM read"""
+UNION ALL SELECT variant, round, phase, k, chip, position, 'replay', ns / 1e3 FROM read"""
 
 # Cycles of every op over its time, so this is the clock while the compared programs ran.
 CLOCKS = """
@@ -124,7 +124,7 @@ JOIN ops o ON o.session = r.session AND o.chip = r.chip AND o.replay = r.replay 
 type Run = tuple[str, int]
 """A variant and the number of its run."""
 type Replays = dict[int, dict[str, float]]
-"""The time of the step and its programs in every replay of one trace that was read in full, by position."""
+"""The time of the replay and its programs, for every replay of one trace that was read in full, by position."""
 
 
 def by_command(
@@ -132,7 +132,7 @@ def by_command(
     base_rounds: Mapping[str, Collection[int]],
     base: str = "base",
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Explain how the steps of every variant that `tt-pilot compare` ran differ from those of its base.
+    """Explain how the replays of every variant that `tt-pilot compare` ran differ from those of its base.
 
     ``base_rounds`` has the runs of the base that each variant is compared with. Return one breakdown for each trace
     and chip, and what could not be compared with the reason. ``clock_pct`` says how much faster the chip's clock ran.
@@ -224,4 +224,4 @@ def _explain(old: list[Replays], new: list[Replays]) -> list[dict[str, Any]] | N
             "change_us": now - usual,
         }
         rows.append({"program": name} | {key: round(us, 3) for key, us in times.items()})
-    return sorted(rows, key=lambda row: (row["program"] != "step", -abs(row["change_us"])))
+    return sorted(rows, key=lambda row: (row["program"] != "replay", -abs(row["change_us"])))

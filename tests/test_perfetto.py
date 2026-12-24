@@ -21,7 +21,7 @@ from tt_pilot.evidence import open_evidence
 MS = 1_000_000
 type Event = dict[str, Any]
 
-SHOWN = {"calls", "chip_use", "clock", "counters", "cores", "events", "firmware", "flows", "moments", "ops", "steps", "telemetry", "timeline", "token_times", "unread"}  # fmt: skip
+SHOWN = {"calls", "chip_use", "clock", "counters", "cores", "events", "firmware", "flows", "moments", "ops", "replays", "telemetry", "timeline", "token_times", "unread"}  # fmt: skip
 HIDDEN = {
     "arrows": "drawn as arrows",
     "chips": "one moment per chip, before its first row",
@@ -31,14 +31,14 @@ HIDDEN = {
     "readings": "raw words of the counters",
     "records": "cores",
     "register_rows": "raw words of the counters",
-    "request_steps": "joins tokens and steps, which arrows connect",
+    "request_steps": "joins tokens and replays, which arrows connect",
     "reported": "a statistic, and `unread` has its time",
     "requests": "a statistic of the request tracks",
     "run": "one row",
     "sources": "what the host reads",
-    "step_work": "joins events and steps, which arrows connect",
-    "whole_replays": "a part of steps",
-    "window_steps": "a statistic",
+    "step_work": "joins events and replays, which arrows connect",
+    "whole_replays": "a part of replays",
+    "window_replays": "a statistic",
     "tokens": "token_times",
     "windows": "the commands and phases of events",
 }
@@ -148,7 +148,7 @@ def test_shows_every_row(served: duckdb.DuckDBPyConnection, tmp_path: Path) -> N
     [(host, ops, steps, unread, cores, requests)] = rows(
         served,
         """SELECT (SELECT count(*) FROM events WHERE name <> 'process') + (SELECT count(*) FROM calls), (SELECT count(*) FROM ops),
-        (SELECT count(*) FROM steps) + (SELECT count(*) FROM timeline WHERE name = 'wait for host'), (SELECT count(*) FROM unread), (SELECT count(*) FROM cores),
+        (SELECT count(*) FROM replays) + (SELECT count(*) FROM timeline WHERE name = 'wait for host'), (SELECT count(*) FROM unread), (SELECT count(*) FROM cores),
         (SELECT count(*) + count(DISTINCT request) FROM token_times)""",
     )
     assert slices["thread"] + slices["main"] == host
@@ -167,7 +167,7 @@ def test_shows_every_row(served: duckdb.DuckDBPyConnection, tmp_path: Path) -> N
 
 def test_a_request_shows_what_it_waited_for(served: duckdb.DuckDBPyConnection) -> None:
     ms = f"round((start_ns - {10 * MS}) / 1e3, 1), round((end_ns - {10 * MS}) / 1e3, 1)"
-    assert rows(served, f"SELECT step, part, {ms} FROM token_times ORDER BY start_ns") == [
+    assert rows(served, f"SELECT engine_step, part, {ms} FROM token_times ORDER BY start_ns") == [
         (None, "queue", -8000.0, -7000.0),
         (1, "wait for step", -7000.0, 1.0),
         (1, "prefill", 1.0, 2.9),
@@ -183,7 +183,7 @@ def test_a_step_without_chip_times_is_not_called_decode(process: Process) -> Non
     process.event("request.scheduled", 1 * MS, args=(0, 100, 0, 100), text="a")
     process.event("model.execute", 2 * MS, 3 * MS, (1, 0, 1, 100), text="0:0-100")
     process.event("model.execute", 4 * MS, 5 * MS, (2, 1, 0, 0), text="0:100-101d")
-    shown = "SELECT step, part, start_ns, end_ns FROM token_times ORDER BY start_ns"
+    shown = "SELECT engine_step, part, start_ns, end_ns FROM token_times ORDER BY start_ns"
     assert rows(open_evidence(collect(process)), shown) == [
         (1, "no chip times", 1 * MS, 3 * MS),
         (2, "no chip times", 3 * MS, 5 * MS),
@@ -209,7 +209,7 @@ def test_a_step_with_other_prompts_shows_both_parts(process: Process) -> None:
         ("untraced ops", 0.501, 1.2),
         ("wait for read", 1000.9, 31000.0),
     ]
-    errors = "SELECT DISTINCT clock_error_ns > 0 FROM token_times WHERE step = 2"
+    errors = "SELECT DISTINCT clock_error_ns > 0 FROM token_times WHERE engine_step = 2"
     assert rows(db, errors) == [(True,)]  # the ends of a part come from a chip
 
 
@@ -371,14 +371,14 @@ def test_a_flight_opens_at_its_slowest_moment(
     assert perfetto.export(served, file, from_s=0.001, to_s=0.002).view == (1 * MS, 2 * MS)
 
 
-def test_long_steps_are_the_moments_without_requests(process: Process) -> None:
+def test_long_replays_are_the_moments_without_requests(process: Process) -> None:
     process.open_chip()
     process.capture(1, "Op1DeviceOperation")
     for replay in range(1, 12):
         late = 5 * MS if replay > 10 else 0
         process.replay([Op(1, replay * MS + late, 500, replay=replay)])
     assert ask(process, "SELECT what, at_s, ms, usual_ms FROM moments") == [
-        ("step of trace 0", 0.01, 6.0, 1.0)
+        ("replay of trace 0", 0.01, 6.0, 1.0)
     ]
 
 

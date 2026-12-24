@@ -62,14 +62,14 @@ parts AS (
   UNION ALL SELECT variant, round, NULL, pid, start_ns, end_ns FROM command c WHERE NOT EXISTS (FROM phase p WHERE p.pid = c.pid AND p.start_ns BETWEEN c.start_ns AND c.end_ns))
 FROM parts UNION ALL SELECT NULL, NULL, 'recording', pid, min(time_ns), (SELECT max(after_ns) FROM readings) FROM chips WHERE NOT EXISTS (FROM parts) GROUP BY pid;
 
--- Steps count in full, from the start of the first one to the start of the last one. Work outside traces has no steps.
+-- Replays count in full, from the start of the first one to the start of the last one. Work outside traces has no replays.
 -- How many trace replays did each chip start in a window? Counts from the first start to the last one. Without replays,
--- steps is NULL and the span is the whole window.
-CREATE VIEW window_steps AS
+-- replays is NULL and the span is the whole window.
+CREATE VIEW window_replays AS
 WITH n AS (
-  SELECT w.*, c.session, c.chip, count(s.start_ns) - 1 AS steps, min(s.start_ns) AS first_ns, max(s.start_ns) AS last_ns
-  FROM windows w JOIN chips c USING (pid) LEFT JOIN steps s ON s.session = c.session AND s.chip = c.chip AND s.start_ns BETWEEN w.from_ns AND w.to_ns GROUP BY ALL)
-SELECT * REPLACE (if(steps > 0, steps, NULL) AS steps, if(steps > 0, first_ns, from_ns) AS first_ns, if(steps > 0, last_ns, to_ns) AS last_ns) FROM n;
+  SELECT w.*, c.session, c.chip, count(s.start_ns) - 1 AS replays, min(s.start_ns) AS first_ns, max(s.start_ns) AS last_ns
+  FROM windows w JOIN chips c USING (pid) LEFT JOIN replays s ON s.session = c.session AND s.chip = c.chip AND s.start_ns BETWEEN w.from_ns AND w.to_ns GROUP BY ALL)
+SELECT * REPLACE (if(replays > 0, replays, NULL) AS replays, if(replays > 0, first_ns, from_ns) AS first_ns, if(replays > 0, last_ns, to_ns) AS last_ns) FROM n;
 
 CREATE VIEW conditions AS
 WITH r AS (
@@ -90,21 +90,21 @@ moments when it was read, so they can miss a short dip.';
 
 CREATE VIEW traffic AS
 WITH f AS (
-  SELECT w.from_ns, w.variant, w.round, w.phase, w.chip, any_value(w.steps) / any_value(w.last_ns - w.first_ns) AS steps_per_ns, f.source, f.metric, f.kind, f.noc, f.bank, f.channel,
+  SELECT w.from_ns, w.variant, w.round, w.phase, w.chip, any_value(w.replays) / any_value(w.last_ns - w.first_ns) AS replays_per_ns, f.source, f.metric, f.kind, f.noc, f.bank, f.channel,
     if(count(f.bytes) = count(*), sum(f.bytes), NULL) AS bytes, sum(f.to_ns - f.from_ns) AS ns, count(*) AS intervals, count_if(f.bytes IS NULL OR late) AS gaps
-  FROM window_steps w JOIN flows f ON f.session = w.session AND f.chip = w.chip AND f.from_ns >= w.first_ns AND f.to_ns <= w.last_ns
+  FROM window_replays w JOIN flows f ON f.session = w.session AND f.chip = w.chip AND f.from_ns >= w.first_ns AND f.to_ns <= w.last_ns
   WHERE f.metric IN ('read', 'write', 'write_posted', 'sent', 'received') GROUP BY ALL),
 place AS (
-  SELECT from_ns, variant, round, phase, chip, kind, if(metric LIKE 'write%', 'write', metric) AS way, if(kind = 'eth', channel, bank) AS place, any_value(steps_per_ns) AS steps_per_ns,
+  SELECT from_ns, variant, round, phase, chip, kind, if(metric LIKE 'write%', 'write', metric) AS way, if(kind = 'eth', channel, bank) AS place, any_value(replays_per_ns) AS replays_per_ns,
     if(count(bytes) = count(*), sum(bytes / ns), NULL) AS measured_rate, min(ns) AS ns, min(intervals) AS intervals, sum(gaps) AS gaps FROM f GROUP BY ALL),
 complete AS (
   SELECT *, if(bool_and(measured_rate IS NOT NULL) OVER (PARTITION BY from_ns, variant, round, phase, chip, kind, way), measured_rate, NULL) AS rate
   FROM place WHERE place IS NOT NULL)
-SELECT variant, round, phase, chip, kind, way, round(sum(rate), 3) AS gb_per_s, round(sum(rate) / any_value(steps_per_ns) / 1e6, 3) AS mb_per_step, round(max(rate), 3) AS busiest_gb_per_s,
+SELECT variant, round, phase, chip, kind, way, round(sum(rate), 3) AS gb_per_s, round(sum(rate) / any_value(replays_per_ns) / 1e6, 3) AS mb_per_replay, round(max(rate), 3) AS busiest_gb_per_s,
   arg_max(place, rate) AS busiest, round(max(rate) / avg(rate), 3) AS unevenness, round(min(ns) / 1e6) AS covered_ms, min(intervals) AS intervals, sum(gaps)::BIGINT AS gaps
 FROM complete GROUP BY from_ns, variant, round, phase, chip, kind, way ORDER BY from_ns, chip, kind, way;
 COMMENT ON VIEW traffic IS
-'How many bytes did DRAM and the Ethernet links move per window and step, and was one bank busier?
+'How many bytes did DRAM and the Ethernet links move per window and replay, and was one bank busier?
 Rates and bank or link comparisons are NULL if any included interval has an unknown byte count.
-Covers whole intervals only, covered_ms of the window. mb_per_step is NULL without replays.
+Covers whole intervals only, covered_ms of the window. mb_per_replay is NULL without replays.
 It cannot say which op moved the bytes, because an interval holds many ops.';

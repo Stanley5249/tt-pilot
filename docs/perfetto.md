@@ -17,7 +17,7 @@ A part with up to 4 million ops on cores shows each of them. That is a few secon
 
 A longer part becomes an overview. It keeps the requests, engine steps, replays, layers and host events, but replaces the ops with the mean use of each core. The page tells you when this happens. To see the ops of one step, click it in `engine steps` or `replays` and then its link `open_this_part`. You can also read a time on the axis and use `--from` and `--to`. All times count from the start of the flight, here and in `query`.
 
-A whole flight opens at its slowest moment, which is the longest single wait of a request. Without requests it is the longest step of a trace, up to the start of the next one. Perfetto selects that moment, so its arrows show, and pins the request to the top. `tt-pilot query 42 moments` lists the longest one for each reason, with the usual length.
+A whole flight opens at its slowest moment, which is the longest single wait of a request. Without requests it is the longest replay of a trace, up to the start of the next one. Perfetto selects that moment, so its arrows show, and pins the request to the top. `tt-pilot query 42 moments` lists the longest one for each reason, with the usual length.
 
 ## Tracks
 
@@ -68,7 +68,7 @@ The tabs at the bottom are statistics of what the page shows. In `Requests` and 
 | Engine steps | How long do steps with and without a prefill chunk take, and did the chips work or wait during them? |
 | Host | What did the host spend its time on? `own_ms` leaves out the events inside an event. |
 | Layers | Which layer takes the most time on the chip? `median_idle_before_us` is the idle time of the chip before its ops, for one run of the layer. |
-| Replays | How long does a step of a trace take on the chip, and how long does the chip wait for the host before it? |
+| Replays | How long does a replay of a trace take on the chip, and how long does the chip wait for the host before it? |
 | Ops | Which op takes the most time, on how many cores, and [what limits it](usage.md#what-limits-an-op)? |
 | Tensix cores | Which cores are busy, and which are idle? |
 
@@ -136,7 +136,7 @@ Four people chat with a model, and one of them sees the text stop for a quarter 
 
 1. `Waits` lists a `wait for read` of 248 ms, while the mean is 3.6 ms. Find that row in `Longest waits`, click its `id` and press `F`.
 2. The chips had finished the step, but nobody collected the token. Follow the arrow to `runner.read_tokens` on the host thread.
-3. `model.execute` fills the time before it. Its `step` is one higher, so the engine was sending the next step. That step holds a prefill chunk, and its ops are not in a trace, so the host sends them one by one.
+3. `model.execute` fills the time before it. Its `engine_step` is one higher, so the engine was sending the next step. That step holds a prefill chunk, and its ops are not in a trace, so the host sends them one by one.
 4. The token waited for the host to send the prefill of somebody else. A faster chip would not have helped.
 
 ### A cached prompt that was computed again
@@ -158,7 +158,7 @@ A benchmark runs one trace again and again, and `Ops` shows nothing unusual.
 
 1. Two versions of a model have the same `total_ms` in `Ops`, but `Replays` shows 0.90 ms and 0.94 ms.
 2. In `Layers`, `median_idle_before_us` of a layer grows from 2.7 to 6.3, and `mean_us` stays the same. The chip waits before the ops start.
-3. `tt-pilot query 42 "step_ops() ORDER BY idle_before_us DESC"` lists what the dispatcher had to send in that time. Here it was a kernel of 32 KB, which did not fit beside the others and was sent in every step.
+3. `tt-pilot query 42 "trace_ops() ORDER BY idle_before_us DESC"` lists what the dispatcher had to send in that time. Here it was a kernel of 32 KB, which did not fit beside the others and was sent in every step.
 
 ## What to trust
 

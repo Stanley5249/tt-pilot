@@ -12,7 +12,7 @@ compare -> worker -> benchmark -> step times and outputs -> comparison
 
 ## What does one decode step produce?
 
-In this example, a benchmark times one decode step. It runs a saved sequence of TTNN commands once on two chips. [Words of tt-pilot](usage.md#words-of-tt-pilot) says what a step, an op and a record count.
+In this example, a benchmark times one decode step. It runs a saved sequence of TTNN commands once on two chips. [Words of tt-pilot](usage.md#words-of-tt-pilot) says what an op and a record count.
 
 ```text
 Time ------------------------------------------------------>
@@ -23,7 +23,7 @@ Chip 1                   | op A | op B | op C |
         <------------- one benchmark step ---------------->
 ```
 
-The script reports one duration. SQL's `steps` table has two rows for this replay, one per chip. Adding the two chip times would count overlapping work twice and omit the work on the host. Other benchmark steps can include several replays or none.
+The script reports one duration. SQL's `replays` table has two rows for this replay, one per chip. Adding the two chip times would count overlapping work twice and omit the work on the host. Other benchmark steps can include several replays or none.
 
 ## What survives between commands?
 
@@ -87,6 +87,37 @@ Ops on the chip        A B C D E A B C D E A B C D
 The 6 GB are exact for the interval. Which op moved them is unknown, because the interval holds many ops. Each reading keeps the host time before and after the read, the raw words and the address. The [SQL files](../src/tt_pilot/sql) turn them into bytes, degrees and watts, so a wrong unit can be fixed later without a new run.
 
 See [why the host reads the registers](decisions.md#read-registers-from-the-host) instead of a program on the chip.
+
+## What is one row?
+
+SQL turns the raw files into a few tables of facts. Each one adds up the rows below it, and the key of a table is its name in the singular.
+
+```text
+What the engine asked for         What the host sent              What a chip ran
+
+requests                                                          chips
+   |  request                                                       |  session, chip
+tokens                                                              |
+   |  engine_step                                                   |
+engine_steps ---- step_work ----> events 'trace.submit' --------> replays
+                      |                                             |  replay
+                      +---------> calls ------------------------> ops
+                                    |  program      call            |  call
+                                  programs                        cores
+```
+
+| Table          | One row is                                                |
+| -------------- | --------------------------------------------------------- |
+| `requests`     | One request of a serving engine                           |
+| `tokens`       | One request in one engine step                            |
+| `engine_steps` | One iteration of the engine, for all requests in it       |
+| `calls`        | One op that the host sent, or captured into a trace       |
+| `programs`     | One program that TTNN built, with its kernels and tensors |
+| `replays`      | One execution of a trace on one chip                      |
+| `ops`          | One execution of a call on one chip                       |
+| `cores`        | One op on one Tensix core                                 |
+
+The other names in `help` answer a question from these tables, such as `costs` and `request_steps`. Before you add one, check that a filter or a `GROUP BY` over the facts cannot answer it. [Decisions](decisions.md#name-a-table-after-its-rows) has the rules for names.
 
 ## Why does one recording contain several files?
 

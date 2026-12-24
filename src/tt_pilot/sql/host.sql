@@ -21,7 +21,7 @@ SELECT * FROM (SELECT NULL::UTINYINT AS brisc0, NULL::UTINYINT AS brisc1, NULL::
   NULL::UTINYINT AS ncrisc0, NULL::UTINYINT AS ncrisc1, NULL::UTINYINT AS ncrisc2,
   NULL::UTINYINT AS mark0, NULL::UTINYINT AS mark1, NULL::UTINYINT AS mark2, NULL::UTINYINT AS mark3, NULL::UTINYINT AS mark4,
   NULL::UTINYINT AS mark5, NULL::UTINYINT AS mark6, NULL::UTINYINT AS mark7, NULL::UTINYINT AS mark8, NULL::UTINYINT AS mark9 WHERE false)
-UNION ALL BY NAME SELECT * RENAME (stretch AS segment) FROM read_parquet('$RUN/records/*.parquet');
+UNION ALL BY NAME SELECT * RENAME (stretch AS segment, program AS call) FROM read_parquet('$RUN/records/*.parquet');
 CREATE VIEW raw_events AS FROM read_parquet(['$RUN/events/*.parquet', '$RUN/captures/*.parquet']);
 CREATE VIEW telemetry AS FROM read_parquet('$RUN/telemetry/*.parquet');
 CREATE VIEW run AS FROM read_json('$RUN/run.json', columns = {kind: 'VARCHAR', command: 'VARCHAR[]', note: 'VARCHAR', level: 'INTEGER',
@@ -51,7 +51,7 @@ COMMENT ON TABLE chips IS
 A session is one opening of all chips by one process.';
 
 CREATE TABLE programs AS
-SELECT pid, program AS number, regexp_replace(name, '(DeviceOperation|Operation)$', '') AS op, inputs, outputs, cores,
+SELECT pid, program, regexp_replace(name, '(DeviceOperation|Operation)$', '') AS op, inputs, outputs, cores,
   list_transform(kernels, lambda k: k[1]) AS kernels,
   array_to_string(list_sort(list_distinct(list_filter(list_transform(kernels, lambda k: k[2]),
     lambda f: f NOT IN ('DM', 'COMPUTE')))), ',') AS fidelity, attributes,
@@ -87,21 +87,21 @@ docs/usage.md#host-events says what a, b, c and d mean for each name. Ops are in
 -- lowest number, so that every build gives the same answer. In the recordings we checked, such programs had the same
 -- label, tensors and attributes.
 CREATE TABLE calls AS
-SELECT *, trace IS NOT NULL AND program = min(program) OVER (PARTITION BY pid, trace) AS opens_trace
+SELECT *, trace IS NOT NULL AND call = min(call) OVER (PARTITION BY pid, trace) AS opens_trace
 FROM (
-  SELECT e.pid, args0::UINTEGER AS program, nullif(any_value(args2), 0)::BIGINT - 1 AS trace, any_value(thread) AS thread,
-    min(start_ns)::BIGINT AS start_ns, max(end_ns)::BIGINT AS end_ns, min(args3) = 1 AS cache_hit, arg_max(args1, if(cores IS NULL, NULL, [cores::BIGINT, -args1::BIGINT])) AS number, max(cores) AS cores
+  SELECT e.pid, args0::UINTEGER AS call, nullif(any_value(args2), 0)::BIGINT - 1 AS trace, any_value(thread) AS thread,
+    min(start_ns)::BIGINT AS start_ns, max(end_ns)::BIGINT AS end_ns, min(args3) = 1 AS cache_hit, arg_max(args1, if(cores IS NULL, NULL, [cores::BIGINT, -args1::BIGINT])) AS program, max(cores) AS cores
   FROM raw_events e SEMI JOIN op_events f ON f.pid = e.pid AND f.name = e.name
-  LEFT JOIN programs p ON p.pid = e.pid AND p.number = e.args1 GROUP BY e.pid, args0);
+  LEFT JOIN programs p ON p.pid = e.pid AND p.program = e.args1 GROUP BY e.pid, args0);
 COMMENT ON TABLE calls IS
 'Which ops did the host send or capture?
-program is the op''s id on the device, and number is its row in programs.';
+call is the id that TT-Metal gives the call, its runtime id. program is its row in programs.';
 
-CREATE VIEW host AS
+CREATE VIEW host_spans AS
 SELECT name, count(*) AS n, round(sum(end_ns - start_ns) / 1e6, 1) AS total_ms, round(median(end_ns - start_ns) / 1e6, 3) AS median_ms,
   round(quantile_cont(end_ns - start_ns, 0.95) / 1e6, 3) AS p95_ms, round(max(end_ns - start_ns) / 1e6, 1) AS max_ms
 FROM events WHERE end_ns > start_ns GROUP BY name ORDER BY total_ms DESC;
-COMMENT ON VIEW host IS
+COMMENT ON VIEW host_spans IS
 'Which host spans take the time?
 An outer span includes its inner ones.';
 

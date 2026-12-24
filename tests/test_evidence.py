@@ -23,7 +23,7 @@ def step(replay: int, at: int, *cycles: int, gap: int = 100) -> list[Op]:
     return ops
 
 
-def test_own_time_and_gaps_add_up_to_the_step(process: Process) -> None:
+def test_own_time_and_gaps_add_up_to_the_replay(process: Process) -> None:
     workload(process, [Op(1, 10_000, 1000), Op(2, 10_400, 1000), Op(3, 12_000, 500)])
     db = open_evidence(collect(process))
     assert rows(db, "SELECT own_ns, idle_before_ns FROM ops ORDER BY start_ns") == [
@@ -31,7 +31,7 @@ def test_own_time_and_gaps_add_up_to_the_step(process: Process) -> None:
         (400, 0),
         (500, 600),
     ]
-    assert rows(db, "SELECT ns, complete FROM steps") == [(2500, True)]
+    assert rows(db, "SELECT ns, complete FROM replays") == [(2500, True)]
 
 
 def test_a_background_op_owns_no_time(process: Process) -> None:
@@ -49,25 +49,25 @@ def test_the_first_op_of_a_segment_owns_nothing_unless_it_opens_the_trace(proces
     late = step(2, 20_000, 500, 500)
     process.replay(late, read=False)
     process.ops([Op(2, late[1].start, 500, replay=2, segment=1)])
-    assert ask(process, "SELECT replay, program, own_ns, idle_before_ns FROM ops ORDER BY ALL") == [
+    assert ask(process, "SELECT replay, call, own_ns, idle_before_ns FROM ops ORDER BY ALL") == [
         (1, 1, 500, 0), (1, 2, 500, 100), (2, 2, None, None),
     ]  # fmt: skip
 
 
-def test_a_step_is_complete_when_every_record_arrived(process: Process) -> None:
+def test_a_replay_is_complete_when_every_record_arrived(process: Process) -> None:
     workload(process, step(1, 10_000, 500, 500))
     partial = step(2, 20_000, 500, 500)
     process.replay(partial, read=False)
     process.ops(partial[:1])
     process.replay(step(3, 30_000, 500, 900), read=False)
-    assert ask(process, "SELECT complete, ns FROM steps ORDER BY replay") == [
+    assert ask(process, "SELECT complete, ns FROM replays ORDER BY replay") == [
         (True, 1100),
         (False, 1100),
         (False, 1500),
     ]
 
 
-def test_ops_after_a_trace_do_not_belong_to_its_step(process: Process) -> None:
+def test_ops_after_a_trace_do_not_belong_to_its_replay(process: Process) -> None:
     workload(process, *(step(replay, 10_000 * replay, 500) for replay in (1, 2, 3)))
     process.capture(9, "Eager", trace=None)
     for replay, read in ((4, True), (5, False)):
@@ -75,7 +75,7 @@ def test_ops_after_a_trace_do_not_belong_to_its_step(process: Process) -> None:
         process.replay(
             [*step(replay, at, 500), Op(9, start=at + 3000, cycles=500, replay=replay)], read=read
         )
-    steps = ask(process, "SELECT ns, ops, complete FROM steps ORDER BY replay")
+    steps = ask(process, "SELECT ns, ops, complete FROM replays ORDER BY replay")
     assert steps == [*[(500, 1, True)] * 4, (None, None, False)]
 
 
@@ -87,7 +87,7 @@ def test_eager_tail_on_every_replay(process: Process) -> None:
         process.replay(step(i, i * 10000, 500, 800), read=i != 2)
     assert ask(
         process,
-        "SELECT ns, wait_for_host_ns, after_last_op_ns, inferred_size FROM steps ORDER BY replay",
+        "SELECT ns, wait_for_host_ns, after_last_op_ns, inferred_size FROM replays ORDER BY replay",
     ) == [
         (500, 9001, 900, False),
         (None, None, None, False),
@@ -95,7 +95,7 @@ def test_eager_tail_on_every_replay(process: Process) -> None:
     ]
 
 
-def test_slow_steps_tell_other_ops_from_idle_time(process: Process) -> None:
+def test_slow_replays_tell_other_ops_from_idle_time(process: Process) -> None:
     workload(process, *(step(replay, 10_000 * replay, 500) for replay in range(1, 9)))
     process.capture(9, "Prefill", trace=None)
     prefill = Op(9, start=90_600, cycles=30_000, replay=9)
@@ -103,7 +103,7 @@ def test_slow_steps_tell_other_ops_from_idle_time(process: Process) -> None:
     process.replay(step(10, 130_000, 500))
     assert ask(
         process,
-        "SELECT replay, read, step_extra_ms, other_ops, other_ops_ms, idle_ms, longest_op FROM slow_steps()",
+        "SELECT replay, read, replay_extra_ms, other_ops, other_ops_ms, idle_ms, longest_op FROM slow_replays()",
     ) == [(9, True, 0, 1, 0.03, 0.01, "Prefill")]
 
 
@@ -147,12 +147,12 @@ def test_coverage_names_the_chip_and_cores_that_lost_records(process: Process) -
     assert rows(db, bad) == [("chip1_unreadable_s",), ("chip0_lost_pct",), ("chip0_invalid",)]
 
 
-def test_both_chips_have_steps_of_their_own(process: Process) -> None:
+def test_both_chips_have_replays_of_their_own(process: Process) -> None:
     workload(process, [Op(1, 10_000, 500)])
     process.open_chip(1)
     process.replay([Op(1, 10_000, 900, chip=1)], sent=False)
     db = open_evidence(collect(process))
-    assert rows(db, "SELECT chip, ns FROM steps ORDER BY chip") == [(0, 500), (1, 900)]
+    assert rows(db, "SELECT chip, ns FROM replays ORDER BY chip") == [(0, 500), (1, 900)]
     assert rows(db, "SELECT us FROM costs(on_chip := 1)") == [(0.9,)]
 
 
@@ -213,7 +213,7 @@ def test_thresholds_change_only_the_verdicts_of_limits(process: Process) -> None
     workload(process, [prefetcher, *(Op(p, 9000 + 1100 * p, 1000, fpu=400, **waits) for p in range(1, 7))])  # type: ignore[arg-type]  # fmt: skip
     db = open_evidence(collect(process))
     verdicts = "SELECT limited_by, samples, us, pct, sync_share FROM limits(per := 'scope'{})"
-    before = rows(db, "FROM ops ORDER BY program")
+    before = rows(db, "FROM ops ORDER BY call")
     background = ("background", 1, 0.0, 0.0, None)
     for threshold, verdict in {
         "": "data: move",
@@ -222,7 +222,7 @@ def test_thresholds_change_only_the_verdicts_of_limits(process: Process) -> None
         ", buffer_min := 0.2": "data: buffer",
     }.items():
         assert rows(db, verdicts.format(threshold)) == [(verdict, 6, 6.0, 100.0, 0.1), background]
-    assert rows(db, "FROM ops ORDER BY program") == before
+    assert rows(db, "FROM ops ORDER BY call") == before
     assert {row[0] for row in rows(db, "SELECT limited_by FROM ops")} == {
         "background",
         "data: move",
@@ -245,29 +245,29 @@ def test_limits_leave_out_ops_without_a_time_of_their_own(process: Process) -> N
 def test_ops_tell_how_coarse_their_times_are(process: Process) -> None:
     workload(process, [Op(1, 10_000, 1000), Op(2, 20_000, 10_000_000, brisc=(9_000_000, 255, 0))])
     assert ask(
-        process, "SELECT resolution_cycles, brisc_buffer, buffer_share FROM ops ORDER BY program"
+        process, "SELECT resolution_cycles, brisc_buffer, buffer_share FROM ops ORDER BY call"
     ) == [(1, 0, None), (256, 0, 0.0)]
 
 
-def test_places_steps_after_their_submission(process: Process) -> None:
+def test_places_replays_after_their_submission(process: Process) -> None:
     workload(process, step(1, 10_000, 500), step(2, 20_000, 500))
     db = open_evidence(collect(process))
-    found = rows(db, "SELECT queued_ns, wait_for_host_ns, period_ns FROM steps ORDER BY replay")
+    found = rows(db, "SELECT queued_ns, wait_for_host_ns, period_ns FROM replays ORDER BY replay")
     assert found == [(499, 19_501 - 10_500, 10_000), (499, None, None)]
-    assert rows(db, "SELECT value FROM health WHERE \"check\" = 'steps_before_submit'") == [(0,)]
+    assert rows(db, "SELECT value FROM health WHERE \"check\" = 'replays_before_submit'") == [(0,)]
 
 
 def test_the_timeline_shows_when_a_chip_waited_for_the_host(process: Process) -> None:
     first, second = step(1, 10_000, 500), step(2, 20_000, 500)
     workload(process, first, second)
-    wait = "SELECT start_ns - (SELECT min(end_ns) FROM ops), end_ns - (SELECT max(submit_ns) FROM steps) FROM timeline WHERE name = 'wait for host'"
+    wait = "SELECT start_ns - (SELECT min(end_ns) FROM ops), end_ns - (SELECT max(submit_ns) FROM replays) FROM timeline WHERE name = 'wait for host'"
     assert ask(process, wait) == [(0, 0)]
 
 
 def test_a_late_op_shows_what_the_dispatcher_sent(process: Process) -> None:
     process.event("trace.launch", 3, args=(2, 40_960))
     workload(process, step(1, 10_000, 500, 500, gap=5000))
-    late = "SELECT label, idle_before_us, sent_bytes FROM step_ops() ORDER BY idle_before_us DESC LIMIT 1"
+    late = "SELECT label, idle_before_us, sent_bytes FROM trace_ops() ORDER BY idle_before_us DESC LIMIT 1"
     assert ask(process, late) == [("Op2", 5.0, 40_960)]
 
 
@@ -279,9 +279,9 @@ def test_marks_spread_over_the_cores_that_set_them(process: Process) -> None:
     assert found == [("Op1", 1, 1.0, 6.0, 6.0, 2)]
 
 
-def test_step_ops_come_in_the_order_they_start(process: Process) -> None:
+def test_trace_ops_come_in_the_order_they_start(process: Process) -> None:
     workload(process, [Op(1, 10_000, 500), Op(3, 11_000, 500), Op(2, 12_000, 600)])
-    assert ask(process, "SELECT program, at_us, run_us FROM step_ops()") == [
+    assert ask(process, "SELECT call, at_us, run_us FROM trace_ops()") == [
         (1, 0.0, 0.5),
         (3, 1.0, 0.5),
         (2, 2.0, 0.6),
@@ -375,13 +375,15 @@ def test_a_slow_request_leads_to_its_schedule_replays_and_ops(process: Process) 
     db = open_evidence(collect(process))
     assert rows(
         db,
-        "SELECT step, running, waiting, kv_pct, replays FROM engine_steps ORDER BY step",
+        "SELECT engine_step, running, waiting, kv_pct, replays FROM engine_steps ORDER BY engine_step",
     ) == [(0, 1, 3, 25.0, 0), (1, 2, 3, 25.0, 3)]
-    columns = "step, wait_ms, running, chip, replay, complete, sent, ops, slow_op, slow_op_ms"
+    columns = (
+        "engine_step, wait_ms, running, chip, replay, complete, sent, ops, slow_op, slow_op_ms"
+    )
     slow = "(SELECT arg_max(request, ttft_ms) FROM requests)"
     assert rows(
         db,
-        f"SELECT {columns} FROM request_steps WHERE request = {slow} ORDER BY step, replay, chip",
+        f"SELECT {columns} FROM request_steps WHERE request = {slow} ORDER BY engine_step, replay, chip",
     ) == [
         (0, 0.01, 1, 0, None, None, 2, 1, "Prefill", 0.002),
         (0, 0.01, 1, None, None, None, 2, 0, None, None),
@@ -398,7 +400,9 @@ def test_an_engine_step_stays_without_a_schedule_or_a_model_run(process: Process
     engine_step(process, 0, 10_000, 14_000)
     db = open_evidence(collect(process))
     # Nothing names step 0, and step 1 never finished.
-    assert rows(db, "SELECT step, running, replays, model_ms FROM engine_steps ORDER BY step") == [
+    assert rows(
+        db, "SELECT engine_step, running, replays, model_ms FROM engine_steps ORDER BY engine_step"
+    ) == [
         (0, None, 0, 0.004),
         (1, 1, None, None),
     ]
@@ -425,7 +429,7 @@ def test_compare_shows_the_spread_of_a_side_beside_the_change(tmp_path: Path) ->
         dbs.append(open_evidence(collect(other)))
     found = compare(dbs[:1], dbs[2:], by="label")
     assert [(row["name"], row["change_us"], row["spread_us"]) for row in found] == [
-        ("step", 0.4, None),
+        ("replay", 0.4, None),
         ("Op1", 0.4, None),
         ("Op2", 0.0, None),
     ]
@@ -519,7 +523,7 @@ def test_a_breakdown_adds_up_to_the_step(process: Process) -> None:
         run_command(process, variant, number, decode=[(0, ran, True)] * 3)
     moved, withheld = by_command(open_evidence(collect(process)), {"v": range(1, 3)})
     assert {row["program"]: row["change_us"] for row in moved} == {
-        "step": 0, "B": 2, "C": -2, "A": 0,
+        "replay": 0, "B": 2, "C": -2, "A": 0,
     }  # fmt: skip
     assert withheld == []
 
@@ -541,7 +545,7 @@ def test_identical_code_never_shows_a_change(process: Process) -> None:
         moved, withheld = by_command(db, {"v": range(first, first + 2)})
         assert all(row["change_us"] == 0 for row in moved)
         answered += len(withheld) < 2
-    assert rows(db, "SELECT count(*) > 5 FROM steps WHERE NOT complete") == [(True,)]
+    assert rows(db, "SELECT count(*) > 5 FROM replays WHERE NOT complete") == [(True,)]
 
 
 @pytest.mark.parametrize("gone", [1, 2])
@@ -559,7 +563,7 @@ def test_runs_that_the_disk_limit_removed_do_not_hide_the_others(
     moved, withheld = by_command(open_evidence(recording), {"v": range(1, 4)})
     if gone == 1:
         assert {row["program"]: row["change_us"] for row in moved} == {
-            "step": 2, "A": 2,
+            "replay": 2, "A": 2,
         }  # fmt: skip
         assert withheld == []
     else:  # one run of the base does not show how much its runs differ
@@ -574,7 +578,7 @@ def test_one_lost_replay_moves_no_trace(process: Process) -> None:
         run_command(process, "base", number, unnamed=same)
     run_command(process, "v", 0, unnamed=[(0, {1: 10_000}, False), same[1]])
     assert explain(process, v=range(1, 3)) == (
-        [("v", "", "step", 0.0), ("v", "", "Same", 0.0)],
+        [("v", "", "replay", 0.0), ("v", "", "Same", 0.0)],
         ["v: too few runs have a full record of trace 1 on chip 0"],
     )
 
@@ -597,11 +601,11 @@ def test_phases_keep_traces_apart_in_any_order(process: Process) -> None:
                     ("swapped", "decode"),
                     ("slower", "prefill"),
                 ]
-                for label in ("step", "Same")
+                for label in ("replay", "Same")
             ),
-            ("slower", "decode", "step", 1.0),
+            ("slower", "decode", "replay", 1.0),
             ("slower", "decode", "Same", 1.0),
-            ("more", "decode", "step", 0.0),
+            ("more", "decode", "replay", 0.0),
             ("more", "decode", "Same", 0.0),
         ],
         ["more prefill: the runs did not replay the same traces in the same order"],
@@ -624,7 +628,7 @@ def test_later_runs_of_the_base_do_not_count(process: Process) -> None:
     for number, cycles in enumerate((10_000, 10_000, 20_000, 20_000), start=1):
         run_command(process, "base", number, decode=[(0, {1: cycles}, True)] * 2)
     run_command(process, "v", 0, decode=[(0, {1: 15_000}, True)] * 2)
-    assert explain(process, v=range(1, 3))[0][0] == ("v", "decode", "step", 5.0)
+    assert explain(process, v=range(1, 3))[0][0] == ("v", "decode", "replay", 5.0)
 
 
 def test_a_chip_that_is_slow_for_most_of_a_run_counts_as_throttled(process: Process) -> None:
@@ -646,7 +650,7 @@ def test_a_comparison_shows_that_the_clock_changed(process: Process) -> None:
         run_command(process, variant, number, decode=[(0, {1: 50_000}, True)] * 2)
     moved, _ = by_command(open_evidence(collect(process)), {"v": range(1, 3)})
     assert {(row["program"], row["clock_pct"], row["change_us"]) for row in moved} == {
-        ("step", -9.09, 5), ("A", -9.09, 5),
+        ("replay", -9.09, 5), ("A", -9.09, 5),
     }  # fmt: skip
 
 
@@ -670,7 +674,7 @@ def test_the_error_of_an_op_covers_both_ends(process: Process) -> None:
     changed, unknown = rows(db, "SELECT clock_error_ns FROM ops ORDER BY start_ns")
     assert changed[0] == pytest.approx(67_000_000, rel=0.01)
     assert unknown == (None,)
-    assert rows(db, "SELECT clock_error_ns FROM steps ORDER BY start_ns") == [changed, unknown]
+    assert rows(db, "SELECT clock_error_ns FROM replays ORDER BY start_ns") == [changed, unknown]
 
 
 def test_a_moved_recording_gives_the_same_answers(process: Process, tmp_path: Path) -> None:
@@ -746,7 +750,7 @@ def ask_built(recording: Recording) -> list[tuple[object, ...]]:
     try:
         return rows(
             db,
-            "SELECT c.program, c.number, c.cores, o.label FROM calls c JOIN ops o USING (pid, program) ORDER BY 1",
+            "SELECT c.call, c.program, c.cores, o.label FROM calls c JOIN ops o USING (pid, call) ORDER BY 1",
         )
     finally:
         db.close()
@@ -816,5 +820,5 @@ def test_resumed_prefill_waits_for_output_tokens_already_known(process: Process)
     process.event("model.execute", 7, 8, (1, 0, 1, 10), "0:0-10")
     process.event("model.execute", 9, 10, (2, 0, 1, 1), "0:10-11")
     db = open_evidence(collect(process))
-    assert rows(db, "SELECT ready_ns FROM tokens ORDER BY step") == [(4,), (None,), (10,)]
+    assert rows(db, "SELECT ready_ns FROM tokens ORDER BY engine_step") == [(4,), (None,), (10,)]
     assert rows(db, "SELECT output FROM requests") == [(2,)]

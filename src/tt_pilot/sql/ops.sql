@@ -26,7 +26,7 @@ Each row is a line: ns + (cycles - cycle) * rate, exact to clock_error_ns until 
 
 -- tt-metal's hostdev/flight_recorder.h describes the two exponents in `flags`.
 CREATE VIEW cores AS
-SELECT pid, opening, chip, x, y, segment, replay, program, start_hi::BIGINT << 32 | start_lo AS start, cycles::BIGINT << t AS cycles,
+SELECT pid, opening, chip, x, y, segment, replay, call, start_hi::BIGINT << 32 | start_lo AS start, cycles::BIGINT << t AS cycles,
   (flags & 8) <> 0 AS compute, fpu::BIGINT << t AS fpu, sfpu::BIGINT << t AS sfpu, unpacker::BIGINT << t AS unpacker,
   packer::BIGINT << t AS packer, noc_read::BIGINT << w AS noc_read, noc_write::BIGINT << w AS noc_write,
   brisc0::BIGINT << t AS brisc, brisc1::BIGINT << t AS brisc_buffer, brisc2::BIGINT << t AS brisc_semaphore,
@@ -39,7 +39,7 @@ COMMENT ON VIEW cores IS
 Times are in chip cycles. noc_read and noc_write are in words of 32 bytes.';
 
 CREATE TEMP TABLE folded AS
-SELECT pid, opening, chip, replay, program, min(segment) AS segment, min(start) AS start, max(start) AS last_start,
+SELECT pid, opening, chip, replay, call, min(segment) AS segment, min(start) AS start, max(start) AS last_start,
   max(start + cycles) AS "end", min(start + cycles) AS first_end, count(*)::INTEGER AS cores,
   count_if(compute)::INTEGER AS compute_cores, max(resolution_cycles) AS resolution_cycles,
   sum(COLUMNS('^(cycles|fpu|sfpu|unpacker|packer|noc_read|noc_write|n?c?b?risc.*)$'))::BIGINT AS '\0'
@@ -47,11 +47,11 @@ FROM cores GROUP BY ALL;
 
 -- The path of named scopes around each call.
 CREATE TABLE scopes AS
-SELECT c.pid, c.program, string_agg(s.text, '/' ORDER BY s.start_ns, s.end_ns DESC) AS scope
+SELECT c.pid, c.call, string_agg(s.text, '/' ORDER BY s.start_ns, s.end_ns DESC) AS scope
 FROM calls c JOIN events s ON s.name = 'scope' AND s.pid = c.pid AND s.thread = c.thread AND c.start_ns BETWEEN s.start_ns AND s.end_ns
-GROUP BY c.pid, c.program;
+GROUP BY c.pid, c.call;
 
--- own_ns is how far an op moved the chip's finish line and idle_before_ns the idle time before it, so both add up to a step even
+-- own_ns is how far an op moved the chip's finish line and idle_before_ns the idle time before it, so both add up to a replay even
 -- when ops overlap. An op under four later ones is a background op, such as a prefetcher, and owns no time. A segment is
 -- an unbroken run of records. Its first ops own nothing, because nobody read what ran before them. Both are differences of
 -- one chip's cycles, which are exact. Differences of start_ns and end_ns also hold the error of the clock readings.
@@ -86,28 +86,28 @@ CREATE MACRO limit_of(background, compute_cores, cycles, fpu, sfpu, unpacker, pa
 CREATE TABLE ops AS
 WITH placed AS (
   -- The clock may change while an op runs, so each end has an error of its own. Without both, the error is unknown.
-  SELECT h.session, f.* EXCLUDE (opening), k.rate, c.trace, c.number,
+  SELECT h.session, f.* EXCLUDE (opening), k.rate, c.trace, c.program,
     CASE WHEN f.start <= k.last_cycle AND f."end" <= l.last_cycle THEN greatest(k.clock_error_ns, l.clock_error_ns) END AS clock_error_ns,
     coalesce(f.cores >= c.cores, true) AS whole, k.ns + ((f.start - k.cycle) * k.rate)::BIGINT AS start_ns,
     l.ns + ((f."end" - l.cycle) * l.rate)::BIGINT AS end_ns, if(c.opens_trace, r.begin::BIGINT, NULL) AS arrived
   FROM folded f JOIN chips h USING (pid, opening, chip)
-  LEFT JOIN calls c ON c.pid = f.pid AND c.program = f.program
+  LEFT JOIN calls c ON c.pid = f.pid AND c.call = f.call
   LEFT JOIN read_parquet('$RUN/replays/*.parquet') r ON r.pid = f.pid AND r.opening = f.opening AND r.chip = f.chip AND r.replay = f.replay
   ASOF LEFT JOIN clock k ON k.session = h.session AND k.chip = f.chip AND k.cycle <= f.start
   ASOF LEFT JOIN clock l ON l.session = h.session AND l.chip = f.chip AND l.cycle <= f."end"),
 marked AS (
   SELECT *, coalesce("end" > lead(start, 4) OVER w, false) AS background
-  FROM placed WINDOW w AS (PARTITION BY session, chip, segment ORDER BY start, program)),
+  FROM placed WINDOW w AS (PARTITION BY session, chip, segment ORDER BY start, call)),
 reached AS (
   SELECT *, greatest(arrived, if(bool_or(whole) OVER w, max(greatest(arrived, if(background, NULL, "end"))) OVER w, NULL)) AS frontier
-  FROM marked WINDOW w AS (PARTITION BY session, chip, segment ORDER BY start, program
+  FROM marked WINDOW w AS (PARTITION BY session, chip, segment ORDER BY start, call
     ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)),
 shares AS (
   SELECT *, brisc_buffer / nullif(brisc, 0) AS brisc_blocked, ncrisc_buffer / nullif(ncrisc, 0) AS ncrisc_blocked,
     coalesce(brisc_blocked <= ncrisc_blocked, ncrisc_blocked IS NULL) AS brisc_is_slow, least(brisc_blocked, ncrisc_blocked) AS buffer_share,
     if(brisc_is_slow, brisc_semaphore / nullif(brisc, 0), ncrisc_semaphore / ncrisc) AS sync_share
   FROM reached)
-SELECT s.session, s.chip, s.trace, s.replay, s.segment, s.pid, s.program, s.number, coalesce(p.label, 'unknown') AS label, p.outputs,
+SELECT s.session, s.chip, s.trace, s.replay, s.segment, s.pid, s.call, s.program, coalesce(p.label, 'unknown') AS label, p.outputs,
   x.scope, s.start_ns, s.end_ns, s.end_ns - s.start_ns AS ns,
   -- greatest() skips NULL, so a missing frontier needs a CASE of its own.
   CASE WHEN background THEN 0 WHEN frontier IS NOT NULL THEN (greatest(0, "end" - greatest(start, frontier)) * rate)::BIGINT END AS own_ns,
@@ -117,20 +117,20 @@ SELECT s.session, s.chip, s.trace, s.replay, s.segment, s.pid, s.program, s.numb
   s.start AS start_cycle, s."end" AS end_cycle, s.last_start - s.start AS start_skew, s."end" - s.first_end AS end_skew,
   s.cycles, fpu, sfpu, unpacker, packer, noc_read, noc_write, brisc, brisc_buffer, brisc_semaphore, ncrisc, ncrisc_buffer, ncrisc_semaphore,
   buffer_share, sync_share, resolution_cycles
-FROM shares s LEFT JOIN programs p ON p.pid = s.pid AND p.number = s.number
-LEFT JOIN scopes x ON x.pid = s.pid AND x.program = s.program;
+FROM shares s LEFT JOIN programs p ON p.pid = s.pid AND p.program = s.program
+LEFT JOIN scopes x ON x.pid = s.pid AND x.call = s.call;
 COMMENT ON TABLE ops IS
 'When did each op run on each chip, and what did its cores do?
-Counters are sums over the cores. own_ns and idle_before_ns add up to the step, even when ops overlap.
+Counters are sums over the cores. own_ns and idle_before_ns add up to the replay, even when ops overlap.
 clock_error_ns bounds the error of start_ns and end_ns. It is NULL when the clock was not read after the op.
 limited_by is a label from the default thresholds of limits(). The columns beside it have the numbers that it compares.
 buffer_share and sync_share are the waits of the slower data movement kernel, NULL at level 1.
 A core rounds each time down to a multiple of resolution_cycles or less, so a wait of 0 may be a shorter one.';
 
 -- A replay ends with its last op. Its row ends where the next replay begins, so it also covers ops that ran after the
--- trace. Its count of records shows that, because every replay of a trace writes the same number. The end of such a step
+-- trace. Its count of records shows that, because every replay of a trace writes the same number. The end of such a replay
 -- is known only when its records were read.
-CREATE TABLE steps AS
+CREATE TABLE replays AS
 WITH sent AS (
   SELECT s.pid, h.opening, s.a AS replay, r.a AS trace, s.start_ns AS submit_ns,
     lead(s.start_ns) OVER (PARTITION BY s.pid, h.opening ORDER BY s.a) AS next_submit_ns
@@ -167,7 +167,7 @@ SELECT s.session, s.chip, s.trace, s.replay, s.start_ns, s."begin"::BIGINT AS st
     WHEN s.next_submit_ns IS NOT NULL AND s.end_ns IS NOT NULL THEN 0 END AS wait_for_host_ns, s.clock_error_ns
 FROM timed s
 WINDOW w AS (PARTITION BY s.session, s.chip ORDER BY s.replay);
-COMMENT ON TABLE steps IS
+COMMENT ON TABLE replays IS
 'How long did each trace replay take on each chip?
 after_last_op_ns is the time after the trace, which ns leaves out. wait_for_host_ns is the time until the next host submission.
 inferred_size marks a trace size that was guessed, because no replay was read in full.';
@@ -176,15 +176,15 @@ inferred_size marks a trace size that was guessed, because no replay was read in
 -- Which replays were read in full? Every op has all its cores and a time of its own, so an op that is not there did not
 -- run.
 CREATE TABLE whole_replays AS
-SELECT s.session, s.chip, s.replay, s.trace, s.ns, s.submit_ns FROM steps s JOIN ops o USING (session, chip, replay)
+SELECT s.session, s.chip, s.replay, s.trace, s.ns, s.submit_ns FROM replays s JOIN ops o USING (session, chip, replay)
 WHERE s.complete AND o.trace = s.trace GROUP BY ALL HAVING bool_and(o.whole AND o.own_ns IS NOT NULL);
 
-CREATE VIEW summary AS
-SELECT trace, chip, count(*) AS steps, count(ns) AS timed_steps, round(median(ns) / 1e6, 3) AS median_ms, round(avg(ns) / 1e6, 3) AS mean_ms,
+CREATE VIEW traces AS
+SELECT trace, chip, count(*) AS replays, count(ns) AS timed_replays, round(median(ns) / 1e6, 3) AS median_ms, round(avg(ns) / 1e6, 3) AS mean_ms,
   round(1.96 * stddev_samp(ns) / sqrt(count(ns)) / 1e6, 3) AS ci95_ms, round(quantile_cont(ns, 0.95) / 1e6, 3) AS p95_ms,
-  round(median(period_ns) / 1e6, 3) AS period_ms, round(median(wait_for_host_ns) / 1e6, 3) AS wait_for_host_ms, count_if(complete) AS whole_steps_read,
+  round(median(period_ns) / 1e6, 3) AS period_ms, round(median(wait_for_host_ns) / 1e6, 3) AS wait_for_host_ms, count_if(complete) AS complete_replays,
   round(100 * sum(ns) / sum(sum(ns)) OVER (PARTITION BY chip), 1) AS pct
-FROM steps GROUP BY trace, chip ORDER BY pct DESC, chip;
-COMMENT ON VIEW summary IS
-'How long does a step of each trace take, and how long does the chip wait for the host?';
+FROM replays GROUP BY trace, chip ORDER BY pct DESC, chip;
+COMMENT ON VIEW traces IS
+'How long does a replay of each trace take, and how long does the chip wait for the host?';
 

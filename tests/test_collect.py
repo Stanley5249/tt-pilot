@@ -91,7 +91,7 @@ def test_the_disk_limit_removes_the_oldest_records(process: Process) -> None:
     db = open_evidence(Recording.find())
     assert rows(
         db,
-        "SELECT count(*), count(ns), min(replay) FILTER (complete), count_if(complete) FROM steps",
+        "SELECT count(*), count(ns), min(replay) FILTER (complete), count_if(complete) FROM replays",
     ) == [(100, 100, 41, 60)]
     assert rows(
         db,
@@ -120,7 +120,7 @@ def test_a_run_answers_while_it_records(process: Process) -> None:
     process.row("clocks", before_ns=1, after_ns=2, cycles=1)
     process.capacity = 1
     Collector(recording, process.path.parent).poll(final=True)
-    assert rows(open_evidence(recording), "SELECT ns FROM steps") == [(500,)]
+    assert rows(open_evidence(recording), "SELECT ns FROM replays") == [(500,)]
     assert not list(recording.path.glob("cache-*"))
 
 
@@ -224,7 +224,7 @@ def test_the_command_line_answers_in_json(
         "costs(per := 'label')",
         "bounds()",
         "op_cores(1)",
-        "step_ops()",
+        "trace_ops()",
     ]
     for query in (*views, *macros, "SELECT 1 AS x"):
         assert main(["query", "1", query, "--json"]) == 0, query
@@ -355,7 +355,7 @@ def test_each_flight_of_a_worker_gets_its_own_rows(process: Process, tmp_path: P
     assert not process.path.parent.exists()
     for i, path in enumerate(found, 1):
         db = open_evidence(Recording.load(path / "run.json"))
-        assert rows(db, "SELECT replay, trace FROM steps") == [(i, 0)]
+        assert rows(db, "SELECT replay, trace FROM replays") == [(i, 0)]
         assert rows(db, "SELECT written, stored, lost, removed FROM coverage") == [(2, 2, 0, 0)]
         assert rows(db, "SELECT value FROM health WHERE \"check\" = 'rows_lost'") == [(0,)]
         assert rows(db, "SELECT DISTINCT missing, first_index FROM core_records") == [(0, 0)]

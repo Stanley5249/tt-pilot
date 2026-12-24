@@ -235,7 +235,7 @@ def _compare(args: argparse.Namespace) -> int:
             f"{len(comparison.history)} runs in {seconds:.0f} s. Stopping: {least.options()} --rounds {rounds}"
         )
         if moved:
-            print("\nDevice time per step and program label:")
+            print("\nDevice time per replay and program label:")
             show(moved, args)
         if withheld:
             print("\nProgram times that could not be compared:", *withheld, sep="\n  ")
@@ -602,7 +602,7 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915, one place for the wh
     sub.set_defaults(action=_perfetto)
 
     sub = commands.add_parser(
-        "diff", parents=[output], description="Compare the steps of two flights."
+        "diff", parents=[output], description="Compare the replays of two flights."
     )
     sub.add_argument("base", help="number of a flight, or several with commas")
     sub.add_argument("new", help="number of a flight, or several with commas")
