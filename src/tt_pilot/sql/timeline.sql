@@ -98,7 +98,7 @@ periods AS (
   SELECT 'replay of trace ' || trace AS what, 'replays' AS track, period_ns / 1e6 AS ms, median(ms) OVER (PARTITION BY session, trace) AS usual_ms, start_ns, start_ns + period_ns AS end_ns
   FROM replays WHERE chip = (SELECT min(chip) FROM replays) AND period_ns IS NOT NULL AND trace IS NOT NULL AND NOT EXISTS (FROM request_waits))
 SELECT what, track, round((start_ns - (SELECT started_ns FROM run)) / 1e9, 3) AS at_s, round(ms, 1) AS ms, round(usual_ms, 1) AS usual_ms, start_ns, end_ns
-FROM (FROM waits UNION ALL FROM periods) QUALIFY row_number() OVER (PARTITION BY what ORDER BY ms DESC, start_ns) = 1
+FROM (FROM waits UNION ALL FROM periods) QUALIFY row_number() OVER (PARTITION BY what ORDER BY ms DESC, start_ns, track) = 1 -- requests of a batch share a wait
 ORDER BY ms DESC, what LIKE '%+%'; -- a prefill explains the step that it shares with a decode
 COMMENT ON VIEW moments IS
 'Where should I look first?
