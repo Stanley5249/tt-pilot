@@ -32,7 +32,7 @@ lint: (_ruff "check" "--output-format=concise") _actionlint (_zizmor "--offline"
 # Run the unit tests, which need no device
 [group("verify")]
 test:
-    uv run pytest --quiet
+    uv run pytest --quiet --numprocesses 6
 
 # Check formatting, types, and lint without changing files
 [group("verify")]

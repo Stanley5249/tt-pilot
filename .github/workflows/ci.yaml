@@ -64,4 +64,4 @@ jobs:
         run: uv run pyrefly check --output-format=full-text-with-github
       - name: test
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
-        run: uv run pytest
+        run: uv run pytest --numprocesses 6
