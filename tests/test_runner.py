@@ -370,6 +370,17 @@ def test_compare_prints_what_it_could_not_compare(
     assert asked[-1] == {"depth = 4": range(1, 3)}
 
 
+def test_a_benchmark_without_a_report_says_so(checkout: Path):
+    def silent(_env: dict[str, str], log: Path, _limit: float) -> client.Ran:
+        log.touch()
+        return client.Ran(0)
+
+    comparison = Comparison(checkout, silent, least=decide.Least("0.3%"))
+    comparison.go([], rounds=1)
+    assert "TT_PILOT_REPORT" in comparison.base.error
+    comparison.close()
+
+
 def test_every_variant_needs_a_name_of_its_own(checkout: Path):
     for names in (["a", "a"], ["base"]):
         comparison = Comparison(checkout, fake_run, least=decide.Least("0.3%"))

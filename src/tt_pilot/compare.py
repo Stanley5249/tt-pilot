@@ -177,8 +177,10 @@ class Comparison:
 
         if code == LATE:
             tried.error = f"no end after {self.limit:.0f} s, so it may hang"
-        elif code or not report.exists():
+        elif code:
             tried.error = f"exit code {code}: {_reason(log)}"
+        elif not report.exists():
+            tried.error = "the benchmark wrote nothing to the file that TT_PILOT_REPORT names"
         # Keep the original JSON lines, including partial output from a failed run.
         text = report.read_bytes().decode() if report.exists() else ""
         self.history.append(
