@@ -156,3 +156,11 @@ def address(exported: Exported) -> str:
             pin = {"id": "dev.perfetto.PinTracksByRegex", "args": [f"^{re.escape(track)}"]}
             commands.append(pin)
     return f"{UI}/#!/?startupCommands={quote(json.dumps(commands), safe='')}&{options}"
+
+
+def opener(exported: Exported) -> str:
+    """Return a page that goes to ``address``, which is too long to send as a link."""
+    go = f"location.replace({json.dumps(address(exported))})"
+    return (
+        f'<!doctype html><meta charset="utf-8"><title>Open Perfetto</title><script>{go}</script>\n'
+    )

@@ -16,7 +16,7 @@ import zstandard
 from conftest import Op, Process, ask, collect, rows
 from perfetto.trace_processor import TraceProcessor
 
-from tt_pilot import perfetto, server
+from tt_pilot import cli, perfetto, server
 from tt_pilot.evidence import open_evidence
 
 MS = 1_000_000
@@ -313,6 +313,20 @@ def test_only_a_saved_file_starts_at_its_part(
         [flight] = [e for e in events if "name" in e and e["track"] == "flight"]
         assert flight["at"] == at
         assert flight["dur"] == (dur or flight["dur"])
+
+
+def test_save_writes_a_page_that_opens_the_tables(
+    served: duckdb.DuckDBPyConnection, tmp_path: Path
+) -> None:
+    served.close()
+    file = tmp_path / "part.pftrace.zst"
+    part = ["--from", "0.004", "--to", "0.0195"]
+    assert cli.main(["perfetto", "1", *part, "--save", str(file)]) == 0
+    assert file.exists()
+    page = (tmp_path / "part.html").read_text(encoding="utf-8")
+    assert f'location.replace("{perfetto.UI}/#!/?startupCommands=' in page
+    assert "RunQueryAndShowTab" in page
+    assert "&visStart=4000000&visEnd=19500000" in page
 
 
 def test_a_core_that_ran_outside_the_part_is_left_out(process: Process, tmp_path: Path) -> None:

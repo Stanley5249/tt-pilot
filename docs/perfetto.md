@@ -9,7 +9,7 @@ tt-pilot perfetto 42 --from 31.4 --to 32.6     # a part, in seconds of the fligh
 
 The command prints a link such as `http://127.0.0.1:9002/42`. The page opens the flight in [Perfetto](https://ui.perfetto.dev) inside your browser and does not upload it. The link works as long as the flight exists. `http://127.0.0.1:9002` lists all flights and opens each in a new tab.
 
-To send a part to somebody who has no tt-pilot, save it as a file. They open https://ui.perfetto.dev and drop the file on the page. Look for paths and names in the details that you do not want to share.
+To send a part to somebody who has no tt-pilot, save it as a file. The command also writes `part.html`, so send both. They open `part.html`, which goes to Perfetto, and drop the trace on the page. The trace also opens on https://ui.perfetto.dev alone, but without the [tables](#tables). Look for paths and names in the details that you do not want to share.
 
 ```sh
 tt-pilot perfetto 42 --from 31.4 --to 32 --save part.pftrace.zst

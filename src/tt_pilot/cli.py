@@ -358,7 +358,11 @@ def _perfetto(args: argparse.Namespace) -> int:
     begin, end = getattr(args, "from"), args.to
     if args.save:
         trace = perfetto.export(open_evidence(flight), args.save, from_s=begin, to_s=end)
+        name = args.save.name.removesuffix(".zst").removesuffix(".pftrace")
+        page = args.save.with_name(f"{name}.html")
+        page.write_text(perfetto.opener(trace), encoding="utf-8", newline="\n")
         print(f"{args.save}, {args.save.stat().st_size / 1e6:.1f} MB")
+        print(f"{page} opens Perfetto with the tables. Then drop the trace on that page")
         _tell_overview(trace)
         return 0
     # Made here, so that its errors and its wait are in the terminal.
@@ -610,7 +614,10 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915, one place for the wh
     )
     sub.add_argument("--to", type=float, metavar="S", help="end, in seconds of the flight")
     sub.add_argument(
-        "--save", type=Path, metavar="FILE", help="write a .pftrace.zst file to send, instead"
+        "--save",
+        type=Path,
+        metavar="FILE",
+        help="write a .pftrace.zst file and an .html page to send, instead",
     )
     sub.set_defaults(action=_perfetto)
 
