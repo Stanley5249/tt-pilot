@@ -7,8 +7,8 @@ limits AS (SELECT chip, name, limited_by, max(own_us) FROM (SELECT chip, name, l
 -- The mean of the gaps would show the one wait of a first run, in which the host builds the program.
 gaps AS (SELECT chip, name, idle_before_us AS median_idle_before_us FROM (
   SELECT chip, name, idle_before_us, row_number() OVER (PARTITION BY chip, name ORDER BY idle_before_us) AS n, count(*) OVER (PARTITION BY chip, name) AS runs FROM op WHERE idle_before_us IS NOT NULL) WHERE n = (runs + 1) / 2)
-SELECT chip, name AS op, count(*) AS runs, round(sum(own_us) / 1e3, 1) AS total_ms, round(100 * sum(own_us) / sum(sum(own_us)) OVER (PARTITION BY chip), 1) AS share_pct,
+SELECT chip, name AS op, count(*) AS runs, round(sum(own_us) / 1e3, 1) AS total_ms, round(100 * sum(own_us) / sum(sum(own_us)) OVER (PARTITION BY chip), 1) AS share_pct, mostly AS limited_by,
   round(avg(dur) / 1e3, 1) AS mean_us, round(max(dur) / 1e3, 1) AS longest_us, round(median_idle_before_us, 2) AS median_idle_before_us,
   round(avg(cores), 1) AS tensix_cores, round(avg(mhz)) AS clock_mhz, round(100.0 * sum(fpu) / sum(cycles), 1) AS fpu_pct,
-  round(100.0 * sum(sfpu) / sum(cycles), 1) AS sfpu_pct, round(1.0 * sum(bytes) / sum(dur), 1) AS noc_read_gbps, mostly AS limited_by
+  round(100.0 * sum(sfpu) / sum(cycles), 1) AS sfpu_pct, round(1.0 * sum(bytes) / sum(dur), 1) AS noc_read_gbps
 FROM op JOIN (SELECT chip, name, limited_by AS mostly FROM limits) USING (chip, name) LEFT JOIN gaps USING (chip, name) WHERE cycles IS NOT NULL GROUP BY 1, 2 ORDER BY chip, total_ms DESC

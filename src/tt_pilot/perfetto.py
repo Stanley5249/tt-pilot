@@ -104,6 +104,9 @@ def export(
         "SELECT count(*) FROM token_times WHERE coalesce(end_ns, start_ns) >= $1 AND start_ns <= $2",
         [start, end],
     ).fetchall()
+    [(replays,)] = db.execute(
+        "SELECT count(*) FROM steps WHERE end_ns >= $1 AND start_ns <= $2", [start, end]
+    ).fetchall()
     overview = ops > MOST
     # The rows have an order of their own. Without the limit, DuckDB takes most of the memory for a long server.
     db.execute("SET preserve_insertion_order = false; SET memory_limit = '5GB'")
@@ -123,6 +126,8 @@ def export(
         tables["layers"] = "Layers"
     if ops and not overview:
         tables["ops"] = "Ops"
+    if replays:
+        tables["replays"] = "Replays"
     if requests:
         tables |= {
             "steps": "Engine steps",

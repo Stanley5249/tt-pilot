@@ -276,6 +276,7 @@ def test_arrows_lead_from_the_schedule_to_the_chip_and_the_token(
         ("Op1", "chip 1 Tensix cores", "core 0,0"): 2,
         ("Op2", "chip 1 Tensix cores", "core 0,0"): 2,
         ("model.execute", "engine 4242", "request 1 (a)"): 2,
+        ("wait for read", "host process 4242", "thread 1"): 2,
     }
     for start, end in ends.values():
         assert start["at"] <= end["at"]
@@ -346,7 +347,7 @@ def test_a_part_with_too_many_ops_becomes_an_overview(
     db = open_evidence(collect(process))
     trace = perfetto.export(db, file, from_s=0.001, to_s=0.005, link="http://here/1")
     assert trace.left_out == 4  # both on two cores
-    assert trace.tables == {"cores_overview": "Tensix cores", "layers": "Layers", "host": "Host"}
+    assert set(trace.tables) == {"cores_overview", "layers", "host", "replays"}
     events = read(file)
     names = {e["name"] for e in events if "name" in e}
     assert names == {"record test", "replay of trace 0", "layer 0"}

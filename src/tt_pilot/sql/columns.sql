@@ -327,7 +327,7 @@ INSERT INTO columns (name, meaning) VALUES
 
 INSERT INTO columns ("view", name, meaning) VALUES
   ('arrows', 'end_ns', 'When the arrow arrives, on the host''s monotonic clock.'),
-  ('arrows', 'kind', 'What the arrow means: schedule, submit, send or token.'),
+  ('arrows', 'kind', 'What the arrow means: schedule, submit, send, token or read.'),
   ('arrows', 'start_ns', 'When the arrow leaves, on the host''s monotonic clock.'),
   ('chips', 'cores', 'How many cores the chip has.'),
   ('clock', 'ns', 'Host time at `cycle`.'),

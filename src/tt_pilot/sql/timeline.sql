@@ -201,11 +201,15 @@ SELECT 'schedule', 'host process ' || s.pid, 'thread ' || s.thread, s.start_ns, 
 FROM events s JOIN events m ON m.pid = s.pid AND m.a = s.d - 1 AND m.name = 'model.execute' WHERE s.name = 'scheduler.schedule' AND s.d > 0 AND m.start_ns >= s.start_ns
 UNION ALL
 SELECT 'token', 'host process ' || t.pid, 'thread ' || m.thread, m.start_ns, 'engine ' || t.pid, 'request ' || t.arrival || ' (' || t.request || ')', greatest(t.start_ns, m.start_ns)
-FROM token_times t JOIN events m ON m.pid = t.pid AND m.name = 'model.execute' AND m.a = t.step WHERE (t.part LIKE 'prefill%' OR t.part LIKE 'decode%') AND t.end_ns > m.start_ns;
+FROM token_times t JOIN events m ON m.pid = t.pid AND m.name = 'model.execute' AND m.a = t.step WHERE (t.part LIKE 'prefill%' OR t.part LIKE 'decode%') AND t.end_ns > m.start_ns
+UNION ALL
+SELECT 'read', 'engine ' || t.pid, 'request ' || t.arrival || ' (' || t.request || ')', t.start_ns, 'host process ' || r.pid, 'thread ' || r.thread, greatest(r.start_ns, t.start_ns)
+FROM token_times t JOIN events r ON r.pid = t.pid AND r.name = 'runner.read_tokens' AND r.a = t.step WHERE t.part = 'wait for read' AND r.end_ns > t.start_ns;
 COMMENT ON VIEW arrows IS
 'Which work caused which?
 schedule: a schedule made an engine step. submit: the host sent a trace replay to a chip. send: the host sent an op outside
-a trace. token: an engine step computed a token of a request, or a part of its prompt.
+a trace. token: an engine step computed a token of a request, or a part of its prompt. read: a request waited until the
+host read its token.
 An engine step holds its submissions, because it runs on the same thread.';
 
 -- One core runs one op at a time, so the cores of a track never overlap. Both ends use the lines of `clock`, which meet.
@@ -245,7 +249,7 @@ Divides the time into equal parts and gives the mean of each. Use core_times for
 -- Perfetto shows this text beside the name of a track.
 CREATE MACRO track_help(track) AS CASE
   WHEN track = 'engine steps' THEN 'One slice per step of the engine, from the start to the end of its work on the chips.'
-  WHEN track LIKE 'request %' THEN 'What this request waited for at each moment.'
+  WHEN track LIKE 'request %' THEN 'What this request waited for at each moment. wait for step: the chips had not started its next step. wait for read: they had finished it, but the engine had not read the token.'
   WHEN track = 'replays' THEN 'One slice per execution of a Metal trace. Between them, the chip may wait for the host.'
   WHEN track = 'ops' THEN 'Layers of the model, and below them their ops.'
   WHEN track = 'background ops' THEN 'Ops that run beside many others, such as a prefetcher.'
