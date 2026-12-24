@@ -393,7 +393,7 @@ def _log(args: argparse.Namespace) -> int:
                 "status": flight.status,
                 "slowest": flight.headline,
                 "note": flight.note,
-                "command": flight.title,
+                "command": flight.title if args.json else flight.short_title,
             }
         )
     show(rows, args)

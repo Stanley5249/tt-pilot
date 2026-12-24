@@ -91,6 +91,7 @@ def listed() -> Iterator[dict[str, Any]]:
             "directory": flight.directory,
             "project": Path(flight.directory).name,
             "command": flight.title,
+            "title": flight.short_title,
             "note": flight.note,
             "status": flight.status,
             "result": flight.result,
@@ -160,7 +161,7 @@ class Handler(BaseHTTPRequestHandler):
             home = f"http://{self.headers.get('Host', '')}"
             file, exported = perfetto.trace(flight, begin, end, home)
             answer = {
-                "title": f"{flight.path.name} {flight.title}",
+                "title": f"{flight.path.name} {flight.short_title}",
                 "address": perfetto.address(exported),
                 "trace": f"/{flight.path.name}/{file.name}",
             }

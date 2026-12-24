@@ -140,6 +140,13 @@ class Recording:
         return shlex.join([self.kind, *self.command])
 
     @property
+    def short_title(self) -> str:
+        """The command for a list, where the folder of a script far away would hide the rest."""
+        return shlex.join(
+            [self.kind, *(f".../{Path(a).name}" if a.startswith("/") else a for a in self.command)]
+        )
+
+    @property
     def status(self) -> str:
         """Return how the recording ended, also when nobody wrote that down."""
         if self.ended_ns is not None:

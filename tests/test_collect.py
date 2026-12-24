@@ -273,6 +273,12 @@ def test_record_prints_why_a_program_hung(capsys: pytest.CaptureFixture[str]) ->
     assert Recording.find().status == "hung"
 
 
+def test_the_list_shortens_a_script_far_away() -> None:
+    recording = Recording.create("run", ["/a/b/steps.py", "--file", "a/b.bin"], level=0, disk_mb=1)
+    assert recording.short_title == "run .../steps.py --file a/b.bin"
+    assert recording.title == "run /a/b/steps.py --file a/b.bin"
+
+
 def test_an_unknown_run_lists_the_known_ones(
     process: Process, capsys: pytest.CaptureFixture[str]
 ) -> None:

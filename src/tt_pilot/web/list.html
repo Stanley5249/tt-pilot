@@ -208,9 +208,14 @@
       const number = make("td", "", "number");
       number.append(link(`/${flight.flight}`, flight.flight));
       const command = make("td", "", "command");
-      command.append(link(`/${flight.flight}`, flight.command));
+      command.append(link(`/${flight.flight}`, flight.title));
+      command.title = flight.command;
       if (flight.note) command.append(make("div", flight.note, "quiet"));
-      const length = make("td", time(1000 * flight.seconds), "number");
+      const length = make(
+        "td",
+        flight.status === "collector died" ? "" : time(1000 * flight.seconds),
+        "number",
+      );
       if (["failed", "hung", "collector died"].includes(flight.status))
         length.append(make("div", flight.status, "bad"));
       if (flight.status === "running") length.append(make("div", "running", "quiet"));
