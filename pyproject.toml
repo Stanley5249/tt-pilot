@@ -20,6 +20,7 @@ dev = [
   "pytest>=9.2.0,<10",
   "pytest-xdist>=3.8,<4",
   "ruff>=0.17.6,<0.18",
+  "zstandard>=0.25,<1",
 ]
 
 [build-system]

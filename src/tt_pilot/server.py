@@ -166,9 +166,9 @@ class Handler(BaseHTTPRequestHandler):
                 "trace": f"/{flight.path.name}/{file.name}",
             }
             self._send(json.dumps(answer).encode(), "application/json")
-        elif re.fullmatch(r"/trace-[0-9a-f]+\.pftrace\.gz", what):
+        elif re.fullmatch(r"/trace-[0-9a-f]+\.pftrace\.zst", what):
             with (flight.path / what[1:]).open("rb") as file:
-                self._head("application/gzip", os.fstat(file.fileno()).st_size)
+                self._head("application/zstd", os.fstat(file.fileno()).st_size)
                 shutil.copyfileobj(file, self.wfile, 1 << 20)
         else:
             raise LookupError(f"no page {what}")
@@ -179,7 +179,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _head(self, kind: str, size: int, status: HTTPStatus = HTTPStatus.OK) -> None:
         self.send_response(status)
-        self.send_header("Content-Type", kind if "/gzip" in kind else f"{kind}; charset=utf-8")
+        self.send_header("Content-Type", kind if "/zstd" in kind else f"{kind}; charset=utf-8")
         self.send_header("Content-Length", str(size))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()

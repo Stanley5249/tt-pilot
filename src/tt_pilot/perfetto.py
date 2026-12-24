@@ -3,10 +3,7 @@
 import hashlib
 import json
 import re
-import struct
 import threading
-import zlib
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from urllib.parse import quote
@@ -19,7 +16,6 @@ from tt_pilot.recording import Recording
 
 UI = "https://ui.perfetto.dev"
 MOST = 4_000_000  # ops on cores. Perfetto needs half a minute and 4 GB for them
-CHUNK = 2**24
 SQL = Path(__file__).parent / "sql" / "perfetto"
 EXPORTING = threading.Lock()  # an export may take 5 GB
 
@@ -55,7 +51,7 @@ def trace(
         *map(Path.read_text, SQL.glob("*.sql")),
     ]
     name = hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:12]
-    file = recording.path / f"trace-{name}.pftrace.gz"
+    file = recording.path / f"trace-{name}.pftrace.zst"
     about = file.with_suffix("").with_suffix(".about")
     with EXPORTING:
         if recording.ended_ns is None or not about.exists():
@@ -111,15 +107,10 @@ def export(
     overview = ops > MOST
     # The rows have an order of their own. Without the limit, DuckDB takes most of the memory for a long server.
     db.execute("SET preserve_insertion_order = false; SET memory_limit = '5GB'")
-    plain = file.with_suffix("")
-    try:
-        db.execute(
-            f"CREATE OR REPLACE TEMP TABLE drawn AS FROM perfetto({start}, {end}, overview := {overview}, link := '{link.replace(chr(39), '')}')"
-        )
-        db.execute(f"COPY (FROM packets('drawn')) TO '{plain}' (FORMAT blob)")
-        compress(plain, file)
-    finally:
-        plain.unlink(missing_ok=True)
+    db.execute(
+        f"CREATE OR REPLACE TEMP TABLE drawn AS FROM perfetto({start}, {end}, overview := {overview}, link := '{link.replace(chr(39), '')}')"
+    )
+    db.execute(f"COPY (FROM packets('drawn')) TO '{file}' (FORMAT blob, COMPRESSION zstd)")
     tables = {"host": "Host"}
     if ops:
         tables["cores_overview" if overview else "cores"] = "Tensix cores"
@@ -139,29 +130,6 @@ def export(
     return Exported(
         tables, view, (slowest[0] - zero, slowest[2]) if slowest else None, ops if overview else 0
     )
-
-
-def compress(plain: Path, file: Path) -> None:
-    """Write a gzip file on all processors, because DuckDB takes one and most of the time of an export."""
-    size = plain.stat().st_size
-
-    def part(at: int) -> bytes:
-        with plain.open("rb") as source:
-            source.seek(at)
-            data = source.read(CHUNK)
-        # Every part but the last ends at a whole byte and leaves the stream open, so together they are one stream.
-        stream = zlib.compressobj(9, wbits=-zlib.MAX_WBITS)
-        last = at + CHUNK >= size
-        return stream.compress(data) + stream.flush(zlib.Z_FINISH if last else zlib.Z_SYNC_FLUSH)
-
-    with file.open("wb") as out, ThreadPoolExecutor() as pool, plain.open("rb") as source:
-        out.write(b"\x1f\x8b\x08\0\0\0\0\0\0\xff")  # gzip, deflate, no name or time
-        for packed in pool.map(part, range(0, size, CHUNK)):
-            out.write(packed)
-        crc = 0
-        while data := source.read(CHUNK):
-            crc = zlib.crc32(data, crc)
-        out.write(struct.pack("<II", crc, size % 2**32))
 
 
 def address(exported: Exported) -> str:

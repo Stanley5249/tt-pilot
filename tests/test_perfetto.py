@@ -1,6 +1,5 @@
 """The timeline in Perfetto: nothing missing, times right, and arrows that connect."""
 
-import gzip
 import json
 import struct
 import threading
@@ -13,6 +12,7 @@ from typing import Any
 
 import duckdb
 import pytest
+import zstandard
 from conftest import Op, Process, ask, collect, rows
 from perfetto.trace_processor import TraceProcessor
 
@@ -100,7 +100,7 @@ def read(file: Path) -> list[Event]:
     names: dict[int, tuple[int, str]] = {}
     found: list[Event] = []
     open_slices: dict[int, list[Event]] = {}
-    for _, data in fields(gzip.decompress(file.read_bytes())):
+    for _, data in fields(zstandard.ZstdDecompressor().stream_reader(file.read_bytes()).read()):
         packet = dict(fields(data))
         if track := packet.get(60):
             about = dict(fields(track))
@@ -129,7 +129,7 @@ def read(file: Path) -> list[Event]:
 
 
 def load(db: duckdb.DuckDBPyConnection, folder: Path, **options: Any) -> list[Event]:
-    file = folder / "trace.pftrace.gz"
+    file = folder / "trace.pftrace.zst"
     perfetto.export(db, file, **options)
     return read(file)
 
@@ -369,7 +369,7 @@ def test_a_part_with_too_many_ops_becomes_an_overview(
         process.capture(program, "MatmulDeviceOperation", at=program * 100 + 10)
     process.replay([Op(1, 1 * MS, 1 * MS), Op(2, 3 * MS, 1 * MS)])
     monkeypatch.setattr(perfetto, "MOST", 1)
-    file = tmp_path / "trace.pftrace.gz"
+    file = tmp_path / "trace.pftrace.zst"
     db = open_evidence(collect(process))
     trace = perfetto.export(db, file, from_s=0.001, to_s=0.005, link="http://here/1")
     assert trace.left_out == 4  # both on two cores
@@ -386,7 +386,7 @@ def test_a_part_with_too_many_ops_becomes_an_overview(
 
 def tabs(db: duckdb.DuckDBPyConnection, folder: Path) -> dict[str, list[dict[str, Any]]]:
     """Run the query of every tab in Perfetto's own engine."""
-    file = folder / "trace.pftrace.gz"
+    file = folder / "trace.pftrace.zst"
     names = perfetto.export(db, file, from_s=0, to_s=1).tables
     with TraceProcessor(trace=str(file)) as engine:
         return {
@@ -425,7 +425,7 @@ def test_a_flight_opens_at_its_slowest_moment(
 ) -> None:
     slowest = "SELECT what, at_s, ms, usual_ms FROM moments LIMIT 2"
     assert rows(served, slowest) == [("wait for step", 0.01, 10.0, 8.5), ("queue", 0.002, 1.0, 1.0)]
-    file = tmp_path / "trace.pftrace.gz"
+    file = tmp_path / "trace.pftrace.zst"
     assert perfetto.export(served, file).view == (
         5_013_000,
         24_997_000,
@@ -469,8 +469,10 @@ def test_serves_flights_and_nothing_else(served: duckdb.DuckDBPyConnection, addr
     timeline = json.loads(get("/1/timeline?from=0.001&to=0.02"))
     assert timeline["title"] == "1 record test"
     assert "&visStart=1000000&visEnd=20000000" in timeline["address"]
-    assert dict(fields(gzip.decompress(get(timeline["trace"])))).keys() == {1}  # only packets
+    assert dict(
+        fields(zstandard.ZstdDecompressor().stream_reader(get(timeline["trace"])).read())
+    ).keys() == {1}  # only packets
     assert json.loads(get("/1/timeline?from=0.001&to=0.02")) == timeline
-    for path in ("/2", "/1/run.json", "/1/trace-0.pftrace.gz", "/../1", "/1/timeline?from=x"):
+    for path in ("/2", "/1/run.json", "/1/trace-0.pftrace.zst", "/../1", "/1/timeline?from=x"):
         with pytest.raises(urllib.error.HTTPError, match="404"):
             get(path)

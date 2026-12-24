@@ -170,6 +170,6 @@ DuckDB reads Parquet directly. The first query after a run builds a DuckDB cache
 | `reports.json` | What the benchmark reported to `compare` |
 | `hang/` | Timeout report and raw tt-triage output |
 | `cache-<hash>.duckdb` | Rebuildable query cache |
-| `trace-<hash>.pftrace.gz` | Rebuildable timeline for Perfetto |
+| `trace-<hash>.pftrace.zst` | Rebuildable timeline for Perfetto |
 
 When a chip stops answering, keep reading the others. Save the observed waits and which chips answered before any reset. A wait identifies where progress stopped. Establishing the cause takes a separate investigation.

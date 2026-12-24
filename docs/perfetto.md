@@ -12,7 +12,7 @@ The command prints a link such as `http://127.0.0.1:9002/42`. The page opens the
 To send a part to somebody who has no tt-pilot, save it as a file. They open https://ui.perfetto.dev and drop the file on the page. Look for paths and names in the details that you do not want to share.
 
 ```sh
-tt-pilot perfetto 42 --from 31.4 --to 32 --save part.pftrace.gz
+tt-pilot perfetto 42 --from 31.4 --to 32 --save part.pftrace.zst
 ```
 
 If your browser runs on another machine, forward the port first. Any free local port works, such as `ssh -L 49002:127.0.0.1:9002 HOST` and then `http://127.0.0.1:49002`.

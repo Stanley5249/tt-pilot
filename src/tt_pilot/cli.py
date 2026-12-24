@@ -610,7 +610,7 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915, one place for the wh
     )
     sub.add_argument("--to", type=float, metavar="S", help="end, in seconds of the flight")
     sub.add_argument(
-        "--save", type=Path, metavar="FILE", help="write a .pftrace.gz file to send, instead"
+        "--save", type=Path, metavar="FILE", help="write a .pftrace.zst file to send, instead"
     )
     sub.set_defaults(action=_perfetto)
 
