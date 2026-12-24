@@ -123,7 +123,7 @@ class Process:
     ) -> None:
         """Define a program, and say that the host captured it in a trace or sent it on its own."""
         self.define(
-            kind="op", program=program, name=name, cores=cores, inputs="in", outputs="out", attributes="",
+            kind="op", program=program, name=name, cores=cores, inputs="in", outputs=f"out {program}", attributes="",
             kernels=[["a/reader.cpp", "DM"], ["a/compute.cpp", "HiFi2"]],
         )  # fmt: skip
         start = at or program

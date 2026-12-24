@@ -14,6 +14,7 @@ from typing import Any
 import duckdb
 import pytest
 from conftest import Op, Process, ask, collect, rows
+from perfetto.trace_processor import TraceProcessor
 
 from tt_pilot import perfetto, server
 from tt_pilot.evidence import open_evidence
@@ -358,6 +359,42 @@ def test_a_part_with_too_many_ops_becomes_an_overview(
     assert sum(e["track"] == "core 0,0" for e in events) == 2000
     use = f"SELECT x, in_use_pct FROM core_use({1 * MS}, {5 * MS}, parts := 8) WHERE x = 0"
     assert [value for _, value in rows(db, f"{use} ORDER BY start_ns")] == [100, 100, 0, 0] * 2
+
+
+def tabs(db: duckdb.DuckDBPyConnection, folder: Path) -> dict[str, list[dict[str, Any]]]:
+    """Run the query of every tab in Perfetto's own engine."""
+    file = folder / "trace.pftrace.gz"
+    names = perfetto.export(db, file, from_s=0, to_s=1).tables
+    with TraceProcessor(trace=str(file)) as engine:
+        return {
+            name: [vars(row) for row in engine.query((perfetto.SQL / f"{name}.sql").read_text())]
+            for name in names
+        }
+
+
+def test_every_tab_has_rows(
+    served: duckdb.DuckDBPyConnection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shown = tabs(served, tmp_path)
+    monkeypatch.setattr(perfetto, "MOST", 1)
+    shown |= tabs(served, tmp_path)
+    assert all(shown.values())
+    # `served` has no layers. The next test does.
+    assert shown.keys() | {"layers"} == {file.stem for file in perfetto.SQL.glob("*.sql")}
+
+
+def test_the_ops_tab_keeps_programs_of_one_name_apart(process: Process, tmp_path: Path) -> None:
+    process.open_chip()
+    for program in (1, 2):
+        process.event("scope", program * 100, program * 100 + 50, text="layer 0")
+        process.capture(program, "MatmulDeviceOperation", at=program * 100 + 10)
+    process.replay([Op(1, 1 * MS, 10_000, fpu=5_000), Op(2, 2 * MS, 30_000, fpu=3_000)])
+    shown = tabs(open_evidence(collect(process)), tmp_path)
+    assert [(layer["layer"], layer["ops"]) for layer in shown["layers"]] == [("layer 0", 2)]
+    ops = [
+        (o["op"], o["outputs"], o["mean_us"], o["share_pct"], o["fpu_pct"]) for o in shown["ops"]
+    ]
+    assert ops == [("Matmul", "out 2", 30, 75, 10), ("Matmul", "out 1", 10, 25, 50)]
 
 
 def test_a_flight_opens_at_its_slowest_moment(

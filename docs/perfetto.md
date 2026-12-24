@@ -69,7 +69,7 @@ The tabs at the bottom are statistics of what the page shows. In `Requests` and 
 | Host | What did the host spend its time on? `own_ms` leaves out the events inside an event. |
 | Layers | Which layer takes the most time on the chip? `median_idle_before_us` is the idle time of the chip before its ops, for one run of the layer. |
 | Replays | How long does a replay of a trace take on the chip, and how long does the chip wait for the host before it? |
-| Ops | Which op takes the most time, on how many cores, and [what limits it](usage.md#what-limits-an-op)? |
+| Ops | Which op with which output shape takes the most time, on how many cores, and [what limits it](usage.md#what-limits-an-op)? |
 | Tensix cores | Which cores are busy, and which are idle? |
 
 `share_pct` in Layers and Ops is a share of the time that ops own. An op that runs beside another one owns only the time by which it moved the end. `fpu_pct` and `sfpu_pct` are shares of the time in which the cores ran an op.
@@ -80,7 +80,7 @@ The box at the top runs SQL on the same data. Empty it, type `:`, and then the q
 
 ## Follow an op to its cores
 
-The `ops` track of a chip has two rows. The upper one shows layers and the lower one shows ops, which are often too short to see until you zoom in. Click an op. Its details name the tensors, the kernels, the number of cores and [what limited it](usage.md#what-limits-an-op). `own_us` is how far the op moved the end of the replay, and `idle_before_us` is the idle time before it. An arrow leads to the core that finished last. That core decided when the op ended, so compare it with the other cores of the op.
+The `ops` track of a chip has two rows. The upper one shows layers and the lower one shows ops, which are often too short to see until you zoom in. Click an op. Its details name the tensors, the kernels, the number of cores and [what limited it](usage.md#what-limits-an-op). `own_us` is how far the op moved the end of the replay, and `idle_before_us` is the idle time before it. `core_cycles` adds up the cycles of all its cores, so it is not how long the op took. An arrow leads to the core that finished last. That core decided when the op ended, so compare it with the other cores of the op.
 
 The details of a core slice are in cycles of the chip clock, which is about 1000 cycles per microsecond on Wormhole:
 

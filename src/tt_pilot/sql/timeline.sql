@@ -160,7 +160,7 @@ UNION ALL SELECT 'chip ' || chip, 'replays', 'wait for host', start_ns, end_ns, 
 UNION ALL SELECT 'chip ' || chip, if(limited_by = 'background', 'background ops', 'ops'), o.label, start_ns, end_ns,
   {call: call, replay: replay, scope: scope, inputs: p.inputs, outputs: o.outputs, kernels: p.stems, fidelity: p.fidelity, limited_by: limited_by, cores: o.cores, own_us: own_ns / 1e3, idle_before_us: idle_before_ns / 1e3, clock_mhz: round(1e3 / ns_per_cycle),
    buffer_share: buffer_share, sync_share: sync_share, whole: whole,
-   cycles: cycles, fpu: fpu, sfpu: sfpu, unpacker: unpacker, packer: packer, noc_read_bytes: 32 * noc_read, noc_write_bytes: 32 * noc_write, clock_error_us: clock_error_ns / 1e3}::JSON, clock_error_ns
+   core_cycles: {total: cycles, fpu: fpu, sfpu: sfpu, unpacker: unpacker, packer: packer}, noc_read_bytes: 32 * noc_read, noc_write_bytes: 32 * noc_write, clock_error_us: clock_error_ns / 1e3}::JSON, clock_error_ns
   FROM ops o LEFT JOIN programs p USING (pid, program)
 UNION ALL SELECT 'chip ' || chip, 'ops', scope, start_ns, end_ns, {replay: replay, ops: ops, own_us: own_ns / 1e3, idle_before_us: idle_before_ns / 1e3}::JSON, clock_error_ns FROM scoped
 -- The counters fail at different times, so each has a track. Rounds that got out of step can overlap.

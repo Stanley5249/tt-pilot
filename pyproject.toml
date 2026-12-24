@@ -14,7 +14,7 @@ dependencies = ["duckdb>=2.0.1,<3", "numpy>=2,<3"]
 tt-pilot = "tt_pilot.cli:main"
 
 [dependency-groups]
-dev = ["pyrefly>=1.5.2,<2", "pytest>=9.2.0,<10", "ruff>=0.17.6,<0.18"]
+dev = ["perfetto>=0.60,<0.61", "pyrefly>=1.5.2,<2", "pytest>=9.2.0,<10", "ruff>=0.17.6,<0.18"]
 
 [build-system]
 requires = ["uv_build>=0.12,<0.14"]
