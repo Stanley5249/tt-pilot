@@ -27,12 +27,12 @@ WITH pairs AS (
   SELECT *, lag(before_ns) OVER w AS before0, lag(after_ns) OVER w AS after0, lag(value) OVER w AS value0
   FROM readings WHERE kind IN ('dram', 'eth') WINDOW w AS (PARTITION BY session, source, metric ORDER BY before_ns))
 SELECT p.session, p.chip, p.kind, p.metric, s.x, s.y, s.noc, s.channel, s.queue, s.bank, source, (before0 + after0) // 2 AS from_ns, (before_ns + after_ns) // 2 AS to_ns,
-  (after0 - before0 + after_ns - before_ns) // 2 AS error_ns, if(after_ns - before0 < 4e9, (value - value0 + 4294967296) % 4294967296, NULL) AS counted,
+  (after0 - before0 + after_ns - before_ns) // 2 AS clock_error_ns, if(after_ns - before0 < 4e9, (value - value0 + 4294967296) % 4294967296, NULL) AS counted,
   if(p.metric IN ('read', 'write', 'write_posted', 'sent', 'received'), counted * if(p.kind = 'eth', 16, 32), NULL) AS bytes, to_ns - from_ns > 2 * period_ns AS late
 FROM pairs p JOIN sources s USING (session, source) WHERE before0 IS NOT NULL;
 COMMENT ON TABLE flows IS
 'How much did each counter count between two readings?
-Exact for the interval, whose ends are known to error_ns in total. bytes is NULL for counters of requests, and when a
+Exact for the interval, whose ends are known to clock_error_ns in total. bytes is NULL for counters of requests, and when a
 counter may have wrapped. late marks intervals of more than twice the asked time.';
 
 -- The block starts with a marker. Once, after a reset, a chip gave a block that had slipped by one word, and the voltage

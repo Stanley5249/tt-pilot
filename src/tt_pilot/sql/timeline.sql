@@ -7,18 +7,18 @@
 -- so the columns of flows need their table here.
 CREATE VIEW counters AS
 WITH places AS (
-  SELECT session, chip, kind, if(metric LIKE 'write%', 'write', metric) AS way, f.from_ns AS begin_ns, f.to_ns AS end_ns, error_ns, bytes / (f.to_ns - f.from_ns) AS rate,
+  SELECT session, chip, kind, if(metric LIKE 'write%', 'write', metric) AS way, f.from_ns AS begin_ns, f.to_ns AS end_ns, clock_error_ns, bytes / (f.to_ns - f.from_ns) AS rate,
     row_number() OVER (PARTITION BY session, source, metric ORDER BY f.from_ns) AS round, count(DISTINCT (source, metric)) OVER (PARTITION BY session, chip, kind, way) AS places
   FROM flows f WHERE metric IN ('read', 'write', 'write_posted', 'sent', 'received') AND if(kind = 'eth', channel, bank) IS NOT NULL),
 rounds AS (
   SELECT chip, kind, way, min(p.begin_ns) AS start_ns, max(p.end_ns) AS last_ns, max(p.begin_ns) - min(p.begin_ns) + max(p.end_ns) - min(p.end_ns) AS spread,
-    if(count(rate) = any_value(places) AND spread < 0.5 * (last_ns - start_ns), sum(rate), NULL) AS value, max(p.error_ns) + spread AS error_ns
+    if(count(rate) = any_value(places) AND spread < 0.5 * (last_ns - start_ns), sum(rate), NULL) AS value, max(p.clock_error_ns) + spread AS clock_error_ns
   FROM places p GROUP BY session, chip, kind, way, round),
 used AS (SELECT if(a = (SELECT collector_pid FROM run), 'tt-pilot', 'process ' || a) AS owner, start_ns, b, c, d, lag(start_ns) OVER w AS before_ns, c - lag(c) OVER w AS cpu_ns FROM events WHERE name = 'process' WINDOW w AS (PARTITION BY a ORDER BY start_ns))
-SELECT 'chip ' || chip || ' ' || if(kind = 'eth', 'ethernet', kind) || ' ' || way AS counter, start_ns, last_ns AS end_ns, value, 'GB/s' AS unit, error_ns::BIGINT AS error_ns FROM rounds
+SELECT 'chip ' || chip || ' ' || if(kind = 'eth', 'ethernet', kind) || ' ' || way AS counter, start_ns, last_ns AS end_ns, value, 'GB/s' AS unit, clock_error_ns::BIGINT AS clock_error_ns FROM rounds
 UNION ALL SELECT 'chip ' || chip || ' ' || unnest(['power', 'current', 'temperature', 'firmware clock']), before_ns, after_ns,
   unnest([power_w, current_a, asic_c, aiclk_mhz]::DOUBLE[]), unnest(['W', 'A', 'C', 'MHz']), NULL FROM firmware
-UNION ALL SELECT 'chip ' || chip || ' clock', ns, ns + length, 1000 / rate, 'MHz', error_ns FROM clock
+UNION ALL SELECT 'chip ' || chip || ' clock', ns, ns + length, 1000 / rate, 'MHz', clock_error_ns FROM clock
 UNION ALL SELECT 'chip ' || chip || ' overwritten', time_ns::BIGINT, time_ns::BIGINT, overwritten::DOUBLE, 'records', 0 FROM telemetry
 UNION ALL SELECT owner || ' memory', start_ns, start_ns, b / 1e9, 'GB', NULL FROM used
 UNION ALL SELECT owner || ' cpu', before_ns, start_ns, if(cpu_ns >= 0, cpu_ns / (start_ns - before_ns), NULL), 'cores', NULL FROM used WHERE before_ns IS NOT NULL
@@ -29,7 +29,7 @@ COMMENT ON VIEW counters IS
 'How did traffic, power, memory and load change over time?
 A rate is the mean from start_ns to end_ns. Other values were read between the two.
 When both are equal, that is the moment of the reading.
-error_ns bounds the error of the ends, and is NULL when nobody knows how old a value was.
+clock_error_ns bounds the error of the ends, and is NULL when nobody knows how old a value was.
 A value only shares the time with the op or request beside it.';
 
 -- Where the chip may have worked although no op is shown. A reader that fell behind skips to the oldest records that all
@@ -37,18 +37,18 @@ A value only shares the time with the op or request beside it.';
 -- number follows others.
 CREATE VIEW unread AS
 WITH segments AS (
-  SELECT session, chip, segment, min(start_ns) AS first_ns, max(end_ns) AS last_ns, arg_min(error_ns, start_ns) AS first_error, arg_max(error_ns, end_ns) AS last_error
+  SELECT session, chip, segment, min(start_ns) AS first_ns, max(end_ns) AS last_ns, arg_min(clock_error_ns, start_ns) AS first_error, arg_max(clock_error_ns, end_ns) AS last_error
   FROM ops GROUP BY ALL),
 pairs AS (
   SELECT session, chip, lag(last_ns) OVER w AS last_ns, lag(last_error) OVER w AS last_error, first_ns, first_error
   FROM segments WINDOW w AS (PARTITION BY session, chip ORDER BY segment)),
 late AS (SELECT DISTINCT session, chip FROM core_records WHERE first_index > 0)
-SELECT chip, least(last_ns, first_ns) AS start_ns, first_ns AS end_ns, if(last_error IS NULL OR first_error IS NULL, NULL, greatest(last_error, first_error)) AS error_ns,
+SELECT chip, least(last_ns, first_ns) AS start_ns, first_ns AS end_ns, if(last_error IS NULL OR first_error IS NULL, NULL, greatest(last_error, first_error)) AS clock_error_ns,
   'op records skipped' AS what FROM pairs WHERE last_ns IS NOT NULL
 UNION ALL SELECT chip, c.time_ns, first_ns, first_error, 'first op records missing' FROM pairs p JOIN chips c USING (session, chip) SEMI JOIN late USING (session, chip) WHERE last_ns IS NULL
 UNION ALL SELECT chip, coalesce(unreadable_since_ns, opened_ns), ended_ns, 0, 'chip stopped answering'
   FROM coverage JOIN (SELECT chip, max(time_ns) AS opened_ns FROM chips GROUP BY chip) USING (chip), run WHERE error IS NOT NULL
-UNION ALL SELECT regexp_extract(counter, '\d+')::UTINYINT, start_ns, end_ns, error_ns, 'no rate of ' || regexp_replace(counter, '^chip \d+ ', '') FROM counters WHERE unit = 'GB/s' AND value IS NULL;
+UNION ALL SELECT regexp_extract(counter, '\d+')::UTINYINT, start_ns, end_ns, clock_error_ns, 'no rate of ' || regexp_replace(counter, '^chip \d+ ', '') FROM counters WHERE unit = 'GB/s' AND value IS NULL;
 COMMENT ON VIEW unread IS
 'When may a chip have worked although nothing here shows it?
 Lists skipped or removed op records, a chip that stopped answering and counter intervals without a value.
@@ -63,22 +63,22 @@ span AS (
   SELECT t.*, max(ready_ns) OVER (PARTITION BY pid, request ORDER BY step ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW) AS token_ns, coalesce(token_ns, scheduled_ns) AS since_ns,
     min(ready_ns) OVER (PARTITION BY pid, request ORDER BY step ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS until_ns
   FROM tokens t LEFT JOIN life USING (pid, request)),
-chip AS (SELECT pid, step, min(start_ns) AS first_ns, max(end_ns) AS last_ns, if(count(error_ns) = count(*), max(error_ns), NULL) AS error_ns
+chip AS (SELECT pid, step, min(start_ns) AS first_ns, max(end_ns) AS last_ns, if(count(clock_error_ns) = count(*), max(clock_error_ns), NULL) AS clock_error_ns
   FROM step_work WHERE end_ns IS NOT NULL GROUP BY ALL),
 work AS (
-  SELECT s.*, max(error_ns) OVER (PARTITION BY pid, request, until_ns) AS error_ns,
+  SELECT s.*, max(clock_error_ns) OVER (PARTITION BY pid, request, until_ns) AS clock_error_ns,
     greatest(since_ns, first_ns, max(last_ns) OVER (PARTITION BY pid, request, until_ns ORDER BY step ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW)) AS start_ns, if(last_ns IS NULL, NULL, least(until_ns, last_ns)) AS end_ns -- least skips a NULL
   FROM span s LEFT JOIN chip USING (pid, step) WHERE until_ns IS NOT NULL),
 ran AS (FROM work WHERE end_ns > start_ns),
 part AS (
-  SELECT pid, request, 'queue' AS part, NULL::BIGINT AS step, arrived_ns AS start_ns, scheduled_ns AS end_ns, 0 AS error_ns FROM life WHERE arrived_ns IS NOT NULL
-  UNION ALL SELECT pid, request, if(prefilled > 0, 'prefill', if(prefill_beside > 0, 'decode + prefill chunk', 'decode')), step, start_ns, end_ns, error_ns FROM ran
+  SELECT pid, request, 'queue' AS part, NULL::BIGINT AS step, arrived_ns AS start_ns, scheduled_ns AS end_ns, 0 AS clock_error_ns FROM life WHERE arrived_ns IS NOT NULL
+  UNION ALL SELECT pid, request, if(prefilled > 0, 'prefill', if(prefill_beside > 0, 'decode + prefill chunk', 'decode')), step, start_ns, end_ns, clock_error_ns FROM ran
   -- Only a request that lost its place computes its prompt again after a token.
-  UNION ALL SELECT pid, request, if(prefilled > 0 AND token_ns IS NOT NULL AND lag(step) OVER w IS NULL, 'preempted', 'wait for step'), step, coalesce(lag(end_ns) OVER w, since_ns), start_ns, error_ns
+  UNION ALL SELECT pid, request, if(prefilled > 0 AND token_ns IS NOT NULL AND lag(step) OVER w IS NULL, 'preempted', 'wait for step'), step, coalesce(lag(end_ns) OVER w, since_ns), start_ns, clock_error_ns
   FROM ran WINDOW w AS (PARTITION BY pid, request, until_ns ORDER BY step)
-  UNION ALL SELECT pid, request, if(count(end_ns) = count(*), 'wait for read', 'no chip times'), max(step), coalesce(max(end_ns) FILTER (end_ns > start_ns), any_value(since_ns)), until_ns, any_value(error_ns)
+  UNION ALL SELECT pid, request, if(count(end_ns) = count(*), 'wait for read', 'no chip times'), max(step), coalesce(max(end_ns) FILTER (end_ns > start_ns), any_value(since_ns)), until_ns, any_value(clock_error_ns)
   FROM work GROUP BY pid, request, until_ns)
-SELECT pid, request, dense_rank() OVER (PARTITION BY pid ORDER BY coalesce(arrived_ns, scheduled_ns), request) AS arrival, step, part, start_ns, end_ns, error_ns
+SELECT pid, request, dense_rank() OVER (PARTITION BY pid ORDER BY coalesce(arrived_ns, scheduled_ns), request) AS arrival, step, part, start_ns, end_ns, clock_error_ns
 FROM part JOIN life USING (pid, request) WHERE end_ns IS NULL OR end_ns > start_ns;
 COMMENT ON VIEW token_times IS
 'What was a request waiting for at each moment?
@@ -128,11 +128,11 @@ WITH parts AS (SELECT *, 'request ' || arrival || ' (' || request || ')' AS trac
 -- One step can hold ops outside traces and several replays, on two chips whose times differ a little.
 work AS (
   SELECT pid, step, if(replay IS NULL, 'untraced ops', 'replay of trace ' || coalesce(any_value(trace)::VARCHAR, '?')) AS name, replay, sum(ops) AS ops, min(start_ns) AS first_ns, max(end_ns) AS last_ns,
-    if(count(error_ns) = count(*), max(error_ns), NULL) AS error_ns
+    if(count(clock_error_ns) = count(*), max(clock_error_ns), NULL) AS clock_error_ns
   FROM step_work WHERE end_ns IS NOT NULL GROUP BY pid, step, replay),
 ran AS (
   SELECT pid, step, greatest(min(first_ns), max(max(last_ns)) OVER (PARTITION BY pid ORDER BY step ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW)) AS start_ns, max(last_ns) AS end_ns, sum(ops) AS ops,
-    if(count(error_ns) = count(*), max(error_ns), NULL) AS error_ns
+    if(count(clock_error_ns) = count(*), max(clock_error_ns), NULL) AS clock_error_ns
   FROM work GROUP BY pid, step),
 -- Low means that the chips waited, for example until the host had sent the next op.
 busy AS (
@@ -140,32 +140,32 @@ busy AS (
   FROM ops o ASOF JOIN ran r ON o.pid = r.pid AND o.start_ns >= r.start_ns WHERE o.start_ns < r.end_ns GROUP BY ALL),
 -- The work starts 1 ns late, because an arrow meets the innermost slice and should meet the prefill or decode.
 nested AS (
-  SELECT t.pid, t.track, t.error_ns, i.name, i.step, i.replay, i.ops, least(t.end_ns, i.last_ns) AS end_ns,
+  SELECT t.pid, t.track, t.clock_error_ns, i.name, i.step, i.replay, i.ops, least(t.end_ns, i.last_ns) AS end_ns,
     greatest(t.start_ns + 1, i.first_ns, max(i.last_ns) OVER (PARTITION BY t.pid, t.request, t.step ORDER BY i.first_ns ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW)) AS start_ns
   FROM parts t JOIN (FROM work QUALIFY count(*) OVER (PARTITION BY pid, step) > 1) i USING (pid, step) WHERE t.part LIKE 'prefill%' OR t.part LIKE 'decode%'),
 -- Ops that follow each other in one scope, such as a layer of the model.
 islands AS (
   SELECT *, row_number() OVER (PARTITION BY session, chip ORDER BY start_ns, program) - row_number() OVER (PARTITION BY session, chip, replay, scope ORDER BY start_ns, program) AS island
-  FROM ops WHERE limit_by <> 'background'),
+  FROM ops WHERE limited_by <> 'background'),
 scoped AS (
-  SELECT chip, scope, replay, min(start_ns) AS start_ns, max(end_ns) AS end_ns, count(*) AS ops, sum(own_ns) AS own_ns, sum(gap_ns) AS gap_ns, max(error_ns) AS error_ns
+  SELECT chip, scope, replay, min(start_ns) AS start_ns, max(end_ns) AS end_ns, count(*) AS ops, sum(own_ns) AS own_ns, sum(idle_before_ns) AS idle_before_ns, max(clock_error_ns) AS clock_error_ns
   FROM islands WHERE scope IS NOT NULL GROUP BY session, chip, replay, scope, island),
 -- The host can send other ops after a replay, so the wait starts at the end of the last op of any kind.
-last_op AS (SELECT session, chip, replay, max(end_ns) AS last_ns FROM ops WHERE limit_by <> 'background' GROUP BY ALL),
+last_op AS (SELECT session, chip, replay, max(end_ns) AS last_ns FROM ops WHERE limited_by <> 'background' GROUP BY ALL),
 late AS (
-  SELECT chip, max(greatest(s.end_ns, last_ns)) OVER (PARTITION BY session, chip ORDER BY replay ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW) AS start_ns, least(submit_ns, s.start_ns) AS end_ns, error_ns
+  SELECT chip, max(greatest(s.end_ns, last_ns)) OVER (PARTITION BY session, chip ORDER BY replay ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW) AS start_ns, least(submit_ns, s.start_ns) AS end_ns, clock_error_ns
   FROM steps s LEFT JOIN last_op USING (session, chip, replay))
 SELECT 'chip ' || chip AS owner, 'replays' AS track, 'replay of trace ' || coalesce(trace::VARCHAR, '?') AS name, start_ns, end_ns,
-  {replay: replay, trace: trace, complete: complete, queued_us: queued_ns / 1e3, wait_for_host_us: wait_for_host_ns / 1e3, tail_us: tail_ns / 1e3, error_us: error_ns / 1e3}::JSON AS detail, error_ns FROM steps
-UNION ALL SELECT 'chip ' || chip, 'replays', 'wait for host', start_ns, end_ns, {error_us: error_ns / 1e3}::JSON, error_ns FROM late WHERE end_ns > start_ns
-UNION ALL SELECT 'chip ' || chip, if(limit_by = 'background', 'background ops', 'ops'), o.label, start_ns, end_ns,
-  {program: program, replay: replay, scope: scope, inputs: p.inputs, outputs: o.outputs, kernels: p.stems, fidelity: p.fidelity, limit_by: limit_by, cores: o.cores, own_us: own_ns / 1e3, gap_us: gap_ns / 1e3, clock_mhz: round(1e3 / ns_per_cycle),
+  {replay: replay, trace: trace, complete: complete, queued_us: queued_ns / 1e3, wait_for_host_us: wait_for_host_ns / 1e3, after_last_op_us: after_last_op_ns / 1e3, clock_error_us: clock_error_ns / 1e3}::JSON AS detail, clock_error_ns FROM steps
+UNION ALL SELECT 'chip ' || chip, 'replays', 'wait for host', start_ns, end_ns, {clock_error_us: clock_error_ns / 1e3}::JSON, clock_error_ns FROM late WHERE end_ns > start_ns
+UNION ALL SELECT 'chip ' || chip, if(limited_by = 'background', 'background ops', 'ops'), o.label, start_ns, end_ns,
+  {program: program, replay: replay, scope: scope, inputs: p.inputs, outputs: o.outputs, kernels: p.stems, fidelity: p.fidelity, limited_by: limited_by, cores: o.cores, own_us: own_ns / 1e3, idle_before_us: idle_before_ns / 1e3, clock_mhz: round(1e3 / ns_per_cycle),
    buffer_share: buffer_share, sync_share: sync_share, whole: whole,
-   cycles: cycles, fpu: fpu, sfpu: sfpu, unpacker: unpacker, packer: packer, noc_read_bytes: 32 * noc_read, noc_write_bytes: 32 * noc_write, error_us: error_ns / 1e3}::JSON, error_ns
+   cycles: cycles, fpu: fpu, sfpu: sfpu, unpacker: unpacker, packer: packer, noc_read_bytes: 32 * noc_read, noc_write_bytes: 32 * noc_write, clock_error_us: clock_error_ns / 1e3}::JSON, clock_error_ns
   FROM ops o LEFT JOIN programs p USING (pid, number)
-UNION ALL SELECT 'chip ' || chip, 'ops', scope, start_ns, end_ns, {replay: replay, ops: ops, own_us: own_ns / 1e3, gap_us: gap_ns / 1e3}::JSON, error_ns FROM scoped
+UNION ALL SELECT 'chip ' || chip, 'ops', scope, start_ns, end_ns, {replay: replay, ops: ops, own_us: own_ns / 1e3, idle_before_us: idle_before_ns / 1e3}::JSON, clock_error_ns FROM scoped
 -- The counters fail at different times, so each has a track. Rounds that got out of step can overlap.
-UNION ALL SELECT 'chip ' || chip, if(what LIKE 'no rate of %', 'missing ' || what[12:], 'missing records'), what, start_ns, least(end_ns, lead(start_ns) OVER (PARTITION BY chip, what ORDER BY start_ns)), {error_us: error_ns / 1e3}::JSON, error_ns FROM unread
+UNION ALL SELECT 'chip ' || chip, if(what LIKE 'no rate of %', 'missing ' || what[12:], 'missing records'), what, start_ns, least(end_ns, lead(start_ns) OVER (PARTITION BY chip, what ORDER BY start_ns)), {clock_error_us: clock_error_ns / 1e3}::JSON, clock_error_ns FROM unread
 UNION ALL SELECT 'host process ' || pid, 'thread ' || thread, if(name = 'scope', text, name), start_ns, end_ns, {a: a, b: b, c: c, d: d, text: text,
   step: CASE WHEN name = 'scheduler.schedule' THEN nullif(d, 0) - 1 WHEN name IN ('model.execute', 'runner.execute', 'runner.sample', 'runner.read_tokens') THEN a END}::JSON, 0
   FROM events WHERE name <> 'process'
@@ -173,28 +173,28 @@ UNION ALL SELECT 'host process ' || pid, 'thread ' || thread, coalesce(p.label, 
   {program: program, trace: trace, cache_hit: cache_hit, inputs: p.inputs, outputs: p.outputs, kernels: p.kernels, attributes: p.attributes}::JSON, 0
   FROM calls c LEFT JOIN programs p USING (pid, number)
 UNION ALL SELECT 'engine ' || pid, 'engine steps', CASE WHEN prefill_rows = 0 THEN 'decode' WHEN decode_rows = 0 THEN 'prefill' ELSE 'decode + prefill chunk' END, start_ns, end_ns,
-  {step: step, decode_rows: decode_rows, prefill_rows: prefill_rows, prefill_tokens: prefill_tokens, running: running, waiting: waiting, kv_pct: kv_pct, model_ms: model_ms, replays: replays, ops: ran.ops, chip_busy_pct: round(pct, 1), error_us: error_ns / 1e3}::JSON, error_ns
+  {step: step, decode_rows: decode_rows, prefill_rows: prefill_rows, prefill_tokens: prefill_tokens, running: running, waiting: waiting, kv_pct: kv_pct, model_ms: model_ms, replays: replays, ops: ran.ops, chip_busy_pct: round(pct, 1), clock_error_us: clock_error_ns / 1e3}::JSON, clock_error_ns
   FROM ran JOIN engine_steps USING (pid, step) LEFT JOIN busy USING (pid, step) WHERE end_ns > start_ns
 UNION ALL SELECT 'engine ' || pid, track, coalesce('TTFT ' || ttft_ms::BIGINT || ' ms' || coalesce(', TPOT ' || round(decode_ms / nullif(output - 1, 0), 1) || ' ms', ''), 'no token'), start_ns, end_ns, {request: request, prompt: prompt, cached: cached, output: output, ttft_ms: ttft_ms, tpot_ms: decode_ms / nullif(output - 1, 0),
-  queue_ms: queue_ms, prefill_ms: prefill_ms, decode_ms: decode_ms, longest_token_wait_ms: worst_token_ms, preempted: preempted, finished: finished}::JSON, error_ns
-  FROM (SELECT pid, track, request, min(start_ns) AS start_ns, max(coalesce(end_ns, start_ns)) AS end_ns, max(error_ns) AS error_ns FROM parts GROUP BY ALL) JOIN requests USING (request)
-UNION ALL SELECT 'engine ' || pid, track, part, start_ns, end_ns, {step: step, prefilled: prefilled, prefill_beside: prefill_beside, drafts: drafts, accepted: accepted, error_us: error_ns / 1e3}::JSON, error_ns
+  queue_ms: queue_ms, prefill_ms: prefill_ms, decode_ms: decode_ms, longest_token_wait_ms: worst_token_ms, preempted: preempted, finished: finished}::JSON, clock_error_ns
+  FROM (SELECT pid, track, request, min(start_ns) AS start_ns, max(coalesce(end_ns, start_ns)) AS end_ns, max(clock_error_ns) AS clock_error_ns FROM parts GROUP BY ALL) JOIN requests USING (request)
+UNION ALL SELECT 'engine ' || pid, track, part, start_ns, end_ns, {step: step, prefilled: prefilled, prefill_beside: prefill_beside, drafts: drafts, accepted: accepted, clock_error_us: clock_error_ns / 1e3}::JSON, clock_error_ns
   FROM parts LEFT JOIN tokens USING (pid, request, step)
-UNION ALL SELECT 'engine ' || pid, track, name, start_ns, end_ns, {step: step, replay: replay, ops: ops, error_us: error_ns / 1e3}::JSON, error_ns
+UNION ALL SELECT 'engine ' || pid, track, name, start_ns, end_ns, {step: step, replay: replay, ops: ops, clock_error_us: clock_error_ns / 1e3}::JSON, clock_error_ns
   FROM nested WHERE end_ns > start_ns;
 COMMENT ON VIEW timeline IS
 'What did the host and both chips do around one moment?
-Filter by start_ns and end_ns. error_ns bounds how far a time of a chip can be off the host clock, and is NULL when
+Filter by start_ns and end_ns. clock_error_ns bounds how far a time of a chip can be off the host clock, and is NULL when
 nobody knows. Host events are on that clock already.';
 
--- An arrow leaves and arrives inside a row of the timeline. The clocks of a chip and the host may disagree by error_ns, so
+-- An arrow leaves and arrives inside a row of the timeline. The clocks of a chip and the host may disagree by clock_error_ns, so
 -- work that seems to start before it was sent arrives at the moment of sending.
 CREATE VIEW arrows AS
 SELECT 'submit' AS kind, 'host process ' || e.pid AS owner, 'thread ' || e.thread AS track, e.start_ns, 'chip ' || s.chip AS to_owner, 'replays' AS to_track,
   greatest(s.start_ns, e.start_ns) AS end_ns
 FROM steps s JOIN (SELECT DISTINCT session, pid FROM chips) h USING (session) JOIN events e ON e.pid = h.pid AND e.name = 'trace.submit' AND e.a = s.replay AND e.start_ns = s.submit_ns
 UNION ALL
-SELECT 'send', 'host process ' || c.pid, 'thread ' || c.thread, c.start_ns, 'chip ' || o.chip, if(o.limit_by = 'background', 'background ops', 'ops'), greatest(o.start_ns, c.start_ns)
+SELECT 'send', 'host process ' || c.pid, 'thread ' || c.thread, c.start_ns, 'chip ' || o.chip, if(o.limited_by = 'background', 'background ops', 'ops'), greatest(o.start_ns, c.start_ns)
 FROM calls c JOIN ops o USING (pid, program) WHERE c.trace IS NULL
 UNION ALL
 SELECT 'schedule', 'host process ' || s.pid, 'thread ' || s.thread, s.start_ns, 'host process ' || m.pid, 'thread ' || m.thread, m.start_ns
@@ -294,7 +294,7 @@ tracks AS (
   FROM found JOIN groups USING (owner)),
 linked AS (
   SELECT kind, owner, track, start_ns, to_owner, to_track, end_ns FROM arrows WHERE NOT (overview AND kind = 'send')
-  UNION ALL SELECT 'last core', 'chip ' || o.chip, if(o.limit_by = 'background', 'background ops', 'ops'), o.start_ns, c.owner, c.track, greatest(c.start_ns, o.start_ns)
+  UNION ALL SELECT 'last core', 'chip ' || o.chip, if(o.limited_by = 'background', 'background ops', 'ops'), o.start_ns, c.owner, c.track, greatest(c.start_ns, o.start_ns)
   FROM used c JOIN ops o ON o.session = c.session AND o.chip = c.chip AND o.segment = c.segment AND o.replay IS NOT DISTINCT FROM c.replay AND o.program = c.program WHERE c.last),
 joined AS (
   SELECT a.*, row_number() OVER () AS arrow, f.id, t.id AS to_id
@@ -324,5 +324,5 @@ COMMENT ON MACRO TABLE perfetto IS
 'What does Perfetto show?
 One row per track, slice, value or end of an arrow. from_ns and to_ns select a part. track is the number of the track,
 and both ends of an arrow have its number. With overview := true it has layers and the use of each core instead of every op.
-Perfetto points an arrow to the slice that starts later, so an arrow inside error_ns can point backwards.
+Perfetto points an arrow to the slice that starts later, so an arrow inside clock_error_ns can point backwards.
 Perfetto draws a counter until its next value, so look at the track of missing records before you trust a flat line.';

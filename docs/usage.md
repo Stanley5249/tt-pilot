@@ -225,7 +225,7 @@ Start with `pixi run tt-pilot query 42 health`. The recorder can miss whole reco
 | Queue, program build and trace calls | TT-Metal emits host events at instrumented calls. A host call can return before the device finishes. | A recorder-enabled TTNN build |
 | Requests, scheduling and token readiness | The serving engine emits [host events](#host-events). SQL derives per-request times from them. | A server with these hooks |
 
-Use `ops.error_ns` for uncertainty when comparing clocks and `resolution_cycles` for counter precision. They describe different errors. A register sample overlapping three ops cannot say which one caused a burst.
+Use `ops.clock_error_ns` for uncertainty when comparing clocks and `resolution_cycles` for counter precision. They describe different errors. A register sample overlapping three ops cannot say which one caused a burst.
 
 ### How long to record
 
@@ -363,7 +363,7 @@ SQL
 The macros take named arguments. They look at the costliest trace on chip 0 unless you pass `on_chip := 1` or `of_trace := 4`. `costs` groups by `per := 'op'`, `'label'`, `'scope'` or `'program'`.
 
 ```sh
-tt-pilot query 42 "costs(per := 'scope', on_chip := 1) ORDER BY gap_us DESC"
+tt-pilot query 42 "costs(per := 'scope', on_chip := 1) ORDER BY idle_before_us DESC"
 tt-pilot query 42 "SELECT label, avg(ns) FROM ops WHERE scope LIKE 'layer 3%' GROUP BY label"
 tt-pilot query 42 "DESCRIBE ops"
 ```
@@ -377,7 +377,7 @@ with open_recording("server") as db:
 
 ### What limits an op
 
-| `limit_by` | Meaning |
+| `limited_by` | Meaning |
 | --- | --- |
 | `compute: fpu`, `compute: sfpu` | The math engine is busy. Lower the fidelity, simplify the function or use more cores. |
 | `compute: unpack`, `compute: pack` | Moving tiles into or out of the math registers is the slow stage. |
@@ -387,7 +387,7 @@ with open_recording("server") as db:
 | `data: buffer` | Both kernels wait for circular buffers, yet compute is idle. |
 | `data` | The engines are idle. Record at level 2 for the reason. |
 
-`limit_by` is a label from rules of thumb. `costs` prints only the most common one. `limits` prints all of them beside the shares that decide them, and takes other thresholds for that query. `help` explains each threshold.
+`limited_by` is a label from rules of thumb. `costs` prints only the most common one. `limits` prints all of them beside the shares that decide them, and takes other thresholds for that query. `help` explains each threshold.
 
 ```sh
 tt-pilot query 42 "limits(per := 'label')"
@@ -404,7 +404,7 @@ The waits are NULL at level 1. A wait of 0 can also be one that was too short to
 | `uneven_us` | Even work over the cores, so that the op ends when its average core does |
 | `over_best_us` | Every op of the row as fast as the fastest one |
 | `over_least_us` | Every op limited only by its math, or by its reads at the best rate of this step |
-| `gap_us` | No idle time before the op |
+| `idle_before_us` | No idle time before the op |
 
 These estimates overlap. `least_us` assumes no gaps and uses the best observed read rate. A new schedule can beat that rate. Only rule out a goal if the assumptions must hold. For example, removing a group's entire time cannot save more than that time **if every other contribution stays fixed**. Fusion and prefetch can change those contributions.
 
@@ -456,17 +456,17 @@ Read `whole` first. A server window ends at warm-up completion, falling back to 
 
 `tt-pilot perfetto NAME` opens the recording as a timeline in your browser, from the requests down to the Tensix cores. [Timeline in Perfetto](perfetto.md) explains how to read it.
 
-Compare `timeline.error_ns` with the separation between events. Zero denotes a host timestamp on the recording clock. NULL means the bound is unknown. `counters` reports rates over intervals and samples at their read times. Overlap alone cannot attribute a counter to one op.
+Compare `timeline.clock_error_ns` with the separation between events. Zero denotes a host timestamp on the recording clock. NULL means the bound is unknown. `counters` reports rates over intervals and samples at their read times. Overlap alone cannot attribute a counter to one op.
 
 Check the view `unread` for gaps before treating missing work as idle time. Also check `health` for lost rows and `core_records.first_index` for missing prefixes. `unread` cannot identify every loss inside a stream.
 
 ## Read the numbers
 
-- Host and device times share the host's monotonic clock, in nanoseconds. `error_ns` bounds the error. Differences on one chip are much more exact than differences between chips or between a chip and the host.
-- `own_ns` is how far an op moved the end of its step, so `own_ns` and `gap_ns` add up to the step even when ops overlap. `ns` is the op's own span. It starts when the dispatcher lets the op run and its kernels are loaded.
+- Host and device times share the host's monotonic clock, in nanoseconds. `clock_error_ns` bounds the error. Differences on one chip are much more exact than differences between chips or between a chip and the host.
+- `own_ns` is how far an op moved the end of its step, so `own_ns` and `idle_before_ns` add up to the step even when ops overlap. `ns` is the op's own span. It starts when the dispatcher lets the op run and its kernels are loaded.
 - Counters such as `fpu` and `brisc_buffer` are sums over the op's cores, in cycles. `costs` prints them as shares.
 - `fpu` and `sfpu` count cycles with an instruction in flight. `unpacker` also counts cycles in which it waits for free registers.
-- Check `timed_steps` against `steps` in `summary`. Work after the trace can extend a replay record. `steps.tail_ns` shows the excluded time. If the end is unknown, `ns` is NULL. With no complete read, `inferred_size` flags a guess based on the smallest record count. A constant tail can then go undetected.
+- Check `timed_steps` against `steps` in `summary`. Work after the trace can extend a replay record. `steps.after_last_op_ns` shows the excluded time. If the end is unknown, `ns` is NULL. With no complete read, `inferred_size` flags a guess based on the smallest record count. A constant tail can then go undetected.
 - The recorder covers Tensix worker cores. A CCL op shows its workers, but not how busy the Ethernet links are. [Read the registers](#read-the-chips-registers) for that.
 - A chip lowers its clock when it gets hot or reaches its power limit. `health` shows the share of time more than 3% below its fastest rate in the recording. `ns_per_cycle` in `ops` has the rate at each op.
 

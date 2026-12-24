@@ -30,7 +30,7 @@ A heuristic must follow these rules:
 
 `compare` used to print a margin with every change. The margin assumed that two runs differ by 0.1%, and the table did not say so. In a comparison of Gemma 4 with an unchanged copy, `ff_compute` moved by 0.9 us and its margin was 12.9 us. The table now shows the fastest and the slowest run of each side. The margin appears only with `--least`, which needs it to decide about another run, and `--noise-percent` sets the assumption.
 
-`limit_by` is a label. `limits()` shows the shares behind it and takes other thresholds. The `level` in `health` is a label beside `value`.
+`limited_by` is a label. `limits()` shows the shares behind it and takes other thresholds. The `level` in `health` is a label beside `value`.
 
 `compare` also printed verdicts once. A reader could not tell a verdict from a measurement, so we removed them. Trimming needs an explicit request, because the slowest steps can be the regression.
 
@@ -92,7 +92,7 @@ We wrote a recorder for one purpose. One record per op and core holds the sums t
 
 The first recorder folded cores into ops while it collected, and rewrote the run when it finished. A mistake in that code would have damaged evidence that cannot be measured again. It also decided what later questions could ask.
 
-Now the recorder and the collector copy records and count what they leave out. SQL derives measurements from the saved rows without changing them. We changed the rule of `limit_by` several times while testing it, and old runs showed the new verdict each time.
+Now the recorder and the collector copy records and count what they leave out. SQL derives measurements from the saved rows without changing them. We changed the rule of `limited_by` several times while testing it, and old runs showed the new verdict each time.
 
 The price is a fold on the first question. An earlier version folded in views, so each command paid for its joins again and needed 0.4 to 1.3 s. The fold now writes tables into a DuckDB file beside the recording. The first question to 51.6 million records takes 2.1 s instead of 4.8 s, and the next ones 0.12 to 0.23 s.
 
@@ -146,13 +146,13 @@ To find why the clock falls, we ran one matmul at different loads for 6 s each. 
 
 The clock falls as soon as the power reaches its limit of 85 W, and power then stays there. Current stayed below 120 of 160 A and temperature below 57 of 75 °C. So power sets the clock here.
 
-A falling clock also makes host times less exact. `error_ns` once assumed that the median clock was full speed. We left out every second clock sample and predicted it from its neighbours. On a throttled chip up to 59% of the predictions missed by more than `error_ns`. Now the bound uses the fastest clock over ten samples, and none of 52,000 predictions missed. The bound is loose. With samples 11 ms apart in a MOSS run, it was 2.3 ms where 99% of the errors were below 0.45 ms.
+A falling clock also makes host times less exact. `clock_error_ns` once assumed that the median clock was full speed. We left out every second clock sample and predicted it from its neighbours. On a throttled chip up to 59% of the predictions missed by more than `clock_error_ns`. Now the bound uses the fastest clock over ten samples, and none of 52,000 predictions missed. The bound is loose. With samples 11 ms apart in a MOSS run, it was 2.3 ms where 99% of the errors were below 0.45 ms.
 
 ## Time an op from its go
 
 A core loads its next op while the op before it still runs on other cores. The first versions started the record at that moment, so ops seemed to overlap and the gap between them read as zero. An investigation of Gemma 4 showed it: the gaps of a step are 195 us, not 66.
 
-Only the kernel sees when the dispatcher lets it run. Level 1 therefore adds one store to each BRISC kernel and no longer leaves the binaries untouched. `limit_by`, `uneven_us` and `cores` changed with it, so compare recordings only with others of the same recorder.
+Only the kernel sees when the dispatcher lets it run. Level 1 therefore adds one store to each BRISC kernel and no longer leaves the binaries untouched. `limited_by`, `uneven_us` and `cores` changed with it, so compare recordings only with others of the same recorder.
 
 ## Let kernel authors place marks
 

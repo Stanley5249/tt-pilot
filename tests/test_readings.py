@@ -55,7 +55,7 @@ def test_counters_wrap_once_but_never_guess(process: Process) -> None:
     process.read_block(0, 5_000 * MS, [23, 4])
     assert ask(
         process,
-        "SELECT metric, from_ns, counted, bytes, error_ns, late FROM flows ORDER BY metric, from_ns",
+        "SELECT metric, from_ns, counted, bytes, clock_error_ns, late FROM flows ORDER BY metric, from_ns",
     ) == [
         ("read", 50, 32, 1024, 100, False),
         ("read", 100 * MS + 50, None, None, 100, True),
@@ -139,7 +139,7 @@ def test_the_timeline_shows_what_nobody_read(process: Process) -> None:
     db = open_evidence(collect(process))
     assert rows(
         db,
-        "SELECT counter, start_ns, end_ns, value, error_ns FROM counters WHERE counter NOT LIKE '%memory' AND counter NOT LIKE '%cpu' AND counter NOT LIKE '%clock' ORDER BY ALL",
+        "SELECT counter, start_ns, end_ns, value, clock_error_ns FROM counters WHERE counter NOT LIKE '%memory' AND counter NOT LIKE '%cpu' AND counter NOT LIKE '%clock' ORDER BY ALL",
     ) == [
         ("chip 0 dram read", 50, 20 * MS + 50, 0.0032, 100),
         ("chip 0 dram read", 20 * MS + 50, 40 * MS + 50, None, 100),
@@ -149,7 +149,7 @@ def test_the_timeline_shows_what_nobody_read(process: Process) -> None:
     ]
     assert rows(
         db,
-        """SELECT chip, what, start_ns, if(end_ns = (SELECT ended_ns FROM run), 'end', end_ns::VARCHAR), error_ns
+        """SELECT chip, what, start_ns, if(end_ns = (SELECT ended_ns FROM run), 'end', end_ns::VARCHAR), clock_error_ns
         FROM unread ORDER BY ALL""",
     ) == [
         (0, "first op records missing", 0, str(10 * MS), 1),
@@ -159,7 +159,7 @@ def test_the_timeline_shows_what_nobody_read(process: Process) -> None:
     ]
     assert rows(
         db,
-        "SELECT owner, track, error_ns FROM timeline WHERE name LIKE 'A%' AND owner LIKE 'chip%' ORDER BY start_ns",
+        "SELECT owner, track, clock_error_ns FROM timeline WHERE name LIKE 'A%' AND owner LIKE 'chip%' ORDER BY start_ns",
     ) == [
         ("chip 0", "ops", 1),
         ("chip 0", "ops", 1),

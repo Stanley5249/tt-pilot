@@ -26,7 +26,7 @@ def _measure(runs: list[duckdb.DuckDBPyConnection], chip: int, by: str) -> Side:
     for recording in runs:
         rows = recording.execute(f"""
 SELECT 'step', avg(ns) / 1e3 FROM steps WHERE chip = {chip} AND trace = busiest({chip}, NULL)
-UNION ALL SELECT what, us + gap_us FROM costs(on_chip := {chip}, per := '{by}')""").fetchall()
+UNION ALL SELECT what, us + idle_before_us FROM costs(on_chip := {chip}, per := '{by}')""").fetchall()
         found: dict[str, float | None] = dict(rows)
         if found["step"] is None:
             raise LookupError("no timed steps on this chip")
@@ -111,7 +111,7 @@ TIMES = """
 WITH read AS (
   SELECT s.* EXCLUDE (pid, submit_ns), r.* FROM sent s JOIN chips h ON h.pid = s.pid
   JOIN whole_replays r ON r.session = h.session AND r.chip = h.chip AND r.submit_ns = s.submit_ns)
-SELECT r.variant, r.round, r.phase, r.k, r.chip, r.position, o.label, sum(o.own_ns + o.gap_ns) / 1e3
+SELECT r.variant, r.round, r.phase, r.k, r.chip, r.position, o.label, sum(o.own_ns + o.idle_before_ns) / 1e3
 FROM read r JOIN ops o USING (session, chip, replay) WHERE o.trace = r.trace GROUP BY ALL
 UNION ALL SELECT variant, round, phase, k, chip, position, 'step', ns / 1e3 FROM read"""
 

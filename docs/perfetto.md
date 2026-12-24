@@ -66,7 +66,7 @@ The tabs at the bottom are statistics of what the page shows. In `Requests` and 
 | Waits | What did all requests together wait for? |
 | Engine steps | How long do steps with and without a prefill chunk take, and did the chips work or wait during them? |
 | Host | What did the host spend its time on? `own_ms` leaves out the events inside an event. |
-| Layers | Which layer takes the most time on the chip? `gap_us` is the idle time of the chip before its ops, for one run of the layer. |
+| Layers | Which layer takes the most time on the chip? `idle_before_us` is the idle time of the chip before its ops, for one run of the layer. |
 | Ops | Which op takes the most time, on how many cores, and [what limits it](usage.md#what-limits-an-op)? |
 | Tensix cores | Which cores are busy, and which are idle? |
 
@@ -78,7 +78,7 @@ The box at the top runs SQL on the same data. Empty it, type `:`, and then the q
 
 ## Follow an op to its cores
 
-The `ops` track of a chip has two rows. The upper one shows layers and the lower one shows ops, which are often too short to see until you zoom in. Click an op. Its details name the tensors, the kernels, the number of cores and [what limited it](usage.md#what-limits-an-op). `own_us` is how far the op moved the end of the step, and `gap_us` is the idle time before it. An arrow named `last core` leads to the core that finished last. That core decided when the op ended, so compare it with the other cores of the op.
+The `ops` track of a chip has two rows. The upper one shows layers and the lower one shows ops, which are often too short to see until you zoom in. Click an op. Its details name the tensors, the kernels, the number of cores and [what limited it](usage.md#what-limits-an-op). `own_us` is how far the op moved the end of the step, and `idle_before_us` is the idle time before it. An arrow named `last core` leads to the core that finished last. That core decided when the op ended, so compare it with the other cores of the op.
 
 The details of a core slice are in cycles of the chip clock, which is about 1000 cycles per microsecond on Wormhole:
 
@@ -134,7 +134,7 @@ Four people chat with a model, and one of them sees the text stop for a third of
 
 ## What to trust
 
-- The clocks of a chip and the host differ by up to `error_us` in the details. Perfetto points an arrow to the slice that starts later, so an arrow inside this error can point backwards.
+- The clocks of a chip and the host differ by up to `clock_error_us` in the details. Perfetto points an arrow to the slice that starts later, so an arrow inside this error can point backwards.
 - Slices are cut at the ends of the part. Their details still describe all of them.
 - Perfetto draws a counter flat until its next value. A track named `missing ...` marks the times without values or records, so look there before you trust a flat line or an idle chip.
 - Run `tt-pilot query 42 health` to see whether the flight lost data.

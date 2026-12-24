@@ -26,7 +26,7 @@ def step(replay: int, at: int, *cycles: int, gap: int = 100) -> list[Op]:
 def test_own_time_and_gaps_add_up_to_the_step(process: Process) -> None:
     workload(process, [Op(1, 10_000, 1000), Op(2, 10_400, 1000), Op(3, 12_000, 500)])
     db = open_evidence(collect(process))
-    assert rows(db, "SELECT own_ns, gap_ns FROM ops ORDER BY start_ns") == [
+    assert rows(db, "SELECT own_ns, idle_before_ns FROM ops ORDER BY start_ns") == [
         (1000, 0),
         (400, 0),
         (500, 600),
@@ -39,7 +39,7 @@ def test_a_background_op_owns_no_time(process: Process) -> None:
     workload(process, [prefetcher, *step(1, 10_100, 500, 500, 500, 500, 500)])
     costs = ask(
         process,
-        "SELECT what, us, limit_by FROM costs(per := 'label') WHERE what IN ('Op1', 'Op9') ORDER BY 1",
+        "SELECT what, us, limited_by FROM costs(per := 'label') WHERE what IN ('Op1', 'Op9') ORDER BY 1",
     )
     assert costs == [("Op1", 0.5, "data"), ("Op9", 0.0, "background")]
 
@@ -49,7 +49,7 @@ def test_the_first_op_of_a_segment_owns_nothing_unless_it_opens_the_trace(proces
     late = step(2, 20_000, 500, 500)
     process.replay(late, read=False)
     process.ops([Op(2, late[1].start, 500, replay=2, segment=1)])
-    assert ask(process, "SELECT replay, program, own_ns, gap_ns FROM ops ORDER BY ALL") == [
+    assert ask(process, "SELECT replay, program, own_ns, idle_before_ns FROM ops ORDER BY ALL") == [
         (1, 1, 500, 0), (1, 2, 500, 100), (2, 2, None, None),
     ]  # fmt: skip
 
@@ -86,7 +86,8 @@ def test_eager_tail_on_every_replay(process: Process) -> None:
     for i in range(1, 4):
         process.replay(step(i, i * 10000, 500, 800), read=i != 2)
     assert ask(
-        process, "SELECT ns, wait_for_host_ns, tail_ns, inferred_size FROM steps ORDER BY replay"
+        process,
+        "SELECT ns, wait_for_host_ns, after_last_op_ns, inferred_size FROM steps ORDER BY replay",
     ) == [
         (500, 9001, 900, False),
         (None, None, None, False),
@@ -199,8 +200,8 @@ def test_names_what_held_an_op_back(
     }
     workload(process, [Op(1, 10_000, 100_000, **counters)])  # type: ignore[arg-type]
     db = open_evidence(collect(process))
-    assert rows(db, "SELECT limit_by FROM ops") == [(verdict,)]
-    assert rows(db, "SELECT limit_by, pct FROM limits()") == [(verdict, 100.0)]
+    assert rows(db, "SELECT limited_by FROM ops") == [(verdict,)]
+    assert rows(db, "SELECT limited_by, pct FROM limits()") == [(verdict, 100.0)]
 
 
 def test_limits_show_the_verdicts_that_the_most_common_one_hides(process: Process) -> None:
@@ -208,8 +209,8 @@ def test_limits_show_the_verdicts_that_the_most_common_one_hides(process: Proces
     slow = Op(1, 30_000, 8000, replay=3, fpu=6000)
     workload(process, *([op] for op in [*quick, slow]))
     db = open_evidence(collect(process))
-    assert rows(db, "SELECT us, limit_by FROM costs()") == [(3.3, "data")]
-    assert rows(db, "SELECT limit_by, samples, us, pct, math, buffer_share FROM limits()") == [
+    assert rows(db, "SELECT us, limited_by FROM costs()") == [(3.3, "data")]
+    assert rows(db, "SELECT limited_by, samples, us, pct, math, buffer_share FROM limits()") == [
         ("compute: fpu", 1, 2.7, 80.0, 0.75, None),
         ("data", 2, 0.7, 20.0, 0.1, None),
     ]
@@ -220,7 +221,7 @@ def test_thresholds_change_only_the_verdicts_of_limits(process: Process) -> None
     prefetcher = Op(9, start=10_000, cycles=9000)
     workload(process, [prefetcher, *(Op(p, 9000 + 1100 * p, 1000, fpu=400, **waits) for p in range(1, 7))])  # type: ignore[arg-type]  # fmt: skip
     db = open_evidence(collect(process))
-    verdicts = "SELECT limit_by, samples, us, pct, sync_share FROM limits(per := 'scope'{})"
+    verdicts = "SELECT limited_by, samples, us, pct, sync_share FROM limits(per := 'scope'{})"
     before = rows(db, "FROM ops ORDER BY program")
     background = ("background", 1, 0.0, 0.0, None)
     for threshold, verdict in {
@@ -231,7 +232,10 @@ def test_thresholds_change_only_the_verdicts_of_limits(process: Process) -> None
     }.items():
         assert rows(db, verdicts.format(threshold)) == [(verdict, 6, 6.0, 100.0, 0.1), background]
     assert rows(db, "FROM ops ORDER BY program") == before
-    assert {row[0] for row in rows(db, "SELECT limit_by FROM ops")} == {"background", "data: move"}
+    assert {row[0] for row in rows(db, "SELECT limited_by FROM ops")} == {
+        "background",
+        "data: move",
+    }
 
 
 def test_limits_leave_out_ops_without_a_time_of_their_own(process: Process) -> None:
@@ -272,7 +276,7 @@ def test_the_timeline_shows_when_a_chip_waited_for_the_host(process: Process) ->
 def test_gaps_name_what_the_dispatcher_sent(process: Process) -> None:
     process.event("trace.launch", 3, args=(2, 40_960))
     workload(process, step(1, 10_000, 500, 500, gap=5000))
-    assert ask(process, "SELECT label, after, gap_us, sent_bytes FROM gaps() LIMIT 1") == [
+    assert ask(process, "SELECT label, after, idle_before_us, sent_bytes FROM gaps() LIMIT 1") == [
         ("Op2", "Op1", 5.0, 40_960)
     ]
 
@@ -331,7 +335,7 @@ def test_bounds_take_the_math_and_the_best_read_rate(process: Process) -> None:
     slow = Op(1, start=10_000, cycles=10_000, fpu=8000)
     idle = Op(2, start=21_000, cycles=10_000, fpu=1000)
     workload(process, [slow, idle])
-    assert ask(process, "SELECT ops_us, gaps_us, math_us, least_us FROM bounds()") == [
+    assert ask(process, "SELECT ops_us, idle_us, math_us, least_us FROM bounds()") == [
         (20.0, 1.0, 9.0, 9.0)
     ]
 
@@ -685,7 +689,7 @@ def test_a_changing_clock_widens_the_error_of_a_slow_chip(process: Process) -> N
     process.capture(1, "AOperation")
     process.replay([Op(1, 10_000_000, 500, replay=1)])
     process.replay([Op(1, 50_000_000, 500, replay=2)])
-    fast, slow = ask(process, "SELECT error_ns FROM ops ORDER BY start_ns")
+    fast, slow = ask(process, "SELECT clock_error_ns FROM ops ORDER BY start_ns")
     assert fast == (1,)
     assert slow[0] == pytest.approx(67_000_000, rel=0.01)
 
@@ -696,16 +700,18 @@ def test_the_error_of_an_op_covers_both_ends(process: Process) -> None:
     process.replay([Op(1, 32_000_000, 2_000_000, replay=1)])  # the clock halves before it ends
     process.replay([Op(1, 99_999_000, 2_000, replay=2)])  # no clock reading came after it
     db = open_evidence(collect(process))
-    changed, unknown = rows(db, "SELECT error_ns FROM ops ORDER BY start_ns")
+    changed, unknown = rows(db, "SELECT clock_error_ns FROM ops ORDER BY start_ns")
     assert changed[0] == pytest.approx(67_000_000, rel=0.01)
     assert unknown == (None,)
-    assert rows(db, "SELECT error_ns FROM steps ORDER BY start_ns") == [changed, unknown]
+    assert rows(db, "SELECT clock_error_ns FROM steps ORDER BY start_ns") == [changed, unknown]
 
 
 def test_a_moved_recording_gives_the_same_answers(process: Process, tmp_path: Path) -> None:
     workload(process, step(1, 10_000, 500, 500), step(2, 20_000, 500, 500))
     recording = collect(process)
-    query = "SELECT track, name, start_ns, end_ns, error_ns, detail FROM timeline ORDER BY ALL"
+    query = (
+        "SELECT track, name, start_ns, end_ns, clock_error_ns, detail FROM timeline ORDER BY ALL"
+    )
     before = rows(open_evidence(recording), query)
     moved = tmp_path / "elsewhere"
     shutil.copytree(recording.path, moved)

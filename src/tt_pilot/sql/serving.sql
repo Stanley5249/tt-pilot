@@ -77,14 +77,14 @@ eager AS (
 traced AS (
   SELECT session, chip, replay, count(*) AS ops, arg_max({label: label, program: program, ns: own_ns}, own_ns) AS slow
   FROM ops WHERE trace IS NOT NULL AND EXISTS (FROM ran) GROUP BY ALL)
-SELECT r.pid, r.step, s.session, s.chip, r.replay, s.trace, r.submit_ns, s.start_ns, s.end_ns, s.error_ns, s.complete,
+SELECT r.pid, r.step, s.session, s.chip, r.replay, s.trace, r.submit_ns, s.start_ns, s.end_ns, s.clock_error_ns, s.complete,
   coalesce(t.ops, 0) AS ops, t.slow.label AS slow_op, t.slow.program AS slow_program, t.slow.ns AS slow_op_ns
 FROM replays r LEFT JOIN (FROM steps JOIN (SELECT DISTINCT pid, session FROM chips) USING (session)) s
   ON s.pid = r.pid AND s.replay = r.replay AND s.submit_ns = r.submit_ns
 LEFT JOIN traced t ON t.session = s.session AND t.chip = s.chip AND t.replay = s.replay
 UNION ALL BY NAME
 SELECT e.pid, e.step, o.session, o.chip, min(e.submit_ns) AS submit_ns, min(o.start_ns) AS start_ns, max(o.end_ns) AS end_ns,
-  if(count(o.error_ns) = count(*), max(o.error_ns), NULL) AS error_ns, any_value(e.sent) AS sent, count(o.program) AS ops,
+  if(count(o.clock_error_ns) = count(*), max(o.clock_error_ns), NULL) AS clock_error_ns, any_value(e.sent) AS sent, count(o.program) AS ops,
   arg_max(o.label, o.own_ns) AS slow_op, arg_max(o.program, o.own_ns) AS slow_program, max(o.own_ns) AS slow_op_ns
 FROM eager e LEFT JOIN ops o ON o.pid = e.pid AND o.program = e.program GROUP BY e.pid, e.step, o.session, o.chip;
 COMMENT ON TABLE step_work IS
@@ -111,7 +111,7 @@ WITH life AS (SELECT pid, text AS request, min(start_ns) AS arrived FROM events 
 part AS (
   SELECT t.*, ready_ns - coalesce(lag(ready_ns IGNORE NULLS) OVER (PARTITION BY t.pid, t.request ORDER BY step), arrived) AS wait FROM tokens t LEFT JOIN life USING (pid, request))
 SELECT p.request, p.step, round(wait / 1e6, 2) AS wait_ms, p.prefilled, p.prefill_beside, p.drafts, e.running, e.waiting, e.kv_pct, e.schedule_ms,
-  e.model_ms, e.replays, w.chip, w.replay, w.trace, round((w.end_ns - w.start_ns) / 1e6, 3) AS chip_ms, round(w.error_ns / 1e3, 1) AS error_us, w.complete, w.sent, w.ops,
+  e.model_ms, e.replays, w.chip, w.replay, w.trace, round((w.end_ns - w.start_ns) / 1e6, 3) AS chip_ms, round(w.clock_error_ns / 1e3, 1) AS clock_error_us, w.complete, w.sent, w.ops,
   w.slow_op, w.slow_program, round(w.slow_op_ns / 1e6, 3) AS slow_op_ms, p.pid, w.session, e.schedule_ns, e.model_ns, w.submit_ns, w.start_ns, w.end_ns, p.ready_ns
 FROM part p LEFT JOIN engine_steps e USING (pid, step) LEFT JOIN step_work w USING (pid, step);
 COMMENT ON VIEW request_steps IS

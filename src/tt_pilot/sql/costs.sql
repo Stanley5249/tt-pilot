@@ -10,7 +10,7 @@ CREATE MACRO busiest(on_chip, of_trace) AS coalesce(of_trace, (
 CREATE MACRO step_ops(on_chip := 0, of_trace := NULL) AS TABLE
 WITH means AS (
   SELECT o.program, avg(o.start_ns - s.start_ns) / 1e3 AS at_us, min_by(o.label, o.start_ns) AS label, any_value(outputs) AS outputs, any_value(scope) AS scope, count(*) AS samples,
-    avg(own_ns) / 1e3 AS us, avg(gap_ns) / 1e3 AS gap_us, var_samp(own_ns + gap_ns) / 1e6 / count(*) AS variance, mode(limit_by) AS limit_by,
+    avg(own_ns) / 1e3 AS us, avg(idle_before_ns) / 1e3 AS idle_before_us, var_samp(own_ns + idle_before_ns) / 1e6 / count(*) AS variance, mode(limited_by) AS limited_by,
     avg(o.cores) AS cores, avg(ns) / 1e3 AS run_us, sum(o.cycles) / sum(o.cores * op_cycles) AS even, sum(fpu) / sum(o.cycles) AS fpu,
     sum(sfpu) / sum(o.cycles) AS sfpu, sum(unpacker) / sum(o.cycles) AS unpacker, sum(brisc_buffer + ncrisc_buffer) / sum(brisc + ncrisc) AS wait_buffer,
     sum(brisc_semaphore + ncrisc_semaphore) / sum(brisc + ncrisc) AS wait_semaphore, 32 * sum(noc_read) / sum(ns) AS read_gbps,
@@ -47,8 +47,8 @@ as a prefill, and an idle chip.';
 
 CREATE MACRO step_diff(of_replay, on_chip := 0) AS TABLE
 WITH o AS (FROM ops WHERE chip = on_chip AND replay = of_replay AND session = (SELECT max(session) FROM ops WHERE chip = on_chip AND replay = of_replay))
-SELECT round((o.start_ns - min(o.start_ns) OVER ()) / 1e3, 1) AS at_us, o.program, o.label, o.scope, round(o.own_ns / 1e3, 1) AS us, round(o.gap_ns / 1e3, 1) AS gap_us,
-  round(t.us, 1) AS usual_us, round(t.gap_us, 1) AS usual_gap_us, round((o.own_ns + o.gap_ns) / 1e3 - t.us - t.gap_us, 1) AS extra_us, o.limit_by
+SELECT round((o.start_ns - min(o.start_ns) OVER ()) / 1e3, 1) AS at_us, o.program, o.label, o.scope, round(o.own_ns / 1e3, 1) AS us, round(o.idle_before_ns / 1e3, 1) AS idle_before_us,
+  round(t.us, 1) AS usual_us, round(t.idle_before_us, 1) AS usual_idle_before_us, round((o.own_ns + o.idle_before_ns) / 1e3 - t.us - t.idle_before_us, 1) AS extra_us, o.limited_by
 FROM o LEFT JOIN step_ops(on_chip := on_chip, of_trace := (SELECT max(trace) FROM o)) t USING (program) ORDER BY o.start_ns;
 COMMENT ON MACRO TABLE step_diff IS
 'Which ops of one step took longer than usual?
@@ -62,10 +62,10 @@ CREATE MACRO costs(on_chip := 0, of_trace := NULL, per := 'op') AS TABLE
 WITH grouped AS (
   SELECT *, group_name(per, label, outputs, scope, program) AS what
   FROM step_ops(on_chip := on_chip, of_trace := of_trace))
-SELECT what, count(*) AS n, round(sum(us), 1) AS us, round(sum(gap_us), 1) AS gap_us,
-  round(100 * sum(us + gap_us) / sum(sum(us + gap_us)) OVER (), 1) AS pct, -- An op that was read once has no variance, and sum() would skip it.
+SELECT what, count(*) AS n, round(sum(us), 1) AS us, round(sum(idle_before_us), 1) AS idle_before_us,
+  round(100 * sum(us + idle_before_us) / sum(sum(us + idle_before_us)) OVER (), 1) AS pct, -- An op that was read once has no variance, and sum() would skip it.
   if(count(variance) = count(*), round(1.96 * sqrt(sum(variance)), 1), NULL) AS ci95_us,
-  round(avg(cores))::INTEGER AS cores, mode(limit_by) AS limit_by, round(sum(us * (1 - even)), 1) AS uneven_us,
+  round(avg(cores))::INTEGER AS cores, mode(limited_by) AS limited_by, round(sum(us * (1 - even)), 1) AS uneven_us,
   round(sum(us) - count(*) * min(us), 1) AS over_best_us, round(sum(us - least_us), 1) AS over_least_us,
   round(sum(fpu * us) / sum(us), 2) AS fpu, round(sum(sfpu * us) / sum(us), 2) AS sfpu, round(sum(unpacker * us) / sum(us), 2) AS unpacker,
   round(sum(wait_buffer * us) / sum(us), 2) AS wait_buffer, round(sum(wait_semaphore * us) / sum(us), 2) AS wait_semaphore,
@@ -76,20 +76,20 @@ COMMENT ON MACRO TABLE costs IS
 Group with per := ''op'', ''label'', ''scope'' or ''program''. The savings overlap:
 uneven_us spreads the work evenly over the cores, over_best_us makes every op as fast as its best sibling,
 and over_least_us leaves only math and reads.
-limit_by is the most common label. limits() has all of them with their numbers.';
+limited_by is the most common label. limits() has all of them with their numbers.';
 
 -- An op counts by its share of the samples of its program, so the rows of a group add up to its us in costs().
 CREATE MACRO limits(on_chip := 0, of_trace := NULL, per := 'op',
   math_min := 0.5, pack_min := 0.6, idle_max := 0.1, wait_min := 0.3, sync_min := 0.3, buffer_min := 0.5) AS TABLE
 WITH judged AS (
   SELECT group_name(per, p.label, p.outputs, p.scope, p.program) AS what, o.own_ns / p.samples / 1e3 AS us,
-    limit_of(o.limit_by = 'background', o.compute_cores, o.cycles, o.fpu, o.sfpu, o.unpacker, o.packer, o.buffer_share, o.sync_share,
+    limit_of(o.limited_by = 'background', o.compute_cores, o.cycles, o.fpu, o.sfpu, o.unpacker, o.packer, o.buffer_share, o.sync_share,
       math_min := math_min, pack_min := pack_min, idle_max := idle_max, wait_min := wait_min, sync_min := sync_min, buffer_min := buffer_min) AS verdict,
     (o.fpu + o.sfpu) / o.cycles AS math, greatest(o.unpacker, o.packer) / o.cycles AS pack, o.buffer_share, o.sync_share
   FROM ops o SEMI JOIN steps s USING (session, chip, replay)
   JOIN step_ops(on_chip := on_chip, of_trace := of_trace) p ON p.program = o.program
   WHERE o.chip = on_chip AND o.trace = busiest(on_chip, of_trace) AND o.whole AND o.own_ns IS NOT NULL)
-SELECT what, verdict AS limit_by, count(*) AS samples, round(sum(us), 1) AS us,
+SELECT what, verdict AS limited_by, count(*) AS samples, round(sum(us), 1) AS us,
   round(100 * sum(us) / nullif(sum(sum(us)) OVER (PARTITION BY what), 0), 1) AS pct,
   round(avg(math), 3) AS math, round(avg(pack), 3) AS pack, round(avg(buffer_share), 3) AS buffer_share, round(avg(sync_share), 3) AS sync_share
 FROM judged GROUP BY what, verdict ORDER BY sum(sum(us)) OVER (PARTITION BY what) DESC, what, sum(us) DESC, verdict;
@@ -109,7 +109,7 @@ CREATE MACRO bounds(on_chip := 0, of_trace := NULL) AS TABLE
 WITH s AS (SELECT * FROM steps WHERE trace = busiest(on_chip, of_trace)), o AS (FROM step_ops(on_chip := on_chip, of_trace := of_trace))
 SELECT round((SELECT avg(period_ns) FROM s WHERE chip = on_chip AND period_ns < 1.5 * (SELECT median(period_ns) FROM s)) / 1e3) AS period_us,
   round((SELECT median(wait_for_host_ns) FROM s WHERE chip = on_chip) / 1e3) AS wait_for_host_us, round((SELECT avg(ns) FROM s WHERE chip = on_chip) / 1e3) AS step_us,
-  round((SELECT avg(ns) FROM s WHERE chip <> on_chip) / 1e3) AS other_chip_us, round(sum(us)) AS ops_us, round(sum(gap_us)) AS gaps_us, count(*) AS n_ops,
+  round((SELECT avg(ns) FROM s WHERE chip <> on_chip) / 1e3) AS other_chip_us, round(sum(us)) AS ops_us, round(sum(idle_before_us)) AS idle_us, count(*) AS n_ops,
   round(sum(math_us)) AS math_us, round(sum(read_bytes) / 1e6) AS read_mb, round(any_value(best_gbps), 1) AS best_read_gbps,
   round(sum(least_us)) AS least_us
 FROM o;
@@ -121,20 +121,20 @@ least_us is the step with no gaps and with every op at its math or at the best r
 -- later, and the averages of a sample drift apart over a step, so an op is compared with the 20 ops around it.
 CREATE MACRO both_chips(of_trace := NULL) AS TABLE
 WITH pairs AS (
-  SELECT a.*, b.run_us AS run_us_1, b.read_gbps AS read_gbps_1, b.limit_by AS limit_by_1, b.at_us - a.at_us AS later, 
+  SELECT a.*, b.run_us AS run_us_1, b.read_gbps AS read_gbps_1, b.limited_by AS limited_by_1, b.at_us - a.at_us AS later, 
     median(later) OVER (ORDER BY a.at_us ROWS BETWEEN 10 PRECEDING AND 10 FOLLOWING) AS usual
   FROM step_ops(on_chip := 0, of_trace := busiest(0, of_trace)) a JOIN step_ops(on_chip := 1, of_trace := busiest(0, of_trace)) b USING (program))
 SELECT round(at_us, 1) AS at_us, program, label, scope, round(run_us, 1) AS run_us, round(run_us_1, 1) AS run_us_1,
   round(later - usual, 1) AS starts_later_us, round(later - usual + run_us_1 - run_us, 1) AS ends_later_us,
-  round(read_gbps, 1) AS read_gbps, round(read_gbps_1, 1) AS read_gbps_1, limit_by, limit_by_1
+  round(read_gbps, 1) AS read_gbps, round(read_gbps_1, 1) AS read_gbps_1, limited_by, limited_by_1
 FROM pairs ORDER BY at_us;
 COMMENT ON MACRO TABLE both_chips IS
 'Which ops does one chip end later than the other?
 ends_later_us compares an op of chip 1 with the ops around it. The other chip waits for it at the next exchange.';
 
 CREATE MACRO gaps(on_chip := 0, of_trace := NULL) AS TABLE
-SELECT o.program, o.label, lag(o.label) OVER (ORDER BY o.program) AS after, round(o.gap_us, 1) AS gap_us, o.sent_bytes, o.outputs, o.scope
-FROM step_ops(on_chip := on_chip, of_trace := of_trace) o ORDER BY o.gap_us DESC;
+SELECT o.program, o.label, lag(o.label) OVER (ORDER BY o.program) AS after, round(o.idle_before_us, 1) AS idle_before_us, o.sent_bytes, o.outputs, o.scope
+FROM step_ops(on_chip := on_chip, of_trace := of_trace) o ORDER BY o.idle_before_us DESC;
 COMMENT ON MACRO TABLE gaps IS
 'Where is a chip idle between ops, and what did the dispatcher have to send there?';
 
@@ -164,8 +164,8 @@ COMMENT ON MACRO TABLE marks IS
 FLIGHT_SPAN and FLIGHT_POINT set the marks at level 2. Has the least, mean and most of the cores, averaged over ops.';
 
 CREATE MACRO span_ops(of_span, on_chip := 0) AS TABLE
-SELECT o.label, o.outputs, count(*) AS n, count(DISTINCT s.start_ns) AS spans, round(sum(o.own_ns) / 1e3, 1) AS us, round(sum(o.gap_ns) / 1e3, 1) AS gap_us,
-  mode(o.limit_by) AS limit_by, round(avg(o.cores)) AS cores
+SELECT o.label, o.outputs, count(*) AS n, count(DISTINCT s.start_ns) AS spans, round(sum(o.own_ns) / 1e3, 1) AS us, round(sum(o.idle_before_ns) / 1e3, 1) AS idle_before_us,
+  mode(o.limited_by) AS limited_by, round(avg(o.cores)) AS cores
 FROM ops o JOIN calls c USING (pid, program)
 ASOF JOIN (FROM events WHERE name = of_span) s ON s.pid = c.pid AND s.thread = c.thread AND s.start_ns <= c.start_ns
 WHERE o.trace IS NULL AND c.start_ns <= s.end_ns AND o.chip = on_chip GROUP BY ALL ORDER BY us DESC;
