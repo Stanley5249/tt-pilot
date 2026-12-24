@@ -106,6 +106,9 @@ Has the longest wait of a request for each reason, or without requests the longe
 the first row, and `tt-pilot perfetto` opens there.';
 
 -- An op adds its share of the chip when it starts and takes it away when it ends, so ops that overlap add up.
+-- How much of each chip did the ops use at each moment? Each op counts with its mean from its start to its end. 100%
+-- means all Tensix cores of the chip for the whole time. The NoC rates count what the kernels of the ops read and
+-- wrote.
 CREATE VIEW chip_use AS
 WITH size AS (SELECT session, chip, count(DISTINCT (x, y)) AS cores FROM cores JOIN chips USING (pid, opening, chip) GROUP BY ALL),
 rates AS (
@@ -117,10 +120,6 @@ changes AS (
   UNION ALL SELECT chip, counter, unit, end_ns, -value FROM rates WHERE value > 0)
 SELECT chip, counter, unit, at_ns AS start_ns, greatest(0, round(sum(sum(value)) OVER (PARTITION BY chip, counter ORDER BY at_ns), 3)) AS value
 FROM changes GROUP BY chip, counter, unit, at_ns;
-COMMENT ON VIEW chip_use IS
-'How much of each chip did the ops use at each moment?
-Each op counts with its mean from its start to its end. 100% means all Tensix cores of the chip for the whole time. The
-NoC rates count what the kernels of the ops read and wrote.';
 
 -- Host spans of one thread nest, and so do the rows of every other track, because a viewer stacks what overlaps.
 CREATE VIEW timeline AS
@@ -189,6 +188,10 @@ nobody knows. Host events are on that clock already.';
 
 -- An arrow leaves and arrives inside a row of the timeline. The clocks of a chip and the host may disagree by clock_error_ns, so
 -- work that seems to start before it was sent arrives at the moment of sending.
+-- Which work caused which? schedule: a schedule made an engine step. submit: the host sent a trace replay to a chip.
+-- send: the host sent an op outside a trace. token: an engine step computed a token of a request, or a part of its
+-- prompt. read: a request waited until the host read its token. An engine step holds its submissions, because it runs
+-- on the same thread.
 CREATE VIEW arrows AS
 SELECT 'submit' AS kind, 'host process ' || e.pid AS owner, 'thread ' || e.thread AS track, e.start_ns, 'chip ' || s.chip AS to_owner, 'replays' AS to_track,
   greatest(s.start_ns, e.start_ns) AS end_ns
@@ -205,12 +208,6 @@ FROM token_times t JOIN events m ON m.pid = t.pid AND m.name = 'model.execute' A
 UNION ALL
 SELECT 'read', 'engine ' || t.pid, 'request ' || t.arrival || ' (' || t.request || ')', t.start_ns, 'host process ' || r.pid, 'thread ' || r.thread, greatest(r.start_ns, t.start_ns)
 FROM token_times t JOIN events r ON r.pid = t.pid AND r.name = 'runner.read_tokens' AND r.a = t.step WHERE t.part = 'wait for read' AND r.end_ns > t.start_ns;
-COMMENT ON VIEW arrows IS
-'Which work caused which?
-schedule: a schedule made an engine step. submit: the host sent a trace replay to a chip. send: the host sent an op outside
-a trace. token: an engine step computed a token of a request, or a part of its prompt. read: a request waited until the
-host read its token.
-An engine step holds its submissions, because it runs on the same thread.';
 
 -- One core runs one op at a time, so the cores of a track never overlap. Both ends use the lines of `clock`, which meet.
 CREATE MACRO core_times(from_ns, to_ns) AS TABLE
@@ -229,6 +226,8 @@ kernel started.';
 
 -- A long recording has more ops than a viewer can hold, so this has a fixed number of values instead. An op that lasts
 -- longer than a part counts in each of them with its share.
+-- How busy was each Tensix core over a long time? Divides the time into equal parts and gives the mean of each. Use
+-- core_times for every op of a short time.
 CREATE MACRO core_use(from_ns, to_ns, parts := 2000) AS TABLE
 WITH near AS (
   SELECT session, chip, segment, replay, program, ns_per_cycle, start_ns, end_ns, unnest(range(greatest(0, (start_ns - from_ns) * parts // (to_ns - from_ns)), least(parts, (end_ns - from_ns) * parts // (to_ns - from_ns) + 1))) AS part
@@ -242,9 +241,6 @@ used AS (
 SELECT p.chip, p.x, p.y, (from_ns + part.part * length.ns)::BIGINT AS start_ns, least(100, round(100 * coalesce(u.ns, 0) / length.ns, 1)) AS in_use_pct, round(100 * coalesce(u.fpu, 0) / length.ns, 1) AS fpu_pct,
   round(100 * coalesce(u.sfpu, 0) / length.ns, 1) AS sfpu_pct, round(coalesce(u.noc_read, 0) / length.ns, 3) AS noc_read_gbps, round(coalesce(u.noc_write, 0) / length.ns, 3) AS noc_write_gbps
 FROM (SELECT DISTINCT chip, x, y FROM used) p CROSS JOIN (SELECT unnest(range(parts)) AS part) part CROSS JOIN length LEFT JOIN used u ON u.chip = p.chip AND u.x = p.x AND u.y = p.y AND u.part = part.part;
-COMMENT ON MACRO TABLE core_use IS
-'How busy was each Tensix core over a long time?
-Divides the time into equal parts and gives the mean of each. Use core_times for every op of a short time.';
 
 -- Perfetto shows this text beside the name of a track.
 CREATE MACRO track_help(track) AS CASE
@@ -265,6 +261,11 @@ CREATE MACRO track_help(track) AS CASE
   WHEN track = 'kv cache' THEN 'Share of the KV cache that requests hold.' END;
 
 -- What a viewer draws, with times that count from the start of the flight.
+-- What does Perfetto show? One row per track, slice, value or end of an arrow. from_ns and to_ns select a part. track
+-- is the number of the track, and both ends of an arrow have its number. With overview := true it has layers and the
+-- use of each core instead of every op. Perfetto points an arrow to the slice that starts later, so an arrow inside
+-- clock_error_ns can point backwards. Perfetto draws a counter until its next value, so look at the track of missing
+-- records before you trust a flat line.
 CREATE MACRO perfetto(from_ns, to_ns, overview := false, link := '') AS TABLE
 WITH shown AS (
   -- A slice that crosses the ends of the part is cut there. Its details still describe all of it.
@@ -324,9 +325,3 @@ drawn AS (
   UNION ALL SELECT 'arrow', id, kind, start_ns, NULL, NULL, arrow, NULL FROM joined
   UNION ALL SELECT 'arrow', to_id, kind, end_ns, NULL, NULL, arrow, NULL FROM joined)
 SELECT d.kind, track, name, at_ns - started_ns AS at_ns, dur_ns, value, arrow, args FROM drawn d, run;
-COMMENT ON MACRO TABLE perfetto IS
-'What does Perfetto show?
-One row per track, slice, value or end of an arrow. from_ns and to_ns select a part. track is the number of the track,
-and both ends of an arrow have its number. With overview := true it has layers and the use of each core instead of every op.
-Perfetto points an arrow to the slice that starts later, so an arrow inside clock_error_ns can point backwards.
-Perfetto draws a counter until its next value, so look at the track of missing records before you trust a flat line.';

@@ -27,6 +27,9 @@ CREATE VIEW telemetry AS FROM read_parquet('$RUN/telemetry/*.parquet');
 CREATE VIEW run AS FROM read_json('$RUN/run.json', columns = {kind: 'VARCHAR', command: 'VARCHAR[]', note: 'VARCHAR', level: 'INTEGER',
   disk_mb: 'BIGINT', started_ns: 'BIGINT', ended_ns: 'BIGINT', exit_code: 'INTEGER', collector_pid: 'BIGINT', collector_cpu_s: 'DOUBLE',
   collector_peak_mb: 'BIGINT', dropped: 'MAP(VARCHAR, BIGINT)'});
+COMMENT ON VIEW run IS
+'What command was recorded, when, and what did recording cost?
+Has one row. Every time in seconds of the flight counts from its started_ns.';
 
 CREATE TEMP TABLE definitions AS
 SELECT parse_filename(filename, true)::UINTEGER AS pid, * EXCLUDE (filename)

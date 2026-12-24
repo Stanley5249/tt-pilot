@@ -173,12 +173,11 @@ after_last_op_ns is the time after the trace, which ns leaves out. wait_for_host
 inferred_size marks a trace size that was guessed, because no replay was read in full.';
 
 -- The only replays in which an op without a row took no time. In any other one, its record may be lost.
+-- Which replays were read in full? Every op has all its cores and a time of its own, so an op that is not there did not
+-- run.
 CREATE TABLE whole_replays AS
 SELECT s.session, s.chip, s.replay, s.trace, s.ns, s.submit_ns FROM steps s JOIN ops o USING (session, chip, replay)
 WHERE s.complete AND o.trace = s.trace GROUP BY ALL HAVING bool_and(o.whole AND o.own_ns IS NOT NULL);
-COMMENT ON TABLE whole_replays IS
-'Which replays were read in full?
-Every op has all its cores and a time of its own, so an op that is not there did not run.';
 
 CREATE VIEW summary AS
 SELECT trace, chip, count(*) AS steps, count(ns) AS timed_steps, round(median(ns) / 1e6, 3) AS median_ms, round(avg(ns) / 1e6, 3) AS mean_ms,

@@ -758,23 +758,14 @@ def test_help_has_a_question_for_every_name(process: Process) -> None:
     found = rows(db, "SELECT name, question FROM help")
     assert {"health", "costs", "ops"} <= {name for name, _ in found}
     assert [name for name, question in found if not str(question).endswith("?")] == []
-    assert rows(db, "SELECT details FROM help WHERE name = 'whole_replays'") == [
-        (
-            "Every op has all its cores and a time of its own, so an op that is not there did not run.",
-        )
-    ]
 
 
 def test_every_column_has_a_meaning(process: Process) -> None:
     process.open_chip()
     db = open_evidence(collect(process))
-    db.execute("CREATE TEMP TABLE drawn AS FROM perfetto(0, 1)")
     arguments = {
         "core_times": "0, 1",
-        "core_use": "0, 1",
         "op_cores": "1",
-        "packets": "'drawn'",
-        "perfetto": "0, 1",
     }
     used = {
         (str(name), str(column[0]))

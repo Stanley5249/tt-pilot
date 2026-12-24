@@ -31,6 +31,8 @@ CREATE MACRO track_packet(id, name, args) AS unhex(message_field(1, number_field
 CREATE MACRO event_packet(at_ns, id, event) AS unhex(message_field(1, number_field(8, at_ns) || number_field(10, 1) || message_field(11, number_field(11, id) || event)));
 
 -- This takes the name of a table and not the part, because DuckDB would read the rows of perfetto() with one processor.
+-- What does Perfetto read? The rows of perfetto(), which you save in a table first, in the format of Perfetto. The
+-- packets make a trace file when they follow each other.
 CREATE MACRO packets(rows_of) AS TABLE
 WITH shown AS (FROM query_table(rows_of)),
 -- An arrow connects two slices. Each end belongs to the last slice that began at its time or before, and to the shortest
@@ -49,6 +51,3 @@ FROM parts
 -- At one moment, slices end from the inner to the outer one and others begin from the outer to the inner one. A slice
 -- without a length ends after it began.
 ORDER BY if(part = 'track', -1, if(part = 'end', at_ns + dur_ns, at_ns)), if(part = 'end', if(dur_ns > 0, 0, 2), 1), if(part = 'end', dur_ns, -dur_ns), track;
-COMMENT ON MACRO TABLE packets IS
-'What does Perfetto read?
-The rows of perfetto(), which you save in a table first, in the format of Perfetto. The packets make a trace file when they follow each other.';

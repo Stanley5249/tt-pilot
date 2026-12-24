@@ -4,22 +4,19 @@
 
 -- A chip that nobody asked to read has no rows here. The words stay as the chip gave them, and everything below is
 -- derived, so a wrong unit or name can be corrected later.
+-- Which registers did the host read? Has the tile in NoC 0 coordinates, the address, the names of the words and the
+-- time between reads that was asked for.
 CREATE TABLE sources AS
 SELECT session, s.pid, s.chip, s.id AS source, s."group" AS kind, s.x, s.y, s.noc, s.channel, s.queue, s.bank, s.address, s.words, r.period_ns
 FROM (FROM definitions WHERE kind = 'source') s JOIN chips USING (pid, opening, chip)
 JOIN (FROM definitions WHERE kind = 'reading') r ON r.pid = s.pid AND r.opening = s.opening AND r.chip = s.chip AND r."group" = s."group";
-COMMENT ON TABLE sources IS
-'Which registers did the host read?
-Has the tile in NoC 0 coordinates, the address, the names of the words and the time between reads that was asked for.';
 
+-- What did each register word say? Raw words. The chip sampled each at some moment between before_ns and after_ns.
 CREATE TABLE readings AS
 SELECT session, s.chip, s.kind, source, s.words[first + i + 1] AS metric, before_ns::BIGINT AS before_ns, after_ns::BIGINT AS after_ns, value::BIGINT AS value
 FROM (
   SELECT pid, source, first, before_ns, after_ns, unnest(range(8)) AS i, unnest([word0, word1, word2, word3, word4, word5, word6, word7]) AS value
   FROM register_rows) r JOIN sources s USING (pid, source) WHERE first + i < len(s.words);
-COMMENT ON TABLE readings IS
-'What did each register word say?
-Raw words. The chip sampled each at some moment between before_ns and after_ns.';
 
 -- Counters wrap at 32 bits. The fastest tile moves 32 bytes a cycle, so after 4 s a counter may have wrapped unseen.
 CREATE TABLE flows AS
@@ -54,6 +51,7 @@ aiclk_mhz is about 14 MHz more than the cycle counter shows, so take the clock f
 throttler and faults are undecoded words that are 0 while nothing happens.';
 
 -- A window is a phase of a command, or else the command, or else the whole recording.
+-- Which parts of the recording do conditions and traffic report?
 CREATE VIEW windows AS
 WITH command AS (
   SELECT pid, start_ns, end_ns, text->>'variant' AS variant, (text->>'round')::INTEGER AS round FROM events WHERE name = 'tt-pilot.command' AND text LIKE '{%'),
@@ -63,18 +61,15 @@ parts AS (
   FROM phase p LEFT JOIN command c ON c.pid = p.pid AND p.start_ns BETWEEN c.start_ns AND c.end_ns
   UNION ALL SELECT variant, round, NULL, pid, start_ns, end_ns FROM command c WHERE NOT EXISTS (FROM phase p WHERE p.pid = c.pid AND p.start_ns BETWEEN c.start_ns AND c.end_ns))
 FROM parts UNION ALL SELECT NULL, NULL, 'recording', pid, min(time_ns), (SELECT max(after_ns) FROM readings) FROM chips WHERE NOT EXISTS (FROM parts) GROUP BY pid;
-COMMENT ON VIEW windows IS
-'Which parts of the recording do conditions and traffic report?';
 
 -- Steps count in full, from the start of the first one to the start of the last one. Work outside traces has no steps.
+-- How many trace replays did each chip start in a window? Counts from the first start to the last one. Without replays,
+-- steps is NULL and the span is the whole window.
 CREATE VIEW window_steps AS
 WITH n AS (
   SELECT w.*, c.session, c.chip, count(s.start_ns) - 1 AS steps, min(s.start_ns) AS first_ns, max(s.start_ns) AS last_ns
   FROM windows w JOIN chips c USING (pid) LEFT JOIN steps s ON s.session = c.session AND s.chip = c.chip AND s.start_ns BETWEEN w.from_ns AND w.to_ns GROUP BY ALL)
 SELECT * REPLACE (if(steps > 0, steps, NULL) AS steps, if(steps > 0, first_ns, from_ns) AS first_ns, if(steps > 0, last_ns, to_ns) AS last_ns) FROM n;
-COMMENT ON VIEW window_steps IS
-'How many trace replays did each chip start in a window?
-Counts from the first start to the last one. Without replays, steps is NULL and the span is the whole window.';
 
 CREATE VIEW conditions AS
 WITH r AS (
