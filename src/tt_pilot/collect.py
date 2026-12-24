@@ -69,7 +69,8 @@ class Collector:
             self._copy_rows(path, final=final)
         for path in self.spool.glob("*/*.jsonl"):
             self._copy_lines(path)
-        if (now := time.monotonic_ns()) - self._sampled >= SAMPLE_NS:
+        # A flight that ends between two samples needs one, too, because the views read the file.
+        if (now := time.monotonic_ns()) - self._sampled >= SAMPLE_NS or final:
             self._sampled = now
             self._sample_memory(now)
             self._keep_limit()

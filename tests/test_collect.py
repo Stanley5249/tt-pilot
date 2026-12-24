@@ -360,6 +360,18 @@ def test_each_flight_of_a_worker_gets_its_own_rows(process: Process, tmp_path: P
     assert duckdb.execute(events).fetchall() == [(1,)]
 
 
+def test_a_flight_between_two_memory_samples_can_be_read(process: Process, tmp_path: Path) -> None:
+    worker = Recording(tmp_path / "worker", "worker", disk_mb=0)
+    worker.path.mkdir()
+    process.open_chip()
+    collector = Collector(worker, process.path.parent)
+    for _ in range(2):  # within the second that one sample covers
+        flight = new_flight()
+        collector.hand_over(flight)
+        db = open_evidence(Recording.load(flight.path / "run.json"))
+        assert rows(db, "SELECT count(*) FROM events WHERE name = 'process'") != [(0,)]
+
+
 def test_a_new_worker_starts_for_another_recorder_level(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setenv("TT_PILOT_RECORD", "1")
