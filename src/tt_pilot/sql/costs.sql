@@ -45,15 +45,6 @@ COMMENT ON MACRO TABLE slow_steps IS
 Late is more than factor (1.25) times the usual period of the trace. The columns tell apart a slow step, other ops such
 as a prefill, and an idle chip.';
 
-CREATE MACRO step_diff(of_replay, on_chip := 0) AS TABLE
-WITH o AS (FROM ops WHERE chip = on_chip AND replay = of_replay AND session = (SELECT max(session) FROM ops WHERE chip = on_chip AND replay = of_replay))
-SELECT round((o.start_ns - min(o.start_ns) OVER ()) / 1e3, 1) AS at_us, o.program, o.label, o.scope, round(o.own_ns / 1e3, 1) AS us, round(o.idle_before_ns / 1e3, 1) AS idle_before_us,
-  round(t.us, 1) AS usual_us, round(t.idle_before_us, 1) AS usual_idle_before_us, round((o.own_ns + o.idle_before_ns) / 1e3 - t.us - t.idle_before_us, 1) AS extra_us, o.limited_by
-FROM o LEFT JOIN step_ops(on_chip := on_chip, of_trace := (SELECT max(trace) FROM o)) t USING (program) ORDER BY o.start_ns;
-COMMENT ON MACRO TABLE step_diff IS
-'Which ops of one step took longer than usual?
-Give the replay, such as step_diff(1234, on_chip := 1). It includes the ops that ran before the next step.';
-
 CREATE MACRO group_name(per, label, outputs, scope, program) AS
   CASE per WHEN 'label' THEN label WHEN 'scope' THEN coalesce(scope, '') WHEN 'program' THEN program || ' ' || label
     ELSE concat_ws(' ', label, outputs) END;
@@ -117,27 +108,6 @@ COMMENT ON MACRO TABLE bounds IS
 'Can a step reach a target?
 least_us is the step with no gaps and with every op at its math or at the best read rate.';
 
--- Each chip counts from its own start of the step, so the error between their clocks does not matter. One chip starts
--- later, and the averages of a sample drift apart over a step, so an op is compared with the 20 ops around it.
-CREATE MACRO both_chips(of_trace := NULL) AS TABLE
-WITH pairs AS (
-  SELECT a.*, b.run_us AS run_us_1, b.read_gbps AS read_gbps_1, b.limited_by AS limited_by_1, b.at_us - a.at_us AS later, 
-    median(later) OVER (ORDER BY a.at_us ROWS BETWEEN 10 PRECEDING AND 10 FOLLOWING) AS usual
-  FROM step_ops(on_chip := 0, of_trace := busiest(0, of_trace)) a JOIN step_ops(on_chip := 1, of_trace := busiest(0, of_trace)) b USING (program))
-SELECT round(at_us, 1) AS at_us, program, label, scope, round(run_us, 1) AS run_us, round(run_us_1, 1) AS run_us_1,
-  round(later - usual, 1) AS starts_later_us, round(later - usual + run_us_1 - run_us, 1) AS ends_later_us,
-  round(read_gbps, 1) AS read_gbps, round(read_gbps_1, 1) AS read_gbps_1, limited_by, limited_by_1
-FROM pairs ORDER BY at_us;
-COMMENT ON MACRO TABLE both_chips IS
-'Which ops does one chip end later than the other?
-ends_later_us compares an op of chip 1 with the ops around it. The other chip waits for it at the next exchange.';
-
-CREATE MACRO gaps(on_chip := 0, of_trace := NULL) AS TABLE
-SELECT o.program, o.label, lag(o.label) OVER (ORDER BY o.program) AS after, round(o.idle_before_us, 1) AS idle_before_us, o.sent_bytes, o.outputs, o.scope
-FROM step_ops(on_chip := on_chip, of_trace := of_trace) o ORDER BY o.idle_before_us DESC;
-COMMENT ON MACRO TABLE gaps IS
-'Where is a chip idle between ops, and what did the dispatcher have to send there?';
-
 CREATE MACRO op_cores(of_program, on_chip := 0) AS TABLE
 WITH c AS (SELECT *, start - min(start) OVER (PARTITION BY pid, opening, replay, segment) AS late FROM cores WHERE program = of_program AND chip = on_chip)
 SELECT x, y, count(*) AS samples, round(avg(late)) AS start, round(avg(cycles)) AS cycles, round(avg(late + cycles)) AS "end",
@@ -162,14 +132,3 @@ FROM spread GROUP BY what, mark ORDER BY what, mark;
 COMMENT ON MACRO TABLE marks IS
 'How long did the marked parts of a kernel take?
 FLIGHT_SPAN and FLIGHT_POINT set the marks at level 2. Has the least, mean and most of the cores, averaged over ops.';
-
-CREATE MACRO span_ops(of_span, on_chip := 0) AS TABLE
-SELECT o.label, o.outputs, count(*) AS n, count(DISTINCT s.start_ns) AS spans, round(sum(o.own_ns) / 1e3, 1) AS us, round(sum(o.idle_before_ns) / 1e3, 1) AS idle_before_us,
-  mode(o.limited_by) AS limited_by, round(avg(o.cores)) AS cores
-FROM ops o JOIN calls c USING (pid, program)
-ASOF JOIN (FROM events WHERE name = of_span) s ON s.pid = c.pid AND s.thread = c.thread AND s.start_ns <= c.start_ns
-WHERE o.trace IS NULL AND c.start_ns <= s.end_ns AND o.chip = on_chip GROUP BY ALL ORDER BY us DESC;
-COMMENT ON MACRO TABLE span_ops IS
-'Which ops ran outside traces during one kind of host span?
-Give the name of the span, such as span_ops(''model.execute'').';
-

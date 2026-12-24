@@ -102,16 +102,6 @@ COMMENT ON VIEW host IS
 'Which host spans take the time?
 An outer span includes its inner ones.';
 
-CREATE VIEW builds AS
-WITH built AS (
-  SELECT c.pid, c.program, sum(b.end_ns - b.start_ns) AS ns FROM (FROM events WHERE name = 'op.build') b
-  ASOF JOIN calls c ON c.pid = b.pid AND c.thread = b.thread AND c.start_ns <= b.start_ns GROUP BY ALL)
-SELECT p.label, p.inputs, p.outputs, count(*) AS misses, round(sum(ns) / 1e6, 1) AS build_ms
-FROM calls c JOIN programs p USING (pid, number) LEFT JOIN built USING (pid, program)
-WHERE NOT cache_hit GROUP BY ALL ORDER BY build_ms DESC NULLS LAST;
-COMMENT ON VIEW builds IS
-'Which ops missed the program cache?';
-
 -- A server is ready when its warmup ends, or else when it replays its first trace. A warm worker starts each command
 -- with the chips open. Parts overlap, such as builds during warmup, so `busy_s` counts each moment of a part once and
 -- the parts do not add up. `other` is the time in none of them, such as Python and host work. A part is NULL when the

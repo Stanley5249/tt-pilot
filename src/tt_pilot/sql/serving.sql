@@ -2,16 +2,6 @@
 -- What a serving engine did
 -- ---------------------------------------------------------------------------------------------------------------
 
--- docs/usage.md describes these events, so any server can record them. Each model.execute lists `slot:start-end` per
--- row, with `d` after a decode row.
-CREATE VIEW engine AS
-SELECT CASE WHEN c = 0 THEN 'decode' WHEN b = 0 THEN 'prefill' ELSE 'prefill + decode' END AS kind, count(*) AS n, round(avg(b), 1) AS decode_rows,
-  round(avg(d)) AS prefill_tokens, round(median(period) / 1e6, 2) AS median_ms, round(quantile_cont(period, 0.95) / 1e6, 2) AS p95_ms, round(sum(period) / 1e9, 2) AS total_s
-FROM (SELECT *, lead(start_ns) OVER (PARTITION BY pid ORDER BY start_ns) - start_ns AS period FROM events WHERE name = 'model.execute')
-GROUP BY kind ORDER BY total_s DESC;
-COMMENT ON VIEW engine IS
-'What kinds of steps did a serving engine run, and how long is it from each to the next?';
-
 CREATE VIEW tokens AS
 WITH part AS (
   SELECT e.pid, e.a AS step, e.start_ns, e.d AS prefill, unnest(regexp_extract_all(e.text, '\d+:\d+-\d+d?')) AS item
@@ -117,16 +107,5 @@ FROM part p LEFT JOIN engine_steps e USING (pid, step) LEFT JOIN step_work w USI
 COMMENT ON VIEW request_steps IS
 'Which steps and device work did a request wait for?
 One step can produce several tokens. Count wait_ms once per request and step, even when several chips or replays appear.
-A step also works for other requests. step_diff(REPLAY) has all ops of a replay. For the slowest request:
+A step also works for other requests. ops WHERE replay = REPLAY has all ops of a replay. For the slowest request:
 request_steps WHERE request = (SELECT arg_max(request, ttft_ms) FROM requests) ORDER BY wait_ms DESC NULLS LAST';
-
-CREATE VIEW serving AS
-SELECT count(*) AS requests, count_if(finished) AS finished, sum(output) AS output_tokens, sum(prompt) AS prompt_tokens,
-  round(100 * sum(cached) / sum(prompt), 1) AS cached_pct, round(1e3 * sum(output) / sum(queue_ms + prefill_ms + decode_ms), 1) AS request_tokens_per_s,
-  round(1e3 * (sum(output) - count(decode_ms)) / sum(decode_ms), 1) AS decode_tokens_per_s, round(median(ttft_ms)) AS ttft_p50_ms, round(quantile_cont(ttft_ms, 0.95)) AS ttft_p95_ms,
-  round(median(token_ms), 2) AS token_p50_ms, round(100 * sum(stalled_by_prefill_ms) / sum(decode_ms), 1) AS stalled_by_prefill_pct
-FROM requests;
-COMMENT ON VIEW serving IS
-'How fast was the server over all requests?
-Both token rates are per request, not for the server.';
-

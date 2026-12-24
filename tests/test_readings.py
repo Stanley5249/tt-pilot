@@ -64,26 +64,6 @@ def test_counters_wrap_once_but_never_guess(process: Process) -> None:
     ]
 
 
-@pytest.mark.parametrize(
-    ("moment", "state", "values"),
-    [
-        (50 * MS, "covered", (5, 7)),
-        (300 * MS, "gap: the next reading came late", (7, 9)),
-        (700 * MS, "gap: no reading on both sides", (None, None)),
-    ],
-)
-def test_a_moment_has_readings_around_it_or_a_gap(
-    process: Process, moment: int, state: str, values: tuple[int | None, int | None]
-) -> None:
-    workload(process, step(1, 10 * MS, 500))
-    process.source(0, "eth", ("sent",), 100 * MS, channel=8, queue=0)
-    for at, value in ((0, 5), (100, 7), (600, 9)):
-        process.read_block(0, at * MS, [value])
-    assert ask(process, f"SELECT state, value, next_value FROM readings_at({moment})") == [
-        (state, *values)
-    ]
-
-
 def test_traffic_counts_whole_steps_and_intervals(process: Process) -> None:
     workload(process, *(step(n, n * 10 * MS, 5 * MS) for n in range(1, 12)))
     for bank in (0, 1):

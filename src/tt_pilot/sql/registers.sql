@@ -53,20 +53,6 @@ It writes a new block about every 100 ms. When marker_at is not 0 the block has 
 aiclk_mhz is about 14 MHz more than the cycle counter shows, so take the clock from conditions or ops.
 throttler and faults are undecoded words that are 0 while nothing happens.';
 
-CREATE MACRO readings_at(ns) AS TABLE
-WITH spans AS (
-  SELECT DISTINCT session, chip, kind, source, before_ns, after_ns, lead(before_ns) OVER w AS next_before, lead(after_ns) OVER w AS next_after
-  FROM (SELECT DISTINCT session, chip, kind, source, before_ns, after_ns FROM readings) WINDOW w AS (PARTITION BY session, source ORDER BY before_ns)),
-covering AS (FROM spans WHERE before_ns <= ns AND next_after > ns)
-SELECT s.chip, s.kind, s.x, s.y, s.noc, s.channel, s.queue, s.bank, r.metric, c.before_ns, c.next_after AS after_ns,
-  CASE WHEN c.source IS NULL THEN 'gap: no reading on both sides' WHEN c.next_before - c.after_ns > 2 * s.period_ns THEN 'gap: the next reading came late' ELSE 'covered' END AS state,
-  r.value, n.value AS next_value
-FROM sources s LEFT JOIN covering c USING (session, source) LEFT JOIN readings r ON r.session = c.session AND r.source = c.source AND r.before_ns = c.before_ns
-LEFT JOIN readings n ON n.session = c.session AND n.source = c.source AND n.before_ns = c.next_before AND n.metric = r.metric ORDER BY ALL;
-COMMENT ON MACRO TABLE readings_at IS
-'What did the registers say around one moment, or is there a gap?
-Give the host time in ns, such as readings_at(437553508021714).';
-
 -- A window is a phase of a command, or else the command, or else the whole recording.
 CREATE VIEW windows AS
 WITH command AS (
@@ -127,4 +113,3 @@ COMMENT ON VIEW traffic IS
 Rates and bank or link comparisons are NULL if any included interval has an unknown byte count.
 Covers whole intervals only, covered_ms of the window. mb_per_step is NULL without replays.
 It cannot say which op moved the bytes, because an interval holds many ops.';
-

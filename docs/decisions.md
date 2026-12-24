@@ -166,7 +166,7 @@ Level 2 times how long the two data movement kernels of each op wait for buffers
 
 Both levels now do their work in the firmware of one processor, after the core has reported an op as done. Level 1 adds one store to the BRISC kernel. Level 2 adds a few instructions to the two data movement kernels and none to the compute kernels. We dropped the times of single RISCs and of NoC waits, because the rest of a kernel's time gives the second. A decode step of Gemma 4 now costs 0.13% more at level 1 and 0.5% at level 2. Level 1 stays the default, because a model with larger kernels can still cross the limit of the ring.
 
-`trace.launch` records how many bytes each op makes the dispatcher send, so `gaps()` shows this problem for any model.
+`trace.launch` records how many bytes each op makes the dispatcher send, so `step_ops() ORDER BY idle_before_us DESC` shows this problem for any model.
 
 ## Keep the newest records when the disk is full
 

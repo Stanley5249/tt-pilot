@@ -356,7 +356,7 @@ SQL
 | ---------------------------------------- | ----------------------------------------------------- |
 | `health`                                 | Can this recording be trusted?                        |
 | `summary`, then `costs()`                | Which ops make a step slow?                           |
-| `slow_steps()`, then `step_diff(REPLAY)` | Why was one step slower than the others?              |
+| `slow_steps()`                           | Why was one step slower than the others?              |
 | `requests`, then `request_steps`         | [Why was a request slow](#follow-a-slow-request)?     |
 | `startup`                                | [Why did the start take long](#inspect-startup)?      |
 | `conditions`, `traffic`                  | [Did the chips run alike](#read-the-chips-registers)? |
@@ -489,7 +489,7 @@ Every event has a name, a thread, a start, up to four numbers `a` to `d` and a t
 | `scope` | span |  | name |
 | `process` | instant | process, resident bytes, CPU time in ns, free host bytes |  |
 
-`requests`, `tokens`, `engine` and `serving` read these events of a serving engine. Any server can write them:
+`requests`, `tokens` and `engine_steps` read these events of a serving engine. Any server can write them:
 
 | Name | Kind | a, b, c, d | Text |
 | --- | --- | --- | --- |

@@ -223,9 +223,7 @@ def test_the_command_line_answers_in_json(
         "costs()",
         "costs(per := 'label')",
         "bounds()",
-        "gaps()",
         "op_cores(1)",
-        "span_ops('x')",
         "step_ops()",
     ]
     for query in (*views, *macros, "SELECT 1 AS x"):

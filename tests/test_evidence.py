@@ -147,15 +147,6 @@ def test_coverage_names_the_chip_and_cores_that_lost_records(process: Process) -
     assert rows(db, bad) == [("chip1_unreadable_s",), ("chip0_lost_pct",), ("chip0_invalid",)]
 
 
-def test_one_step_is_compared_with_the_usual_one(process: Process) -> None:
-    usual = [step(replay, 10_000 * replay, 500, 500) for replay in range(1, 10)]
-    workload(process, *usual, step(10, 100_000, 500, 2500))
-    assert ask(process, "SELECT program, us, usual_us, extra_us FROM step_diff(10)") == [
-        (1, 0.5, 0.5, 0.0),
-        (2, 2.5, 0.7, 1.8),
-    ]
-
-
 def test_both_chips_have_steps_of_their_own(process: Process) -> None:
     workload(process, [Op(1, 10_000, 500)])
     process.open_chip(1)
@@ -273,12 +264,11 @@ def test_the_timeline_shows_when_a_chip_waited_for_the_host(process: Process) ->
     assert ask(process, wait) == [(0, 0)]
 
 
-def test_gaps_name_what_the_dispatcher_sent(process: Process) -> None:
+def test_a_late_op_shows_what_the_dispatcher_sent(process: Process) -> None:
     process.event("trace.launch", 3, args=(2, 40_960))
     workload(process, step(1, 10_000, 500, 500, gap=5000))
-    assert ask(process, "SELECT label, after, idle_before_us, sent_bytes FROM gaps() LIMIT 1") == [
-        ("Op2", "Op1", 5.0, 40_960)
-    ]
+    late = "SELECT label, idle_before_us, sent_bytes FROM step_ops() ORDER BY idle_before_us DESC LIMIT 1"
+    assert ask(process, late) == [("Op2", 5.0, 40_960)]
 
 
 def test_marks_spread_over_the_cores_that_set_them(process: Process) -> None:
@@ -319,18 +309,6 @@ def test_perfetto_holds_what_overlaps_the_window(process: Process) -> None:
     assert ("replays", 1) in rows(db, shown.format("track"))
 
 
-def test_span_selects_the_ops_it_sent(process: Process) -> None:
-    process.open_chip()
-    for program in (1, 2, 3):
-        process.capture(program, f"Eager{program}", trace=None, at=100 + program * 10)
-    process.event("model.execute", 105, 125)
-    process.ops([Op(p, start=5000 * p, cycles=500, replay=0) for p in (1, 2, 3)])
-    assert ask(process, "SELECT label FROM span_ops('model.execute') ORDER BY 1") == [
-        ("Eager1",),
-        ("Eager2",),
-    ]
-
-
 def test_bounds_take_the_math_and_the_best_read_rate(process: Process) -> None:
     slow = Op(1, start=10_000, cycles=10_000, fpu=8000)
     idle = Op(2, start=21_000, cycles=10_000, fpu=1000)
@@ -365,11 +343,6 @@ def test_follows_a_request_through_the_engine(process: Process) -> None:
     columns = "cached, prefilled, output, queue_ms, ttft_ms, token_ms, worst_token_ms, stalled_by_prefill_ms, finished"
     assert rows(db, f"SELECT {columns} FROM requests") == [
         (40, 60, 4, 1.0, 11.0, 10.0, 40.0, 30.0, True)
-    ]
-    assert rows(db, "SELECT kind, n FROM engine ORDER BY ALL") == [
-        ("decode", 2),
-        ("prefill", 1),
-        ("prefill + decode", 1),
     ]
 
 
@@ -442,12 +415,6 @@ def test_counts_the_drafts_that_a_model_keeps(process: Process) -> None:
     db = open_evidence(collect(process))
     assert rows(db, "FROM drafts") == [(1, 2, 2, 1, 50.0), (2, 2, 1, 1, 100.0), (3, 1, 1, 0, 0.0)]
     assert rows(db, "SELECT output FROM requests") == [(1 + 3 + 1 + 1,)]
-
-
-def test_puts_both_chips_side_by_side(process: Process) -> None:
-    workload(process, *(step(i, 10_000 * i, 500, 500) for i in range(1, 9)))
-    db = open_evidence(collect(process))
-    assert rows(db, "SELECT count(*) FROM both_chips()") == [(0,)]
 
 
 def test_compare_shows_the_spread_of_a_side_beside_the_change(tmp_path: Path) -> None:
@@ -808,9 +775,6 @@ def test_every_column_has_a_meaning(process: Process) -> None:
         "op_cores": "1",
         "packets": "'drawn'",
         "perfetto": "0, 1",
-        "readings_at": "0",
-        "span_ops": "'model.execute'",
-        "step_diff": "1",
     }
     used = {
         (str(name), str(column[0]))
