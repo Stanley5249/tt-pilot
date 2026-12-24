@@ -157,7 +157,7 @@ A benchmark runs one trace again and again, and `Ops` shows nothing unusual.
 ### A step that is slower than its math
 
 1. Two versions of a model have the same `total_ms` in `Ops`, but `Replays` shows 0.90 ms and 0.94 ms.
-2. `median_idle_before_us` of one op is 0.46 in the fast version and more than 2 in the slow one. The chip waits before the op starts.
+2. In `Layers`, `median_idle_before_us` of a layer grows from 2.7 to 6.3, and `mean_us` stays the same. The chip waits before the ops start.
 3. `tt-pilot query 42 "gaps()"` lists what the dispatcher had to send in that time. Here it was a kernel of 32 KB, which did not fit beside the others and was sent in every step.
 
 ## What to trust
