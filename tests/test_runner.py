@@ -602,7 +602,7 @@ def test_a_hang_report_says_which_chips_answered(
     """A stand-in for tt-triage that stops while a remote chip does not answer."""
     packages = tmp_path / "packages"
     files = {
-        "triage/__init__.py": "",
+        "triage/requirements.txt": "tt-umd==0.9.12\n",
         "triage/triage.py": f"""
 import sys, tt_umd
 assert "--run=check_noc_status" in sys.argv

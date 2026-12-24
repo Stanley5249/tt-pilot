@@ -31,12 +31,13 @@ tt-pilot has its own environment, and the workload has another one with TTNN.
 
 | Process | Python | Packages |
 | --- | --- | --- |
-| Command line, collector, page server and tt-triage | tt-pilot's | duckdb, numpy and the dependencies of tt-triage |
+| Command line, collector and page server | tt-pilot's | duckdb and numpy |
 | Worker, and the benchmark in it | The first `python` on `PATH` | The workload's |
+| tt-triage | tt-pilot's, through `uv run` | Those of the `requirements.txt` beside tt-triage |
 
 The worker imports the `tt_pilot` package from tt-pilot's environment and nothing else from there. What it imports from `tt_pilot` may need only the standard library, ttnn and torch. A package of ours in the worker could hide that the workload lacks it.
 
-tt-triage must match the TTNN that hangs. The hang report finds it through the memory map of the process that has the card open, so it also works for a server that `record` started through another command.
+tt-triage must match the TTNN that hangs, and it refuses other versions of its packages than it asks for. So tt-pilot cannot bring them. The hang report finds it through the memory map of the process that has the card open, so it also works for a server that `record` started through another command.
 
 ## What survives between commands?
 

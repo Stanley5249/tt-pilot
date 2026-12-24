@@ -6,14 +6,8 @@ readme = "README.md"
 license = "MIT OR Apache-2.0"
 license-files = ["LICENSE-APACHE", "LICENSE-MIT"]
 requires-python = ">=3.12"
-# The workload brings its own ttnn and torch. numpy 1.26 is what the ttnn wheel allows.
-dependencies = [
-  "duckdb>=2.0.1,<3",
-  "numpy>=1.26,<3",
-  "pycapnp>=2.0.0,<3",
-  "tt-exalens>=0.4.1,<0.5",
-  "tt-umd>=0.9.12,<0.10",
-]
+# The workload brings its own ttnn and torch, and tt-triage its own packages through uv.
+dependencies = ["duckdb>=2.0.1,<3", "numpy>=1.26,<3"]
 
 [project.scripts]
 tt-pilot = "tt_pilot.cli:main"

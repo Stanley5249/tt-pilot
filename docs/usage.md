@@ -180,7 +180,7 @@ Give each case a unique name and use the same inputs and step count across varia
 
   Run tt-triage only when you are ready to stop the workload. On Wormhole and Blackhole, [some checks halt cores and leave them halted](https://github.com/tenstorrent/tt-metal/blob/v0.83.0/tools/triage/tt-triage.md#scripts-that-change-device-state). Even a passing `check_noc_status` can prevent the mesh from closing. Wait for the process to exit before resetting the card.
 
-  tt-triage comes from the TTNN of the program that hangs, and its dependencies come with tt-pilot. When a remote chip does not answer, tt-pilot runs tt-triage again for the chips on PCIe alone. The report lists the chips that answered and does not guess why the other one is silent.
+  tt-triage comes from the TTNN of the program that hangs. tt-pilot runs it with `uv` and the package versions that this TTNN asks for, so the first report may download them. When a remote chip does not answer, tt-pilot runs tt-triage again for the chips on PCIe alone. The report lists the chips that answered and does not guess why the other one is silent.
 
 - **Failures.** After a crash or a hang, the next command resets the card and starts a new process, which takes about 14 s. A command that hangs on the host ends after `--timeout` and 10 s more. Without a timeout, the next client ends a process that has not answered for 5 minutes.
 

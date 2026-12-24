@@ -261,10 +261,14 @@ def triage(folder: Path) -> tuple[dict[str, list[dict[str, str]]], str]:
     script = str(ttnn.with_name("triage") / "triage.py")
     if not Path(script).is_file():
         return {}, "this TTNN has no tt-triage"
+    # tt-triage refuses other versions than those beside it, and each TTNN may ask for others.
+    needs = str(Path(script).with_name("requirements.txt"))
+    uv = ["uv", "run", "--quiet", "--no-project", "--isolated", "--with-requirements", needs]
+    # -E: the variables of the workload are for its own Python.
+    python = [*uv, "--python", sys.executable, "python", "-E", "-W", "ignore"]
     problem = ""
     for name, start in (("triage", [script]), ("triage-local", ["-c", LOCAL, script])):
-        # -E: the variables of the workload are for its own Python.
-        text, error = _attempt([sys.executable, "-E", "-W", "ignore", *start], folder / name)
+        text, error = _attempt([*python, *start], folder / name)
         if "dump_callstacks" in (tables := _sections(text)):
             return tables, problem and f"{problem}. Only the chips on PCIe were read"
         if "Inspector unavailable" in error:
