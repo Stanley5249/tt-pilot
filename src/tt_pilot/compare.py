@@ -24,7 +24,7 @@ from typing import Any, Self
 
 from tt_pilot import decide
 from tt_pilot.client import LATE, Ran
-from tt_pilot.variants import EditError, Variant, make
+from tt_pilot.variants import EditError, Variant, make, snapshot
 from tt_pilot.worker import ROUND, VARIANT
 
 # environment, log and time limit in seconds -> how the command ended
@@ -128,24 +128,23 @@ class Comparison:
         """
         self.tolerance = tolerance
         self.trim_percent = trim_percent
-        self.root, self.run, self.least = root, run, least
+        self.run, self.least = run, least
         self.folder = Path(tempfile.mkdtemp(prefix="tt-pilot-"))
-        self.base = self._make(Variant("base"))
+        self.base = Tried("base", snapshot(root, self.folder / "0"), "")
         self.tried: list[Tried] = []
         self.started = time.monotonic()
         self.history: list[dict[str, Any]] = []
         self.fixed, self.limit = limit, limit or FIRST_LIMIT
-
-    def _make(self, variant: Variant) -> Tried:
-        folder = self.folder / f"{len(list(self.folder.iterdir()))}"
-        return Tried(variant.name, folder, make(variant, self.root, folder))
 
     def go(self, variants: list[Variant], rounds: int) -> None:
         """Run the base before and after the variants of every round."""
         names = ["base", *(v.name for v in variants)]
         if len(set(names)) < len(names):
             raise EditError(f"every variant needs a name of its own, and not base: {names[1:]}")
-        self.tried = [self._make(v) for v in variants]
+        for index, variant in enumerate(variants, 1):
+            folder = self.folder / str(index)
+            diff = make(variant, self.base.folder, folder)
+            self.tried.append(Tried(variant.name, folder, diff))
         # The first run compiles and loads. On Qwen4, its steps then took 1% longer too.
         self._measure(self.base)
         self.base.cases.clear()
@@ -191,8 +190,8 @@ class Comparison:
         began = time.monotonic()
         ran = self.run(env | {ROUND: str(tried.rounds)}, log, self.limit)
         elapsed = round(time.monotonic() - began, 3)
-        worker, code = asdict(ran), ran.code
-        del worker["code"]
+        worker = asdict(ran)
+        code = worker.pop("code")
         tried.rounds += 1
 
         if code == LATE:

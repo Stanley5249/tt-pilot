@@ -19,7 +19,7 @@ from tt_pilot import cli, client, deadline, decide, hang, kernels
 from tt_pilot.compare import Case, Comparison
 from tt_pilot.cores import leave_step_core, step_core
 from tt_pilot.interpreter import Interpreter
-from tt_pilot.variants import EditError, Variant, grid, make
+from tt_pilot.variants import EditError, Variant, grid, make, snapshot
 
 # -- kernels ---------------------------------------------------------------------------
 
@@ -91,10 +91,13 @@ def test_the_difference_leaves_out_what_the_copy_leaves_out(checkout: Path, tmp_
     for cache in caches:
         cache.mkdir()
         (cache / "m.cpython-312.pyc").write_bytes(b"\0\1")
-    assert make(Variant("repeat"), checkout, tmp_path / "same") == ""
+    base = snapshot(checkout, tmp_path / "snapshot")
+    assert not (base / "src/tt_pilot").exists()
+    assert not list(base.rglob("*.pyc"))
+    assert make(Variant("repeat"), base, tmp_path / "same") == ""
 
     other = tree(tmp_path / "other", src__p__new_hpp="__pycache__\n")
-    diff = make(Variant("other", (str(other),)), checkout, tmp_path / "copy")
+    diff = make(Variant("other", (str(other),)), base, tmp_path / "copy")
     assert [x for x in diff.splitlines() if x.startswith("diff ")] == [
         "diff --git src/p/m.hpp src/p/m.hpp",
         "diff --git src/p/new.hpp src/p/new.hpp",
@@ -102,6 +105,18 @@ def test_the_difference_leaves_out_what_the_copy_leaves_out(checkout: Path, tmp_
     assert "deleted file mode" in diff
     assert "-depth = 3;" in diff
     assert "+__pycache__" in diff
+
+
+def test_variants_and_diffs_share_the_original_base(checkout: Path):
+    comparison = Comparison(checkout, fake_run, decide.Least("off"))
+    try:
+        (checkout / "src/p/m.hpp").write_text("depth = 6;\n")
+        comparison.go([Variant("deeper", ("m.hpp:depth = 3=>depth = 4",))], 1)
+        [tried] = comparison.tried
+        assert "-depth = 3;" in tried.diff
+        assert comparison.changes(tried)["x"].ms == 1
+    finally:
+        comparison.close()
 
 
 def test_a_patch_file_is_an_edit(checkout: Path, tmp_path: Path):

@@ -2,7 +2,6 @@
 
 import shutil
 import subprocess
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,13 +26,13 @@ def grid(edit: str, values: list[str]) -> list[Variant]:
     return [Variant(new.replace("{}", v), (edit.replace("{}", v),)) for v in values]
 
 
-def make(variant: Variant, root: Path, target: Path) -> str:
-    """Copy `root`/src to `target`/src, apply the edits and return the difference."""
-    _copy(root, target)
+def make(variant: Variant, base: Path, target: Path) -> str:
+    """Apply edits to a copy of the benchmark's base snapshot and return the diff."""
+    snapshot(base, target)
     for edit in variant.edits:
         if Path(edit).is_dir():
             shutil.rmtree(target / "src")
-            _copy(Path(edit), target)
+            snapshot(Path(edit), target)
         elif Path(edit).is_file():
             patch = Path(edit).resolve()
             done = _git("apply", "--whitespace=nowarn", str(patch), folder=target)
@@ -41,13 +40,11 @@ def make(variant: Variant, root: Path, target: Path) -> str:
                 raise EditError(f"{edit}: {done.stderr.strip()}")
         else:
             _replace(edit, target)
-    with tempfile.TemporaryDirectory() as folder:
-        # Compare two filtered copies, so files that `_copy` leaves out do not look deleted.
-        base = Path(folder)
-        _copy(root, base)
-        # `git diff` ends with 1 when the folders differ.
-        command = ("diff", "--no-index", "--no-color", "--no-prefix", str(base / "src"))
-        found = _git(*command, str(target / "src"), folder=target).stdout
+    command = ("diff", "--no-index", "--no-color", "--no-prefix", str(base / "src"))
+    diff = _git(*command, str(target / "src"), folder=target)
+    if diff.returncode > 1 or diff.returncode < 0:
+        raise EditError(diff.stderr.strip())
+    found = diff.stdout
     # Git drops the leading slash of a path. Without the folders, the paths start with `src`.
     for path in (target, base):
         found = found.replace(f"{path}/".removeprefix("/"), "")
@@ -58,10 +55,12 @@ def make(variant: Variant, root: Path, target: Path) -> str:
 TOOLS = ("tt_pilot",)
 
 
-def _copy(root: Path, target: Path) -> None:
+def snapshot(root: Path, target: Path) -> Path:
+    """Freeze the workload sources without the tools or stale bytecode."""
     # Old bytecode could win against a source that changed within the same second.
     old = shutil.ignore_patterns("__pycache__", *TOOLS)
     shutil.copytree(root / "src", target / "src", ignore=old)
+    return target
 
 
 def _git(*args: str, folder: Path) -> subprocess.CompletedProcess[str]:
