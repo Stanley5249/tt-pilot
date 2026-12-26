@@ -334,6 +334,7 @@ def test_each_flight_of_a_worker_gets_its_own_rows(process: Process, tmp_path: P
         claim(folder, last.path)
         process.event("crash", 30_000)
         worker.kill()
+        hand_over(folder, timeout=5, flight=last.path)
     assert collector.wait(timeout=20) == 0
     assert not folder.exists()
     assert not process.path.parent.exists()

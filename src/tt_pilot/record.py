@@ -90,7 +90,12 @@ def _finish(collector: Collector, exit_code: int | None) -> None:
             )
         else:
             finished.append(definitions.parent)
-    collector.finish(exit_code)
+    if collector.recording.kind == "worker":
+        # The client holds the worker directory lock while waiting for this handover.
+        # Only the client publishes the completed flight.
+        _hand_over(collector)
+    else:
+        collector.finish(exit_code)
     (collector.recording.path / "spool").unlink(missing_ok=True)
     for folder in finished:
         shutil.rmtree(folder)
@@ -116,7 +121,6 @@ def follow(recording: Recording, pid: int) -> None:
             collector.poll()
         time.sleep(POLL_SECONDS)
     _finish(collector, None)
-    _hand_over(collector)
     shutil.rmtree(recording.path)
 
 

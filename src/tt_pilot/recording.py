@@ -152,7 +152,7 @@ class Recording:
         self.ended_ns = time.monotonic_ns()
         self.exit_code = code
         with locked(self.path):
-            if self.kind != "worker" and (self.path / "records").is_dir():
+            if (self.path / "records").is_dir():
                 from tt_pilot.collect import compact
 
                 compact(self)
