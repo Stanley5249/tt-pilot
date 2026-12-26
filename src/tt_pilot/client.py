@@ -121,7 +121,8 @@ def ask(
     """Send one message now and return the answers. They stop early when the worker ends."""
     data = json.dumps(message).encode() + b"\n"
     sent = socket.send_fds(client, [data], files) if files else 0
-    client.sendall(data[sent:])
+    if sent < len(data):
+        client.sendall(data[sent:])
     return _answers(client)
 
 
