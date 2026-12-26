@@ -465,6 +465,35 @@ Compare `timeline.clock_error_ns` with the separation between events. Zero denot
 
 Check the view `unread` for gaps before treating missing work as idle time. Also check `health` for lost rows and `core_records.first_index` for missing prefixes. `unread` cannot identify every loss inside a stream.
 
+## Query local history
+
+`tt-pilot query history` lists recent commands, flights and SQL, including failures. History queries do not record themselves. Use the same SQL, stdin, `--columns` and `--json` options as for a flight.
+
+```sh
+tt-pilot query history --rows 20
+tt-pilot query history "select id, request, sql, error from history where kind='query' order by id desc limit 10"
+tt-pilot query history "select id, variant, benchmark, base_ms, change_ms, margin_ms, output, valid, faster_than_noise from comparisons"
+tt-pilot query history "select result_columns, result(id) from history where id=42"
+```
+
+Replace 42 with a query ID for the complete rows or a comparison flight ID for the benchmark reports, including edits and warmup. A command can issue several queries, including checks for lost records. Follow `command_id` within an invocation. Join a later query to a flight on `flight_started` and `flight`. For a copied flight, verify the original start time and command before linking it. The Git revision and tracked changes describe the checkout at invocation, including `--tree`. A dirty revision alone cannot reproduce the code.
+
+To repeat a read, open the same flight and pass the saved `sql` and decoded `parameters` to `execute`. Inspect SQL before running it because it can write files. A query that ran successfully can still use incomplete data. Check the flight's `health`, matching inputs and timing boundaries. In a comparison, `valid` checks reported output and run errors only. An unchecked output or missing noise estimate leaves the corresponding decision unknown. Cite the query and comparison IDs in your notes and say which hypothesis the evidence supports and why. Order alone cannot establish a cause.
+
+Python's `tt_pilot.evidence.open_recording()` records SQL automatically. For a separate DuckDB script in an environment with tt-pilot, wrap the connection:
+
+```python
+import duckdb
+from tt_pilot.history import Connection
+
+with Connection(duckdb.connect()) as db:
+    print(db.execute("select count(*) from read_parquet(?)", ["rounds.parquet"]).fetchall())
+```
+
+The wrapper reads the whole result once, even for `fetchone()` or `--rows 1`. This costs memory and makes `sql()` eager. A SQL script or `executemany` stores the final result that DuckDB returns. Results use JSON in column order. Values such as timestamps, decimals and blobs use their Python text form, so convert those parameters back to their original types before replay. A relation created by `table` or `read_parquet` records the source rows. Further operations on that relation, raw connections, other processes reading Parquet and other engines are outside the wrapper. No system monitor runs.
+
+History stays in `$XDG_STATE_HOME/tt-pilot/history/history.sqlite`, under `~/.local/state` by default. It survives flight expiry and has no automatic size limit. It includes arguments, SQL, parameters, results, paths and errors that can contain secrets. Keep the database private. After all writers stop, remove the history folder to clear it. A storage error prints a warning and leaves the original query outcome intact.
+
 ## Read the numbers
 
 - Host and device times share the host's monotonic clock, in nanoseconds. `clock_error_ns` bounds the error. Differences on one chip are much more exact than differences between chips or between a chip and the host.

@@ -31,6 +31,8 @@ The [program times](docs/usage.md#which-programs-changed) of the same runs show 
 
 The eight runs took 63 seconds, including the first one, which loads the model and warms up the worker. The table excludes that run. `compare` saves the [original benchmark reports](docs/usage.md#read-the-measurements) and leaves the performance decision to you.
 
+Use `tt-pilot query history` to [look up the SQL, results and comparison reports](docs/usage.md#query-local-history) saved on this machine. History can contain private data and stays after a flight expires.
+
 ## Install
 
 tt-pilot is one tool for all your projects, so install it once instead of adding it to each of them. It needs Linux and [uv](https://docs.astral.sh/uv/getting-started/installation/).
