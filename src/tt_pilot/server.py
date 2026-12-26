@@ -79,23 +79,14 @@ def ensure() -> str:
 def listed() -> Iterator[dict[str, Any]]:
     """Return what the list shows of each flight, the newest first."""
     for flight in history()[0]:
-        path = flight.path
-        yield {
-            "flight": int(path.name),
-            "started": flight.started_realtime_ns // 10**6,
+        row = flight.listing()
+        yield row | {
             "started_ns": flight.started_ns,
-            "seconds": (flight.ended_ns or time.monotonic_ns()) / 1e9 - flight.started_ns / 1e9,
-            "directory": flight.directory,
-            "project": flight.project,
-            "repository": flight.repository,
-            "command": flight.title,
             "title": flight.short_title,
-            "note": flight.note,
-            "status": flight.status,
             "result": flight.result,
             "moments": flight.moments,
-            "recorded": flight.status == "running" or (path / "records").is_dir(),
-            "hung": (path / "hang" / hang.REPORT).exists(),
+            "recorded": row["status"] == "running" or (flight.path / "records").is_dir(),
+            "hung": (flight.path / "hang" / hang.REPORT).exists(),
         }
 
 

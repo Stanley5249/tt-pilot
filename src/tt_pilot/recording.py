@@ -171,6 +171,25 @@ class Recording:
         common = Path(self.repository)
         return common.parent.name if common.name == ".git" else common.name.removesuffix(".git")
 
+    def listing(self) -> dict[str, Any]:
+        """The fields shared by the flight list and log."""
+        return {
+            "flight": int(self.path.name),
+            "started": self.started_realtime_ns // 10**6,
+            "project": self.project,
+            "seconds": (
+                (self.ended_ns if self.ended_ns is not None else time.monotonic_ns())
+                - self.started_ns
+            )
+            / 1e9,
+            "status": self.status,
+            "slowest": self.headline,
+            "note": self.note,
+            "command": self.title,
+            "directory": self.directory,
+            "repository": self.repository,
+        }
+
     @property
     def headline(self) -> str:
         """What to look at first."""

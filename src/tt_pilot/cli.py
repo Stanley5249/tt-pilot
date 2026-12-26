@@ -408,27 +408,13 @@ def _log(args: argparse.Namespace) -> int:
     rows: Rows = []
     items, other = history()
     for flight in items:
-        rows.append(
-            {
-                "flight": int(flight.path.name),
-                "started": time.strftime(
-                    "%m-%d %H:%M", time.localtime(flight.started_realtime_ns / 1e9)
-                ),
-                "project": flight.project,
-                **(
-                    {"repository": flight.repository, "directory": flight.directory}
-                    if args.json
-                    else {}
-                ),
-                "seconds": round((flight.ended_ns - flight.started_ns) / 1e9, 1)
-                if flight.ended_ns is not None
-                else None,
-                "status": flight.status,
-                "slowest": flight.headline,
-                "note": flight.note,
-                "command": flight.title if args.json else flight.short_title,
-            }
-        )
+        row = flight.listing()
+        row["started"] = time.strftime("%m-%d %H:%M", time.localtime(row["started"] / 1000))
+        row["seconds"] = round(row["seconds"], 1) if flight.ended_ns is not None else None
+        if not args.json:
+            del row["repository"], row["directory"]
+            row["command"] = flight.short_title
+        rows.append(row)
     show(rows, args)
     if other:
         client.say(f"{other} more flights are from another version")
