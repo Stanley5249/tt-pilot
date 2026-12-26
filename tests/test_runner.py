@@ -364,6 +364,16 @@ def test_compare_prints_what_it_could_not_compare(
     assert asked[-1] == {"depth = 4": range(1, 3)}
 
 
+def test_compare_shows_worker_diagnostics(checkout: Path, capsys: pytest.CaptureFixture[str]):
+    def died(_env: dict[str, str], _log: Path, _limit: float) -> client.Ran:
+        return client.Ran(70, "a program hung\nCB 5 full")
+
+    comparison = Comparison(checkout, died, decide.Least("off"))
+    comparison.go([], 1)
+    assert "CB 5 full" in capsys.readouterr().err
+    comparison.close()
+
+
 def test_a_benchmark_without_a_report_says_so(checkout: Path):
     def silent(_env: dict[str, str], log: Path, _limit: float) -> client.Ran:
         log.touch()
