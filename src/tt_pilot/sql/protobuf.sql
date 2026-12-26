@@ -5,15 +5,14 @@
 
 -- These build a message as text of hex digits, because DuckDB can join and measure text. A lambda takes its argument once,
 -- where a macro would copy the whole expression at each use.
+CREATE MACRO byte_hex(v) AS lpad(hex(v), 2, '0');
+
+-- Take seven bits at a time, low bits first. Bit 7 says another byte follows.
 CREATE MACRO varint(v) AS list_transform([v], lambda n: CASE
-  WHEN n < 1 << 7 THEN format('{:02x}', n)
-  WHEN n < 1 << 14 THEN format('{:02x}{:02x}', n & 127 | 128, n >> 7)
-  WHEN n < 1 << 21 THEN format('{:02x}{:02x}{:02x}', n & 127 | 128, (n >> 7) & 127 | 128, n >> 14)
-  WHEN n < 1 << 28 THEN format('{:02x}{:02x}{:02x}{:02x}', n & 127 | 128, (n >> 7) & 127 | 128, (n >> 14) & 127 | 128, n >> 21)
-  WHEN n < 1::BIGINT << 35 THEN format('{:02x}{:02x}{:02x}{:02x}{:02x}', n & 127 | 128, (n >> 7) & 127 | 128, (n >> 14) & 127 | 128, (n >> 21) & 127 | 128, n >> 28)
-  WHEN n < 1::BIGINT << 42 THEN format('{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}', n & 127 | 128, (n >> 7) & 127 | 128, (n >> 14) & 127 | 128, (n >> 21) & 127 | 128, (n >> 28) & 127 | 128, n >> 35)
-  WHEN n < 1::BIGINT << 49 THEN format('{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}', n & 127 | 128, (n >> 7) & 127 | 128, (n >> 14) & 127 | 128, (n >> 21) & 127 | 128, (n >> 28) & 127 | 128, (n >> 35) & 127 | 128, n >> 42)
-  WHEN n IS NOT NULL THEN error('a number of a trace is above 2^49') END)[1];
+  WHEN n >= 1::BIGINT << 49 THEN error('a number of a trace is above 2^49')
+  WHEN n < 128 THEN byte_hex(n)
+  ELSE array_to_string(list_transform(range(0, len(bin(n)), 7), lambda shift:
+    byte_hex((n >> shift) & 127 | if((n >> shift) >= 128, 128, 0))), '') END)[1];
 
 CREATE MACRO number_field(field, v) AS varint(field * 8) || varint(v);
 CREATE MACRO message_field(field, hexes) AS list_transform([hexes], lambda x: varint(field * 8 + 2) || varint(length(x) // 2) || x)[1];
@@ -21,7 +20,7 @@ CREATE MACRO text_field(field, v) AS message_field(field, hex(encode(v)));
 
 -- Eight bytes, the least one first.
 CREATE MACRO fixed_field(field, v) AS varint(field * 8 + 1) || list_transform([v], lambda b:
-  format('{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}', b & 255, (b >> 8) & 255, (b >> 16) & 255, (b >> 24) & 255, (b >> 32) & 255, (b >> 40) & 255, (b >> 48) & 255, (b >> 56) & 255))[1];
+  array_to_string(list_transform(range(0, 64, 8), lambda shift: byte_hex((b >> shift) & 255)), ''))[1];
 -- The bits of a number from 0: its exponent, and what it has beyond that power of two.
 CREATE MACRO double_field(field, v) AS fixed_field(field, list_transform([v], lambda x:
   if(x <= 0, 0, (floor(log2(x))::BIGINT + 1023) * (1::BIGINT << 52) + ((x / pow(2, floor(log2(x))) - 1) * pow(2, 52))::BIGINT))[1]);
