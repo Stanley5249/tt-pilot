@@ -56,9 +56,9 @@ def expire() -> None:
         with contextlib.suppress(LookupError, OSError):  # another version may have written it
             if Recording.load(path / "run.json").status == "running":
                 continue
-        # Opening a flight writes its cache, so the folder changes.
-        if path.exists() and path.stat().st_mtime < oldest:
-            shutil.rmtree(path, ignore_errors=True)
+        with contextlib.suppress(FileNotFoundError, BlockingIOError), locked(path, wait=False):
+            if path.stat().st_mtime < oldest:
+                shutil.rmtree(path, ignore_errors=True)
 
 
 @dataclass
@@ -146,6 +146,11 @@ class Recording:
         temporary = self.path / "run.json.tmp"
         temporary.write_text(json.dumps(content, indent=2) + "\n", newline="\n")
         temporary.replace(self.path / "run.json")
+
+    def accessed(self) -> None:
+        """Renew retention on analysis, including cache hits. Leave external copies alone."""
+        if self.path.parent == state() / "flights":
+            os.utime(self.path)
 
     @property
     def project(self) -> str:

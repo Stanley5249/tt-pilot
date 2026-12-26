@@ -67,6 +67,7 @@ def trace(
                 metadata.write_text(json.dumps(asdict(exported)), newline="\n")
                 output.replace(file)
                 metadata.replace(about)
+        recording.accessed()
         return file, Exported(**json.loads(about.read_text()))
 
 

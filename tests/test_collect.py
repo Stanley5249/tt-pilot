@@ -483,3 +483,17 @@ def test_concurrent_first_queries(process: Process):
 
     with ThreadPoolExecutor(3) as pool:
         assert list(pool.map(query, range(3))) == [[(1,)]] * 3
+
+
+def test_cached_query_renews_flight_but_listing_does_not(process: Process):
+    flight = collect(process)
+    open_evidence(flight).close()
+    new_flight()
+    os.utime(flight.path, (0, 0))
+    open_evidence(flight).close()
+    expire()
+    assert flight.path.exists()
+    os.utime(flight.path, (0, 0))
+    main(["log", "--json"])
+    expire()
+    assert not flight.path.exists()

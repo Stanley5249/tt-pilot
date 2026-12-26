@@ -42,7 +42,9 @@ def open_recording(name: str = "latest") -> duckdb.DuckDBPyConnection:
 def open_evidence(recording: Recording) -> duckdb.DuckDBPyConnection:
     """Open what ``recording`` holds, or holds so far."""
     with locked(recording.path):
-        return open_locked(recording)
+        db = open_locked(recording)
+        recording.accessed()
+        return db
 
 
 def open_locked(recording: Recording) -> duckdb.DuckDBPyConnection:
