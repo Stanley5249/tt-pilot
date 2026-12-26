@@ -93,16 +93,11 @@ measured AS (
   SELECT r.session, r.chip, r.submit_ns, r.ns / 1e3 AS replay_us, o.label,
     sum(o.own_ns + o.idle_before_ns) FILTER (o.trace = r.trace) / 1e3 AS us,
     sum(o.op_cycles) AS cycles, sum(o.op_cycles * o.ns_per_cycle) AS elapsed
-  FROM whole_replays r JOIN ops o USING (session, chip, replay) GROUP BY ALL),
-positions AS (
-  SELECT s.variant, s.round, s.phase, s.k, s.position, s.submit_ns, h.chip, m.replay_us,
-    map_from_entries(list((m.label, m.us)) FILTER (m.us IS NOT NULL)) AS programs,
-    sum(m.cycles) AS cycles, sum(m.elapsed) AS elapsed
-  FROM sent s JOIN chips h USING (pid) LEFT JOIN measured m USING (session, chip, submit_ns)
-  GROUP BY ALL)
-SELECT variant, round, phase, k, chip, position, replay_us, programs,
+  FROM whole_replays r JOIN ops o USING (session, chip, replay) GROUP BY ALL)
+SELECT variant, round, phase, k, chip, position, replay_us, label, us,
   1e3 * sum(cycles) OVER w / sum(elapsed) OVER w AS mhz
-FROM positions WINDOW w AS (PARTITION BY variant, round, phase, k, chip)
+FROM sent LEFT JOIN chips USING (pid) LEFT JOIN measured USING (session, chip, submit_ns)
+WINDOW w AS (PARTITION BY variant, round, phase, k, chip)
 ORDER BY submit_ns, chip"""
 
 type Run = tuple[str, int]
@@ -124,14 +119,16 @@ def by_command(
     order: dict[Run, dict[str, dict[int, int]]] = {}
     times: dict[tuple[Run, str, int, int], Replays] = {}
     clocks = {}
-    for variant, number, phase, k, chip, pos, duration, programs, mhz in db.execute(
+    for variant, number, phase, k, chip, pos, duration, label, us, mhz in db.execute(
         RUNS
     ).fetchall():
         run = (variant, number)
         order.setdefault(run, {}).setdefault(phase, {})[pos] = k
         if duration is not None:
             key = (run, phase, k, chip)
-            times.setdefault(key, {})[pos] = {"replay": duration, **programs}
+            programs = times.setdefault(key, {}).setdefault(pos, {"replay": duration})
+            if us is not None:
+                programs[label] = us
             clocks[key] = mhz
     chips = [
         chip for (chip,) in db.execute("SELECT DISTINCT chip FROM chips ORDER BY 1").fetchall()
