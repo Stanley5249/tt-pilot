@@ -82,11 +82,9 @@ class Collector:
         )  # nobody waits for a host core any more, but the user waits for this
         self.poll(final=True)
         usage = resource.getrusage(resource.RUSAGE_SELF)
-        self.recording.exit_code = exit_code
-        self.recording.ended_ns = time.monotonic_ns()
         self.recording.collector_cpu_s = round(usage.ru_utime + usage.ru_stime, 2)
         self.recording.collector_peak_mb = usage.ru_maxrss // 1024
-        self.recording.save()
+        self.recording.finish(exit_code)
 
     def hand_over(self, flight: Recording) -> None:
         """Move what is copied so far to the flight that it belongs to."""

@@ -315,10 +315,13 @@ def test_each_flight_of_a_worker_gets_its_own_rows(process: Process, tmp_path: P
         collector = subprocess.Popen(
             [sys.executable, "-m", "tt_pilot.record", str(folder), str(worker.pid)]
         )
-        found = []
+        found: list[Path] = []
         for i in (1, 2):
             flight = new_flight()
             claim(folder, flight.path)
+            if i == 2:
+                hand_over(folder, flight=found[0])
+                assert (folder / "flight").read_text() == str(flight.path)
             process.row("telemetry", time_ns=i * 10_000 - 1, composed=2 * i - 2, read=2 * i - 2)
             process.replay([Op(1, start=i * 10_000, cycles=500, replay=i)])
             process.row("telemetry", time_ns=i * 10_000 + 1, composed=2 * i, read=2 * i)
@@ -497,3 +500,11 @@ def test_cached_query_renews_flight_but_listing_does_not(process: Process):
     main(["log", "--json"])
     expire()
     assert not flight.path.exists()
+
+
+def test_failed_launch_finishes_without_spool():
+    flight = new_flight()
+    with pytest.raises(FileNotFoundError):
+        record(flight, [str(flight.path / "missing")])
+    assert Recording.find().status == "failed"
+    assert not (flight.path / "spool").is_symlink()

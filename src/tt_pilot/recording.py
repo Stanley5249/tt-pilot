@@ -12,7 +12,7 @@ import shlex
 import shutil
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from signal import SIGINT, SIGTERM
@@ -39,7 +39,7 @@ def flights() -> list[Path]:
 
 
 @contextlib.contextmanager
-def locked(path: Path, *, wait: bool = True) -> Iterator[None]:
+def locked(path: Path, *, wait: bool = True) -> Generator[None]:
     """Serialize publishers across processes and threads, without creating a lock file."""
     fd = os.open(path, os.O_DIRECTORY)
     try:
@@ -146,6 +146,12 @@ class Recording:
         temporary = self.path / "run.json.tmp"
         temporary.write_text(json.dumps(content, indent=2) + "\n", newline="\n")
         temporary.replace(self.path / "run.json")
+
+    def finish(self, code: int | None) -> None:
+        """Publish completion only after all streams have arrived."""
+        self.ended_ns = time.monotonic_ns()
+        self.exit_code = code
+        self.save()
 
     def accessed(self) -> None:
         """Renew retention on analysis, including cache hits. Leave external copies alone."""

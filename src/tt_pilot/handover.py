@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from tt_pilot.client import alive
-from tt_pilot.recording import Recording
+from tt_pilot.recording import Recording, locked
 
 # Files in the folder of a worker's collector: the flight that gets what comes next, and a request to hand it over.
 FLIGHT, REQUEST = "flight", "request"
@@ -19,16 +19,25 @@ READ_SECONDS = 0.5
 
 def claim(folder: Path, flight: Path) -> None:
     """Give a flight what the worker records from now on."""
-    file = folder / FLIGHT
-    if file.exists() and file.read_text() != str(flight):
-        hand_over(folder)
-    temporary = folder / "flight.tmp"
-    temporary.write_text(str(flight), newline="\n")
-    temporary.replace(file)
+    with locked(folder):
+        file = folder / FLIGHT
+        if file.exists():
+            if file.read_text() == str(flight):
+                return
+            _flush(folder, 30)
+        temporary = folder / "flight.tmp"
+        temporary.write_text(str(flight), newline="\n")
+        temporary.replace(file)
 
 
-def hand_over(folder: Path, timeout: float = 30) -> None:
-    """Wait until the current flight has all that the worker recorded."""
+def hand_over(folder: Path, timeout: float = 30, *, flight: Path | None = None) -> None:
+    """A queued job may already have flushed our flight and claimed the next one."""
+    with contextlib.suppress(FileNotFoundError), locked(folder):
+        if flight is None or (folder / FLIGHT).read_text() == str(flight):
+            _flush(folder, timeout)
+
+
+def _flush(folder: Path, timeout: float) -> None:
     time.sleep(READ_SECONDS)
     request = folder / REQUEST
     end = time.monotonic() + timeout

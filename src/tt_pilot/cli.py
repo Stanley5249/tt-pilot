@@ -152,14 +152,13 @@ def _flight(kind: str, argv: list[str]) -> Generator[Recording]:
     try:
         yield flight
     finally:
-        flight.exit_code = 1 if flight.exit_code is None else flight.exit_code
-        flight.ended_ns = time.monotonic_ns()
-        flight.save()
         if folder := client.recorder().get("folder"):
             try:
-                hand_over(Path(folder))
+                hand_over(Path(folder), flight=flight.path)
             except LookupError as error:
                 client.say(str(error))
+            flight.dropped = Recording.load(flight.path / "run.json").dropped
+        flight.finish(1 if flight.exit_code is None else flight.exit_code)
         client.say(f"flight {flight.path.name}")
 
 

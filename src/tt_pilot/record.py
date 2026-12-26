@@ -43,7 +43,13 @@ def record(recording: Recording, command: list[str], buffer_mb: int = BUFFER_MB)
     recorder = environment(spool, level=recording.level, buffer_mb=buffer_mb)
     recorder |= hang.environment(recording.path.resolve() / "hang", HANG_SECONDS)
     # Its own group keeps a terminal's Ctrl-C from reaching the child twice.
-    child = subprocess.Popen(command, env=dict(os.environ) | recorder, process_group=0)  # noqa: S603
+    try:
+        child = subprocess.Popen(command, env=dict(os.environ) | recorder, process_group=0)  # noqa: S603
+    except OSError:
+        (recording.path / "spool").unlink()
+        spool.rmdir()
+        recording.finish(1)
+        raise
     before = {
         number: signal.signal(number, lambda number, _: child.send_signal(number))
         for number in (signal.SIGINT, signal.SIGTERM)
@@ -121,8 +127,7 @@ def _hand_over(collector: Collector) -> None:
     except (OSError, LookupError):  # no command since the last flight, or its folder is gone
         return
     collector.hand_over(flight)
-    if flight.ended_ns:
-        file.unlink()
+    file.unlink()
 
 
 if __name__ == "__main__":
