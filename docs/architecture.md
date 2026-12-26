@@ -1,4 +1,4 @@
-# Design
+# Architecture
 
 A benchmark can answer "Did this edit make the model faster, and did the output change?" with the TTNN it already uses. To find which device programs account for a change, tt-pilot also needs a TTNN build with the flight recorder.
 
@@ -12,7 +12,7 @@ compare -> worker -> benchmark -> step times and outputs -> comparison
 
 ## What does one decode step produce?
 
-In this example, a benchmark times one decode step. It runs a saved sequence of TTNN commands once on two chips. [Words of tt-pilot](usage.md#words-of-tt-pilot) says what an op and a record count.
+In this example, a benchmark times one decode step. It runs a saved sequence of TTNN commands once on two chips.
 
 ```text
 Time ------------------------------------------------------>
@@ -35,9 +35,9 @@ tt-pilot has its own environment, and the workload has another one with TTNN.
 | Worker, and the benchmark in it | The first `python` on `PATH` | The workload's |
 | tt-triage | tt-pilot's, through `uv run` | Those of the `requirements.txt` beside tt-triage |
 
-The worker imports the `tt_pilot` package from tt-pilot's environment and nothing else from there. What it imports from `tt_pilot` may need only the standard library, ttnn and torch. A package of ours in the worker could hide that the workload lacks it.
+The worker imports the `tt_pilot` package from tt-pilot's environment and nothing else from there. Modules that run there can depend only on the standard library, `ttnn` and `torch`. Keep TTNN and PyTorch out of tt-pilot's dependencies. The workload chooses versions that match its native libraries.
 
-tt-triage must match the TTNN that hangs, and it refuses other versions of its packages than it asks for. So tt-pilot cannot bring them. The hang report finds it through the memory map of the process that has the card open, so it also works for a server that `record` started through another command.
+[hang.py](../src/tt_pilot/hang.py) uses only the standard library. It finds the matching tt-triage through the memory map of the process holding the card, even when a launcher started the server. Run tt-triage in isolation because it requires the package versions bundled in its own requirements file.
 
 ## What survives between commands?
 
@@ -50,6 +50,8 @@ The worker runs one Python command at a time. Each command gets its own argument
 | Weights | The same file loads onto the open mesh with default options. The worker checks cached weights after each command. |
 | Compiled kernels | The source and local headers have the same contents, even in another copy of the project. |
 
+[client.run](../src/tt_pilot/client.py) must add recorder variables for each command after choosing the worker. TT-Metal reads the command's environment when it opens the mesh.
+
 The worker intercepts TTNN calls, including private bindings. When updating TTNN, check that the workload still goes through those calls. A script that opens a device another way may need `run --fresh`.
 
 Programs and traces contain addresses that depend on earlier allocations. The worker releases them between commands and checks for unexpected allocations. If cleanup fails, the next command gets a new process. A command that changes cached weights fails because its results could affect later runs.
@@ -58,13 +60,13 @@ Programs and traces contain addresses that depend on earlier allocations. The wo
 
 Each variant runs on a copy of the source tree. The first base run warms the worker. The measured base runs bracket each round of variants. Once a variant stops, later rounds cannot change its baseline.
 
-The benchmark supplies the input, the timing boundaries and the output to check. An exact match of reported tokens says nothing about unreported logits. If tokens diverge during generation, later steps may route to different experts. Replay fixed inputs before attributing a timing difference to the edit.
+The benchmark defines the inputs, timing boundaries and outputs. It appends [JSON lines](usage.md#use-your-own-benchmark) without importing tt-pilot. Validate reports when reading them. Keep earlier reports outside the benchmark input tree because one benchmark changed its work after reading them.
 
 With `--least`, `decide.py` chooses which variants to repeat. Its estimate of timing variation depends on the workload and host. The terminal shows a summary and points to the [benchmark reports](usage.md#read-the-measurements). The reports preserve the original samples, even those excluded from the estimate.
 
 ## How does a recording explain a change?
 
-The collector copies raw rows, tracks loss and samples host resource use. SQL decodes each recording. [programs.py](../src/tt_pilot/programs.py) compares runs using those results and the baseline rounds selected by the benchmark driver.
+The [collector](../src/tt_pilot/collect.py) copies raw rows, tracks loss and samples host resource use. [SQL](../src/tt_pilot/sql) decodes the streams and computes metrics for one recording. Keep answers about one flight reproducible with `tt-pilot query`. [programs.py](../src/tt_pilot/programs.py) compares runs using those results and the baseline rounds selected by the benchmark driver.
 
 The host marks each command, variant and round. Within a named phase, tt-pilot matches replays by trace and position. A change in trace order can put different work at the same position. In that case tt-pilot withholds the program comparison.
 
@@ -80,7 +82,7 @@ Segment              0   0   0           1   1
 
 D and E ran while the reader was behind. Treating the time from C to F as idle would count their work as a gap. The analysis leaves the gap and attributed time for F unknown (`NULL`).
 
-Only complete replays at matching positions contribute to program comparisons. Busy replays can lose more records, so the recorded subset can give a biased average. Keep all benchmark steps for the overall timing comparison.
+Use all timed replays for replay durations and `costs()` for op estimates. Only complete replays at matching positions contribute to program comparisons. Busy replays can lose more records, so the recorded subset can give a biased average. Keep all benchmark steps for the overall timing comparison.
 
 ### Aligning the clocks
 
@@ -90,7 +92,7 @@ The reader samples each chip clock between two host clock reads. The analysis in
 
 ### Reading registers
 
-The recorder can also read registers of each chip from the host: the status block of the firmware, the counters of the DRAM tiles and those of the Ethernet links. Nothing extra runs on the chip. The counters can wrap. The analysis leaves the byte count unknown when the time from the start of the first read to the end of the second reaches four seconds. A partial sum would understate traffic, so the analysis also withholds rates and bank or link comparisons for the affected direction and window.
+The host can read firmware status and counters for DRAM tiles and Ethernet links. Nothing extra runs on the chip. The counters can wrap. The analysis leaves the byte count unknown when the time from the start of the first read to the end of the second reaches the [wrap limit](../src/tt_pilot/sql/registers.sql). A partial sum would understate traffic, so the analysis also withholds rates and bank or link comparisons for the affected direction and window.
 
 ```text
 Host reads counter     10 GB                  16 GB
@@ -102,9 +104,7 @@ The 6 GB are exact for the interval. Which op moved them is unknown, because the
 
 See [why the host reads the registers](decisions.md#read-registers-from-the-host) instead of a program on the chip.
 
-## What is one row?
-
-SQL turns the raw files into a few tables of facts. A row belongs to the row above it, and `replays.replay` or `calls.call` numbers the rows of its table. An op is a call in a replay, a core has `x` and `y`, and `step_work` links an engine step to what it sent. Add `session` or `pid` and `chip` to a join, because processes and chips count on their own.
+## Match work across processes and chips
 
 ```text
 What the engine asked for         What the host sent              What a chip ran
@@ -120,43 +120,21 @@ engine_steps ---- step_work ----> events 'trace.submit' --------> replays
                                   programs                        cores
 ```
 
-| Table          | One row is                                                |
-| -------------- | --------------------------------------------------------- |
-| `requests`     | One request of a serving engine                           |
-| `tokens`       | One request in one engine step                            |
-| `engine_steps` | One iteration of the engine, for all requests in it       |
-| `calls`        | One op that the host sent, or captured into a trace       |
-| `programs`     | One program that TTNN built, with its kernels and tensors |
-| `replays`      | One execution of a trace on one chip                      |
-| `ops`          | One execution of a call on one chip                       |
-| `cores`        | One op on one Tensix core                                 |
+A host call captured once can run in many replays. Join calls to programs by process and program number. Match submissions inside the model span on the same host thread to device work by ID. The device can finish after the span ends. Include the session and chip when matching ops to replays because a process can reopen the mesh and each chip records its own work.
 
-The other names in `help` answer a question from these tables, such as `costs` and `request_steps`. Before you add one, check that a filter or a `GROUP BY` over the facts cannot answer it. [Decisions](decisions.md#name-a-table-after-its-rows) has the rules for names.
+Use `tt-pilot query latest help` and `tt-pilot query latest ops --columns` for the [schema](decisions.md#name-a-table-after-its-rows).
 
-## Why does one recording contain several files?
+## Keep loss visible across file and flight boundaries
 
-tt-pilot gives TT-Metal a temporary directory under `/dev/shm`, a memory-backed filesystem on Linux. Each process writes a separate sequence of files for each kind of data. Here one operation runs on 42 cores of chip 0. The file boundary is illustrative.
+TT-Metal writes separate streams per process under `/dev/shm`. A file boundary can split a stream anywhere. A segment changes when the reader skips work. More shared memory can help a slow collector but cannot recover records overwritten on a chip.
 
-```text
-One process
-  records  file 0: [chip 0, op A, core 0] ... [core 41]
-           file 1: [chip 0, op B, core 0] ...
-  replays  file 0: [chip 0, replay 7] [chip 1, replay 7]
-```
-
-Each bracket represents one row. The two `records` files belong to the same stream. The reader can start a new segment anywhere in that stream.
-
-The default 256 MiB budget controls how many recent files of core records each process keeps while the collector catches up. Events, clocks and other streams have separate limits. More shared memory cannot recover records already overwritten on a chip.
-
-At completion, the collector merges contiguous Parquet files per process in the six smaller streams. A gap keeps its original row numbers so `health` can count lost rows. Core records keep their file boundaries.
-
-The collector reads the column descriptions and copies each finished file to Parquet with the process ID. It leaves interpretation to the SQL files. Readers can open finished files during a run, and a replacement collector can recover files left after a crash. At the disk limit the collector removes the oldest core records first, then host events. A retained time window may miss earlier phases of the workload.
-
-See [why capture uses separate files](decisions.md#keep-live-recordings-in-parts) for the single-file alternatives.
+The collector copies finished files to [separate Parquet files](decisions.md#keep-live-recordings-in-parts) with process IDs. Readers can query finished parts while collection continues. A replacement collector can recover them after a crash. At completion, merge only contiguous parts of smaller streams and preserve row numbers across gaps. At the disk limit discard the oldest core records first, then host events.
 
 A warm worker runs the commands of many flights, and one collector follows it. The collector writes to a folder of its own. When a flight ends, or a command of another flight begins, it copies all rows up to that moment and [moves the files](../src/tt_pilot/handover.py) to the flight. Each row therefore belongs to exactly one flight. If the worker dies, the flight that was running gets the rest. An `-empty` file names the columns of a stream and the number of the first row that the flight may have, so a query can tell a lost row from one of an earlier flight.
 
 DuckDB reads Parquet directly. The first query after a run builds a DuckDB cache for derived results so repeated queries can skip the work of combining cores into operations. Its name depends on the run, SQL and DuckDB version. Keep the original recording to apply new analysis to old data. The cache alone cannot replace the raw records or a hang report.
+
+[History](usage.md#query-local-history) has a separate lifetime. [history.py](../src/tt_pilot/history.py) stores query results and comparison reports outside the flight. Neither history nor a cache can recover missing device rows.
 
 ## Layout of a flight
 
@@ -173,5 +151,7 @@ DuckDB reads Parquet directly. The first query after a run builds a DuckDB cache
 | `hang/` | Timeout report and raw tt-triage output |
 | `cache-<hash>.duckdb` | Rebuildable query cache |
 | `trace-<hash>.pftrace.zst` | Rebuildable timeline for Perfetto |
+
+## Preserve evidence on a hang
 
 When a chip stops answering, keep reading the others. Save the observed waits and which chips answered before any reset. A wait identifies where progress stopped. Establishing the cause takes a separate investigation.

@@ -2,11 +2,11 @@
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then the global tools with `pixi global install just bun actionlint shellcheck zizmor tombi`. `uv run` installs Ruff, pyrefly and pytest.
 
-## Checks
+## Check a change
 
 Run `just fix` and `just ci` before committing. Commit `uv.lock` with any manifest change.
 
-The unit tests need neither a card nor TTNN. Tests of the interpreter skip without TTNN, so also run them with the Python of a workload. In the folder of a Pixi project, with `TT_PILOT` as the path of this checkout:
+Run `just test` for the unit tests without a card or TTNN. Tests of the interpreter skip without TTNN, so also run them with the Python of a workload. In the folder of a Pixi project, with `TT_PILOT` as the path of this checkout:
 
 ```sh
 pixi run env PYTHONPATH="$TT_PILOT/src:$TT_PILOT/.venv/lib/python3.12/site-packages" \
@@ -15,9 +15,17 @@ pixi run env PYTHONPATH="$TT_PILOT/src:$TT_PILOT/.venv/lib/python3.12/site-packa
 
 To try a change on a workload, install the checkout with `uv tool install --python 3.12 --editable .`. The `tt-pilot` command then always runs its files.
 
-## Keep tests worth their lines
+## Change a query
 
-Keep a test when it fails for a mistake that somebody could make, and no other test fails for the same one. Before you delete or merge a test, break the rule that it covers and check that another test notices.
+Read the [architecture](docs/architecture.md) before changing collection, the worker or the views. Test a measurement with the [synthetic streams](tests/conftest.py). Use `uv run pytest tests/test_evidence.py` for recording queries and `uv run pytest tests/test_history.py` for saved results.
+
+Keep each question about one recording reproducible with `tt-pilot query`. Try a filter or group before adding a view. In the [SQL files](src/tt_pilot/sql), use `COMMENT ON` only for entries readers should see in `help`. Put the question on the first line and how to read the answer below it. Give helpers a `--` comment.
+
+Define a column once in [columns.sql](src/tt_pilot/sql/columns.sql). A different meaning needs a [different name](docs/decisions.md#name-a-table-after-its-rows). Point readers to `help` and `--columns` for definitions and thresholds. Keep workflows and [host events](docs/usage.md#host-events) in Usage. Record [decisions](docs/decisions.md) while their evidence still affects a choice.
+
+## Choose what to test
+
+Keep a test if it catches a plausible mistake that other tests miss. Before merging or deleting tests, break the rule and check that another test catches it.
 
 - Test what a user or another module sees, such as the answer of a query. A test that repeats a literal of the code or counts internal calls fails on every refactoring and finds no mistake.
 - Stay on this machine. A test that installs a package or opens a website fails when the network is slow. Replace the outside program where we call it, and leave the real one to [the whole path](#check-the-whole-path).
@@ -39,4 +47,4 @@ For recorder or collector changes, use a TTNN development build with the flight 
 
 ## Versions in CI
 
-Workflows name actions by version tag, not by commit hash, so updates stay readable. `.github/zizmor.yml` allows that.
+Workflows pin actions by version tag so updates stay readable. [The zizmor policy](.github/zizmor.yml) allows those tags.

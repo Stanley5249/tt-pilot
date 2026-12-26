@@ -2,11 +2,36 @@
 
 Find out why a TTNN workload is slow, and compare its speed and output between edits. The worker keeps the card open between commands so you can test another idea without loading the model from scratch.
 
+## Install
+
+On Linux, install [uv](https://docs.astral.sh/uv/getting-started/installation/) and install tt-pilot once for all projects.
+
+```sh
+uv tool install --python 3.12 git+https://github.com/Stanley5249/tt-pilot
+```
+
+For `run` and `compare`, the first `python` on `PATH` needs your workload's TTNN and PyTorch. Run inside the project environment or prefix commands with `pixi run` or `uv run`.
+
+Step times and outputs come from your benchmark. Device program times and `record` need TTNN with the flight recorder, such as [TT-Metal v0.83.0-conda.5](https://github.com/Stanley5249/tt-metal/releases/tag/v0.83.0-conda.5). You can inspect an existing recording without TTNN or a card.
+
+## Try your own workload
+
+Replace `bench.py` with your script. Use `ttnn.open_mesh_device` so the worker can reuse the mesh. Run again after saving an edit, then release the card.
+
+```sh
+tt-pilot run bench.py
+tt-pilot stop
+```
+
+Use `tt-pilot run --fresh bench.py` for a new process or a script that calls `ttnn.open_device`. A fresh run skips worker profiling.
+
+Each `run`, `compare` or `record` saves a numbered flight. Find it with `tt-pilot log`. If it has device records, run `tt-pilot query latest health` to check for loss. [Local history](docs/usage.md#query-local-history) keeps SQL, results and comparison reports even after flights expire. They can contain private data.
+
 ## A Gemma 4 example
 
 Does a deeper read buffer help decode? On a Wormhole N300d with TTNN 0.83.0+conda.5, we changed `DOWN_DEPTH` to 4 for a batch of four. We also ran an unchanged copy, `same`, to see how much equal code varies.
 
-The [tt-models][models] project has the [decode benchmark][decode]. [Install tt-pilot](#install), run `pixi install` in tt-models and follow the [Gemma 4 download instructions][gemma] for the original BF16 checkpoint. Leave the server stopped so the benchmark can open the card.
+The [tt-models][models] project has the [decode benchmark][decode]. Run `pixi install` in tt-models and follow the [Gemma 4 download instructions][gemma] for the original BF16 checkpoint. Leave the server stopped so the benchmark can open the card.
 
 ```sh
 pixi run tt-pilot compare --rounds 2 --try same \
@@ -15,71 +40,23 @@ pixi run tt-pilot compare --rounds 2 --try same \
 pixi run tt-pilot stop
 ```
 
-```text
-variant  case              mean_ms  fastest_run_ms  slowest_run_ms  runs  note                         change_ms  output
-base     greedy 4 fed       14.002          13.967          14.054     3                                       -  -
-base     greedy 4 chained   13.825          13.753          13.922     3                                       -  -
-same     greedy 4 fed       13.997          13.965          14.029     2  no difference from the base     -0.005  same
-same     greedy 4 chained   13.958          13.885          14.031     2  no difference from the base      0.133  same
-depth 4  greedy 4 fed       14.317          14.227          14.408     2                                   0.316  same
-depth 4  greedy 4 chained   14.159          14.129          14.188     2                                   0.333  same
-```
+Keep the original depth. All variants reported the same tokens. With the host feeding tokens, depth 4 added 0.316 ms per step. With the device feeding tokens back, it added 0.333 ms. The unchanged copy moved by up to 0.133 ms, so a change that small would need more runs.
 
-Keep the original depth. All variants produced the same tokens, but each step took about 0.3 ms longer with depth 4. The unchanged copy moved by up to 0.13 ms, so do not trust a change of that size from two runs. In `fed` the host supplies the next token. In `chained` the device feeds it back.
+On chip 0, `ff_compute` alone took 254 us longer per matched replay with depth 4. [Check both chips](docs/usage.md#which-programs-changed) before attributing the step change to a program.
 
-The [program times](docs/usage.md#which-programs-changed) of the same runs show where the time went. Equal code differed by less than 1 us per step on the device, and `ff_compute` took 254 us longer on chip 0 with depth 4.
+## Where to go next
 
-The eight runs took 63 seconds, including the first one, which loads the model and warms up the worker. The table excludes that run. `compare` saves the [original benchmark reports](docs/usage.md#read-the-measurements) and leaves the performance decision to you.
-
-Use `tt-pilot query history` to [look up the SQL, results and comparison reports](docs/usage.md#query-local-history) saved on this machine. History can contain private data and stays after a flight expires.
-
-## Install
-
-tt-pilot is one tool for all your projects, so install it once instead of adding it to each of them. It needs Linux and [uv](https://docs.astral.sh/uv/getting-started/installation/).
-
-```sh
-uv tool install --python 3.12 git+https://github.com/Stanley5249/tt-pilot
-```
-
-`uv tool upgrade tt-pilot` moves to the newest commit.
-
-`run` and `compare` start the first `python` on `PATH`, which must have TTNN and PyTorch. `pixi run tt-pilot` puts the Python of a Pixi project there, and so does `uv run tt-pilot` for a uv project. The other commands work in any folder.
-
-[models]: https://github.com/Stanley5249/tt-models
-[decode]: https://github.com/Stanley5249/tt-models/blob/main/scripts/bench/decode.py
-[gemma]: https://github.com/Stanley5249/tt-models/blob/main/README.md#quick-start
-
-## Try your own workload
-
-Run these commands from your project, replacing the example paths and edit with yours. The benchmark and model sources come from your project.
-
-```sh
-pixi run tt-pilot run bench.py
-pixi run tt-pilot compare --grid 'reader.cpp:kDepth = 3=>kDepth = {}' 2 4 5 -- bench.py
-pixi run tt-pilot stop
-```
-
-1. Use `run` to check that the script works. Open the card with `ttnn.open_mesh_device`. Each command imports your project again and reuses the mesh, cached weights and unchanged kernels when possible. Run the command again after saving an edit. Use `run --fresh` for a new process.
-2. Have the benchmark [report step times and outputs](docs/usage.md#use-your-own-benchmark). Keep the inputs fixed. Without an output, the table says `unchecked`.
-3. Use `compare` to try edits in separate copies of `src`. The example replaces `kDepth = 3` in `reader.cpp` with each value in turn. Your files stay unchanged. Check the timings and the reported output before accepting a speedup.
-4. Use `log` to list what you ran. Each command is a [flight](docs/usage.md#look-back-at-a-flight) with a number. `tt-pilot perfetto 42` opens the timeline of flight 42 at its slowest moment, and `tt-pilot query 42` answers questions about it.
-5. Use `stop` to release the card. The worker also exits after 15 minutes of inactivity.
-
-## Device profiling
-
-Step times and outputs come from the benchmark. Identifying [which programs changed](docs/usage.md#which-programs-changed) and capturing a run with [record](docs/usage.md#record) require a TTNN build with the flight recorder, such as [TT-Metal v0.83.0-conda.5][recorder]. You can open an existing flight without it.
-
-[recorder]: https://github.com/Stanley5249/tt-metal/releases/tag/v0.83.0-conda.5
-
-## Learn more
-
-- [Usage](docs/usage.md) covers every command, the recorder's options and how to read the numbers.
-- [Timeline in Perfetto](docs/perfetto.md) follows a slow request from the engine to the Tensix cores.
-- The [Tenstorrent glossary](https://github.com/Stanley5249/tt-skills/blob/main/skills/tenstorrent/references/glossary.md) explains tokens, traces and replays. [Words of tt-pilot](docs/usage.md#words-of-tt-pilot) adds what the benchmark and recorder count.
-- [Design](docs/design.md) shows how the parts fit and the rules a change must keep.
-- [Decisions](docs/decisions.md) explains tradeoffs and what we dropped.
-- [Contributing](CONTRIBUTING.md) lists the checks.
+- [Report benchmark results](docs/usage.md#use-your-own-benchmark) and [compare edits](docs/usage.md#measure-an-edit-against-unchanged-code).
+- [Record a server](docs/usage.md#record-a-server), [follow a slow request](docs/usage.md#follow-a-slow-request) or [inspect a hang](docs/usage.md#inspect-a-hang).
+- [Query a flight](docs/usage.md#query), [compare flights](docs/usage.md#compare-two-flights) or [open a timeline in Perfetto](docs/perfetto.md).
+- [Recover earlier SQL and reports](docs/usage.md#query-local-history) or [keep a flight](docs/usage.md#look-back-at-a-flight).
+- [Instrument a workload](docs/usage.md#instrument-a-workload) or look up [Tenstorrent terms](https://github.com/Stanley5249/tt-skills/blob/main/skills/tenstorrent/references/glossary.md).
+- [Change and test tt-pilot](CONTRIBUTING.md), review the [architecture](docs/architecture.md) or check [past experiments and decisions](docs/decisions.md).
 
 ## License
 
 [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+
+[models]: https://github.com/Stanley5249/tt-models
+[decode]: https://github.com/Stanley5249/tt-models/blob/main/scripts/bench/decode.py
+[gemma]: https://github.com/Stanley5249/tt-models/blob/main/README.md#quick-start

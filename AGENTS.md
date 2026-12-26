@@ -1,30 +1,12 @@
-# tt-pilot agent rules
+# Agent instructions
 
-Use the [`tenstorrent` skill](https://github.com/Stanley5249/tt-skills/blob/main/skills/tenstorrent/SKILL.md) for hardware access, recovery and how to read device performance.
+Use the [tenstorrent skill](https://github.com/Stanley5249/tt-skills/blob/main/skills/tenstorrent/SKILL.md) for hardware access, recovery and device performance. Keep [workflows](docs/usage.md) usable without the skill. Review recordings and query history for private data before sharing.
 
-## Where knowledge belongs
+Before changing the worker, collection or views, read the [architecture](docs/architecture.md) and state which constraints the change must preserve. Follow the [contribution guide](CONTRIBUTING.md#change-a-query) for SQL and synthetic tests.
 
-- Cover the first steps in the [README](README.md), and workflows, event names and metric limits in [Usage](docs/usage.md). Readers must be able to finish a task without the skill.
-- Read [Design](docs/design.md) before changing the worker, collection or the views. State the rules any implementation must keep.
-- Keep tradeoffs and failures in [Decisions](docs/decisions.md) while they affect future choices. Drop obsolete advice.
-- `COMMENT ON` in the [SQL files](src/tt_pilot/sql) is the only description of a table, view or macro. Its first line is the question that it answers, and the other lines say how to read the answer. Give one only to what a reader would query, because it adds a line to `help`. A helper gets a `--` comment. [`columns.sql`](src/tt_pilot/sql/columns.sql) defines each column once for all views, so a column with another meaning needs [another name](docs/decisions.md#name-a-table-after-its-rows). Link to `help` or `--columns` from the docs instead of repeating a column or threshold.
-- The stream format belongs to tt-metal's `stream.hpp` and `hostdev/flight_recorder.h`. Give a field a new name when its meaning changes.
-
-## Constraints
-
-- Only [`worker.py`](src/tt_pilot/worker.py) and what it runs may import ttnn or torch. It runs in [the workload's Python](docs/design.md#which-python-runs-what), so it may import no other package. Keep ttnn and torch out of the dependencies.
-- `hang.py` runs while a program hangs, and imports only the standard library.
-- Keep decoding and per-recording metrics in SQL. Follow the [collection and comparison boundaries](docs/design.md#how-does-a-recording-explain-a-change).
-- Keep a heuristic off by default, or show its result as a [label beside the measured numbers](docs/decisions.md#label-a-heuristic-and-keep-the-numbers-beside-it).
-- Answer questions about one recording with a query over the views, so a reader can repeat it with `tt-pilot query`.
-- Keep unknown values NULL. DuckDB's `greatest` and `least` skip NULL, so guard them with a `CASE`.
+- Keep [worker imports](docs/architecture.md#which-python-runs-what) compatible with the workload's Python. Only `worker.py` and what it runs may import TTNN or PyTorch. Keep `hang.py` on the standard library.
+- Follow the [collection and comparison boundaries](docs/architecture.md#how-does-a-recording-explain-a-change). Keep unknown values NULL. Guard DuckDB's `greatest` and `least` with `CASE` because they skip NULL.
+- Keep [heuristics](docs/decisions.md#label-a-heuristic-and-keep-the-numbers-beside-it) optional or show the label beside its measurements.
+- Treat TT-Metal's `stream.hpp` and `hostdev/flight_recorder.h` as the stream specification. Rename a field when its meaning changes. DuckDB gives `&`, `|`, `<<` and `>>` equal precedence, so write `a | (b << 4)`.
+- Keep an unstarted process's PID at zero and check it before calling `os.kill`. Signaling PID zero reaches our process group.
 - During `0.x`, remove obsolete fallbacks when replacing commands, configuration or saved formats.
-- Test a rule with the synthetic streams in [`conftest.py`](tests/conftest.py), which needs no device.
-
-## Common mistakes
-
-- A recording can contain request ids, environment variables and paths. Look through it before sharing.
-- tt-metal reads the recorder's variables when a command opens the mesh, from the environment of that command. `client.run` must add them after it knows the worker.
-- DuckDB gives `&`, `|`, `<<` and `>>` the same precedence, so `a >> 5 & 31` needs no parentheses but `a | b << 4` does.
-- Replays with lost records are not `complete`, and busy replays lose more. Take replay times from all replays and op costs from `costs()`.
-- `os.kill` with the pid of a process that never started can signal ourselves. Keep such a pid at 0 and check it first.

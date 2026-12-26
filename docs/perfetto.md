@@ -7,7 +7,7 @@ tt-pilot perfetto                              # the latest flight
 tt-pilot perfetto 42 --from 31.4 --to 32.6     # a part, in seconds of the flight
 ```
 
-The command prints a link such as `http://127.0.0.1:9002/42`. The page opens the flight in [Perfetto](https://ui.perfetto.dev) inside your browser and does not upload it. The link works as long as the flight exists. `http://127.0.0.1:9002` lists all flights and opens each in a new tab.
+Replace 42 with a flight number from `tt-pilot log`. The command prints a link such as `http://127.0.0.1:9002/42`. The page opens the flight in [Perfetto](https://ui.perfetto.dev) inside your browser and does not upload it. If the local server exits while the flight still exists, run `tt-pilot log` to restart it. `http://127.0.0.1:9002` lists all flights and opens each in a new tab.
 
 To send a part to somebody who has no tt-pilot, save it as a file. The command also writes `part.html`, so send both. They open `part.html`, which goes to Perfetto, and drop the trace on the page. The trace also opens on https://ui.perfetto.dev alone, but without the [tables](#tables). Look for paths and names in the details that you do not want to share.
 
@@ -19,9 +19,9 @@ If your browser runs on another machine, forward the port first. Any free local 
 
 ## Overview and parts
 
-A part with up to 4 million ops on cores shows each of them. That is a few seconds of serving. Perfetto needs about half a minute and 4 GB of memory for the largest part.
+Short parts show individual core slices. Near the [detail limit](../src/tt_pilot/perfetto.py), Perfetto needed about half a minute and 4 GB of memory in our tests.
 
-A longer part becomes an overview. It keeps the requests, engine steps, replays, layers and host events, but replaces the ops with the mean use of each core. The page tells you when this happens. To see the ops of one step, click it in `engine steps` or `replays` and then its link `open_this_part`. You can also read a time on the axis and use `--from` and `--to`. All times count from the start of the flight, here and in `query`.
+A longer part becomes an overview. It keeps the requests, engine steps, replays, layers and host events, but replaces the ops with the mean use of each core. The page tells you when this happens. To see the ops of one step, click it in `engine steps` or `replays` and then its link `open_this_part`. You can also read a time on the axis and use `--from` and `--to`. The time axis and command arguments count seconds from the start of the flight. SQL timestamps such as `ops.start_ns` use the host monotonic clock. Subtract `run.started_ns` before converting them to seconds.
 
 A whole flight opens at its slowest moment, which is the longest single wait of a request. Without requests it is the longest replay of a trace, up to the start of the next one. Perfetto selects that moment, so its arrows show, and pins the request to the top. `tt-pilot query 42 moments` lists the longest one for each reason, with the usual length.
 
@@ -104,7 +104,7 @@ The recorder knows how long each kernel ran but not when, so these numbers have 
 
 ## Arrows
 
-An arrow shows which work caused which. Click a slice to see its arrows. Perfetto does not show their names, but the view `arrows` of `query` has them.
+An arrow connects related events. Check the [clock alignment](architecture.md#aligning-the-clocks) before inferring their order. Click a slice to see its arrows. Perfetto does not show their names, but the view `arrows` of `query` has them.
 
 | Arrow       | From                                  | To                                     |
 | ----------- | ------------------------------------- | -------------------------------------- |
@@ -128,9 +128,9 @@ A counter shares the time with the op above it. That alone does not prove that t
 A long `prefill` or `decode` only says that the step had not ended. `chip_busy_pct` in `Engine steps` is the share of the step in which the chips ran ops. The details of a single step have it too.
 
 - Near 100, the chips limit the step. Continue with `Layers` and `Ops`.
-- Much lower, the chips waited for the host. On the track `replays`, this time is named `wait for host`. Continue with `Host` and the `host process` track.
+- Much lower, check [recording loss](usage.md#check-for-missing-work) before looking for a host delay. On the track `replays`, this time is named `wait for host`. Continue with `Host` and the `host process` track.
 
-A common case is `op.build` at the top of `Host`. The host built the program of an op because the server had not run it with these shapes before. The result stays in memory, so the next step with the same shapes is fast. Open a later part and check that its steps have no `op.build`. If users see it, add the shapes to the warm-up of the server.
+A common case is `op.build` at the top of `Host`. Check whether the server has seen these shapes before. A build event alone cannot prove a cache miss. Open a later part and check that its steps have no `op.build`. If users see it, add the shapes to the warm-up of the server.
 
 ## Examples
 
@@ -168,7 +168,7 @@ A benchmark runs one trace again and again, and `Ops` shows nothing unusual.
 
 ## What to trust
 
-- The clocks of a chip and the host differ by up to `clock_error_us` in the details. Perfetto points an arrow to the slice that starts later, so an arrow inside this error can point backwards.
+- Check `clock_error_us` in the slice details for uncertainty when placing device events on the host clock. Perfetto points an arrow to the slice that starts later, so an arrow inside this error can point backwards.
 - Slices are cut at the ends of the part. Their details still describe all of them.
 - Perfetto draws a counter flat until its next value. A track named `missing ...` marks the times without values or records, so look there before you trust a flat line or an idle chip.
 - Run `tt-pilot query 42 health` to see whether the flight lost data.
