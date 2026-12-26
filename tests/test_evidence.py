@@ -805,3 +805,10 @@ def test_resumed_prefill_waits_for_output_tokens_already_known(process: Process)
     db = open_evidence(collect(process))
     assert rows(db, "SELECT ready_ns FROM tokens ORDER BY engine_step") == [(4,), (None,), (10,)]
     assert rows(db, "SELECT output FROM requests") == [(2,)]
+
+
+def test_missing_submission_has_unknown_queue_time(process: Process):
+    process.open_chip()
+    process.capture(1, "Op1")
+    process.replay(step(1, 10000, 500), sent=False)
+    assert ask(process, "SELECT queued_ns FROM replays") == [(None,)]

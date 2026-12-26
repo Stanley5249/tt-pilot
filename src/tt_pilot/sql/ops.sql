@@ -162,7 +162,7 @@ timed AS (
 SELECT s.session, s.chip, s.trace, s.replay, s.start_ns, s."begin"::BIGINT AS start_cycle, s.end_ns,
   s.end_ns - s.start_ns AS ns, lead(s.start_ns) OVER w - s.start_ns AS period_ns,
   s.complete, s.ops, s.known_records IS NULL AS inferred_size, s.last_ns - s.end_ns AS after_last_op_ns,
-  s.submit_ns, if(s.start_ns > s.submit_ns, s.start_ns - s.submit_ns, 0) AS queued_ns,
+  s.submit_ns, CASE WHEN s.start_ns IS NOT NULL AND s.submit_ns IS NOT NULL THEN greatest(s.start_ns - s.submit_ns, 0) END AS queued_ns,
   CASE WHEN s.next_submit_ns > s.end_ns THEN s.next_submit_ns - s.end_ns
     WHEN s.next_submit_ns IS NOT NULL AND s.end_ns IS NOT NULL THEN 0 END AS wait_for_host_ns, s.clock_error_ns
 FROM timed s
