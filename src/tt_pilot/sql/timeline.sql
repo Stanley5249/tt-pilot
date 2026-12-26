@@ -56,13 +56,10 @@ An op that lacks only some cores has whole = false instead. end_ns is NULL while
 
 -- A step without a ready token computed a part of the prompt, so its work belongs to the wait for the next token.
 CREATE VIEW request_waits AS
-WITH life AS (
-  SELECT pid, text AS request, min(start_ns) FILTER (name = 'request.arrived') AS arrived_ns, min(start_ns) FILTER (name = 'request.scheduled') AS scheduled_ns
-  FROM events WHERE name IN ('request.arrived', 'request.scheduled') GROUP BY ALL),
-span AS (
+WITH span AS (
   SELECT t.*, max(ready_ns) OVER (PARTITION BY pid, request ORDER BY engine_step ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW) AS token_ns, coalesce(token_ns, scheduled_ns) AS since_ns,
     min(ready_ns) OVER (PARTITION BY pid, request ORDER BY engine_step ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS until_ns
-  FROM tokens t LEFT JOIN life USING (pid, request)),
+  FROM tokens t LEFT JOIN request_life USING (pid, request)),
 chip AS (SELECT pid, engine_step, min(start_ns) AS first_ns, max(end_ns) AS last_ns, if(count(clock_error_ns) = count(*), max(clock_error_ns), NULL) AS clock_error_ns
   FROM step_work WHERE end_ns IS NOT NULL GROUP BY ALL),
 work AS (
@@ -71,7 +68,7 @@ work AS (
   FROM span s LEFT JOIN chip USING (pid, engine_step) WHERE until_ns IS NOT NULL),
 ran AS (FROM work WHERE end_ns > start_ns),
 part AS (
-  SELECT pid, request, 'queue' AS part, NULL::BIGINT AS engine_step, arrived_ns AS start_ns, scheduled_ns AS end_ns, 0 AS clock_error_ns FROM life WHERE arrived_ns IS NOT NULL
+  SELECT pid, request, 'queue' AS part, NULL::BIGINT AS engine_step, arrived_ns AS start_ns, scheduled_ns AS end_ns, 0 AS clock_error_ns FROM request_life WHERE arrived_ns IS NOT NULL
   UNION ALL SELECT pid, request, if(prefilled > 0, 'prefill', if(prefill_beside > 0, 'decode + prefill chunk', 'decode')), engine_step, start_ns, end_ns, clock_error_ns FROM ran
   -- Only a request that lost its place computes its prompt again after a token.
   UNION ALL SELECT pid, request, if(prefilled > 0 AND token_ns IS NOT NULL AND lag(engine_step) OVER w IS NULL, 'preempted', 'wait for step'), engine_step, coalesce(lag(end_ns) OVER w, since_ns), start_ns, clock_error_ns
@@ -79,7 +76,7 @@ part AS (
   UNION ALL SELECT pid, request, if(count(end_ns) = count(*), 'wait for read', 'no chip times'), max(engine_step), coalesce(max(end_ns) FILTER (end_ns > start_ns), any_value(since_ns)), until_ns, any_value(clock_error_ns)
   FROM work GROUP BY pid, request, until_ns)
 SELECT pid, request, dense_rank() OVER (PARTITION BY pid ORDER BY coalesce(arrived_ns, scheduled_ns), request) AS arrival, engine_step, part AS waiting_for, start_ns, end_ns, clock_error_ns
-FROM part JOIN life USING (pid, request) WHERE end_ns IS NULL OR end_ns > start_ns;
+FROM part JOIN request_life USING (pid, request) WHERE end_ns IS NULL OR end_ns > start_ns;
 COMMENT ON VIEW request_waits IS
 'What was a request waiting for at each moment?
 The parts of a step add up to the time between two tokens. prefill and decode are the times when a chip ran the step, for

@@ -78,8 +78,8 @@ WITH r AS (
     max(asic_c) AS peak_c, max(throttle_c) AS throttle_c, count_if(throttler <> 0) AS throttled, max(faults) AS faults
   FROM windows w JOIN chips c USING (pid) LEFT JOIN firmware f ON f.session = c.session AND f.chip = c.chip AND f.before_ns BETWEEN w.from_ns AND w.to_ns GROUP BY ALL),
 k AS (
-  SELECT w.from_ns, w.phase, c.chip, sum(k.ticks) * 1e3 / sum(k.ns) AS mhz, sum(k.ns) / 1e6 AS clocked_ms FROM windows w JOIN chips c USING (pid)
-  JOIN (SELECT *, round(ns / rate) AS ticks FROM clock) k ON k.session = c.session AND k.chip = c.chip AND k.start_ns BETWEEN w.from_ns AND w.to_ns GROUP BY ALL)
+  SELECT w.from_ns, w.phase, c.chip, sum(k.last_cycle - k.cycle) * 1e3 / sum(k.ns) AS mhz FROM windows w JOIN chips c USING (pid)
+  JOIN clock k ON k.session = c.session AND k.chip = c.chip AND k.start_ns BETWEEN w.from_ns AND w.to_ns GROUP BY ALL)
 SELECT r.variant, r.round, r.phase, r.chip, round(mhz, 1) AS mean_mhz, lowest_mhz, round(mean_w, 1) AS mean_w, peak_w, power_limit_w, peak_a, current_limit_a, round(peak_c, 1) AS peak_c, throttle_c,
   throttled, faults, readings, bad_readings
 FROM r LEFT JOIN k ON k.from_ns = r.from_ns AND k.phase IS NOT DISTINCT FROM r.phase AND k.chip = r.chip ORDER BY r.from_ns, chip;

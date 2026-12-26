@@ -12,7 +12,7 @@ piece AS (
 ready AS (
   SELECT pid, a AS engine_step, coalesce(max(end_ns) FILTER (name = 'runner.read_tokens'), max(end_ns)) AS ns
   FROM events WHERE name IN ('runner.read_tokens', 'runner.sample', 'model.execute') GROUP BY pid, a)
-SELECT p.pid, r.text AS request, p.engine_step, p.slot, if(decode, 0, last - first) AS prefilled, p.prefill - if(decode, 0, last - first) AS prefill_beside,
+SELECT p.pid, r.text AS request, p.engine_step, p.slot, if(decode, 0, last - first) AS prefilled, p.prefill - prefilled AS prefill_beside,
   if(decode OR last >= r.d, ready.ns, NULL) AS ready_ns, if(decode, last - first - 1, 0) AS drafts,
   -- The next step starts behind the drafts that were accepted. After a preemption it starts earlier.
   if(decode, lead(first) OVER (PARTITION BY p.pid, r.text ORDER BY p.engine_step) - first - 1, 0) AS ahead, if(ahead BETWEEN 0 AND drafts, ahead, NULL) AS accepted
@@ -31,24 +31,26 @@ COMMENT ON VIEW drafts IS
 reached counts the drafts that had only accepted ones before them. kept counts those of them that the model accepted.';
 
 
-CREATE VIEW requests AS
-WITH life AS (
-  SELECT pid, text AS request, min(start_ns) FILTER (name = 'request.arrived') AS arrived, min(start_ns) FILTER (name = 'request.scheduled') AS scheduled,
+-- One request can be scheduled again after preemption. All views use its first arrival and schedule.
+CREATE VIEW request_life AS
+  SELECT pid, text AS request, min(start_ns) FILTER (name = 'request.arrived') AS arrived_ns, min(start_ns) FILTER (name = 'request.scheduled') AS scheduled_ns,
     max(start_ns) FILTER (name = 'request.released') AS released, coalesce(max(a) FILTER (name = 'request.arrived'), max(b) FILTER (name = 'request.scheduled')) AS prompt,
     arg_min(c, start_ns) FILTER (name = 'request.scheduled') AS cached, count(*) FILTER (name = 'request.preempted') AS preempted
-  FROM events WHERE name LIKE 'request.%' GROUP BY pid, text),
-waits AS (SELECT *, 1 + coalesce(accepted, 0) AS made, ready_ns - lag(ready_ns) OVER (PARTITION BY pid, request ORDER BY engine_step) AS wait FROM tokens WHERE ready_ns IS NOT NULL),
+  FROM events WHERE name LIKE 'request.%' GROUP BY pid, text;
+
+CREATE VIEW requests AS
+WITH waits AS (SELECT *, 1 + coalesce(accepted, 0) AS made, ready_ns - lag(ready_ns) OVER (PARTITION BY pid, request ORDER BY engine_step) AS wait FROM tokens WHERE ready_ns IS NOT NULL),
 usual AS (SELECT pid, request, median(wait) FILTER (prefill_beside = 0) AS usual FROM waits GROUP BY ALL),
 made AS (
   SELECT pid, request, sum(made) AS output, min(ready_ns) AS first, max(ready_ns) AS last, median(wait / made) AS token, max(wait) AS worst,
     sum(greatest(0, wait - usual)) FILTER (prefill_beside > 0) AS stalled FROM waits JOIN usual USING (pid, request) GROUP BY ALL),
 filled AS (SELECT pid, request, sum(prefilled) AS prefilled FROM tokens GROUP BY ALL)
-SELECT request, round((arrived - (SELECT started_ns FROM run)) / 1e9, 2) AS at_s, prompt, cached, prefilled, coalesce(output, 0) AS output,
-  round((scheduled - arrived) / 1e6, 1) AS queue_ms, round((first - scheduled) / 1e6, 1) AS prefill_ms, round((first - arrived) / 1e6, 1) AS ttft_ms,
+SELECT request, round((arrived_ns - (SELECT started_ns FROM run)) / 1e9, 2) AS at_s, prompt, cached, prefilled, coalesce(output, 0) AS output,
+  round((scheduled_ns - arrived_ns) / 1e6, 1) AS queue_ms, round((first - scheduled_ns) / 1e6, 1) AS prefill_ms, round((first - arrived_ns) / 1e6, 1) AS ttft_ms,
   round((last - first) / 1e6, 1) AS decode_ms, round(token / 1e6, 2) AS token_ms, round(worst / 1e6, 1) AS worst_token_ms,
-  round(coalesce(stalled, 0) / 1e6, 1) AS stalled_by_prefill_ms, round(1e9 * output / (last - arrived), 1) AS tokens_per_s, preempted, released IS NOT NULL AS finished,
-  arrived AS arrived_ns
-FROM life LEFT JOIN made USING (pid, request) LEFT JOIN filled USING (pid, request) ORDER BY arrived;
+  round(coalesce(stalled, 0) / 1e6, 1) AS stalled_by_prefill_ms, round(1e9 * output / (last - arrived_ns), 1) AS tokens_per_s, preempted, released IS NOT NULL AS finished,
+  arrived_ns
+FROM request_life LEFT JOIN made USING (pid, request) LEFT JOIN filled USING (pid, request) ORDER BY arrived_ns;
 COMMENT ON VIEW requests IS
 'Why was a request slow?
 Splits it into queue, prefill and decode time. tokens_per_s counts all three.';
@@ -97,9 +99,8 @@ COMMENT ON VIEW engine_steps IS
 The schedule columns are NULL when no schedule names the step. The model columns are NULL when it did not run or finish.';
 
 CREATE VIEW request_steps AS
-WITH life AS (SELECT pid, text AS request, min(start_ns) AS arrived FROM events WHERE name = 'request.arrived' GROUP BY ALL),
-part AS (
-  SELECT t.*, ready_ns - coalesce(lag(ready_ns IGNORE NULLS) OVER (PARTITION BY t.pid, t.request ORDER BY engine_step), arrived) AS wait FROM tokens t LEFT JOIN life USING (pid, request))
+WITH part AS (
+  SELECT t.*, ready_ns - coalesce(lag(ready_ns IGNORE NULLS) OVER (PARTITION BY t.pid, t.request ORDER BY engine_step), arrived_ns) AS wait FROM tokens t LEFT JOIN request_life USING (pid, request))
 SELECT p.request, p.engine_step, round(wait / 1e6, 2) AS wait_ms, p.prefilled, p.prefill_beside, p.drafts, e.running, e.waiting, e.kv_pct, e.schedule_ms,
   e.model_ms, e.replays, w.chip, w.replay, w.trace, round((w.end_ns - w.start_ns) / 1e6, 3) AS chip_ms, round(w.clock_error_ns / 1e3, 1) AS clock_error_us, w.complete, w.sent, w.ops,
   w.slow_op, w.slow_call, round(w.slow_op_ns / 1e6, 3) AS slow_op_ms, p.pid, w.session, e.schedule_ns, e.model_ns, w.submit_ns, w.start_ns, w.end_ns, p.ready_ns

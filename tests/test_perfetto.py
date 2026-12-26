@@ -30,6 +30,7 @@ HIDDEN = {
     "readings": "raw words of the counters",
     "records": "cores",
     "register_rows": "raw words of the counters",
+    "request_life": "arrival and scheduling times on the request tracks",
     "request_steps": "joins tokens and replays, which arrows connect",
     "reported": "a statistic, and `unread` has its time",
     "requests": "a statistic of the request tracks",

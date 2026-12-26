@@ -38,15 +38,15 @@ CREATE MACRO slow_replays(factor := 1.25) AS TABLE
 WITH usual AS (SELECT session, chip, trace, median(period_ns) AS period, median(ns) AS ns FROM steady_replays WHERE trace IS NOT NULL GROUP BY ALL HAVING count(*) >= 8),
 slow AS (
   SELECT s.*, u.period AS usual_period, u.ns AS usual_ns FROM steady_replays s JOIN usual u USING (session, chip, trace) WHERE s.period_ns > factor * u.period),
+by_label AS (
+  SELECT session, chip, replay, label, count(*) AS n, sum(own_ns) AS ns FROM ops WHERE trace IS NULL GROUP BY ALL),
 beside AS (
-  SELECT session, chip, replay, count(*) AS n, sum(own_ns) AS ns FROM ops WHERE trace IS NULL GROUP BY ALL),
-longest AS (
-  SELECT session, chip, replay, arg_max(label, ns) AS op, max(ns) AS ns
-  FROM (SELECT session, chip, replay, label, sum(own_ns) AS ns FROM ops WHERE trace IS NULL GROUP BY ALL) GROUP BY ALL)
+  SELECT session, chip, replay, sum(n)::BIGINT AS n, sum(ns) AS ns, arg_max(label, ns) AS op, max(ns) AS longest_ns
+  FROM by_label GROUP BY ALL)
 SELECT s.session, s.chip, s.trace, s.replay, s.start_ns, round(s.period_ns / 1e6, 2) AS period_ms, round(s.usual_period / 1e6, 2) AS usual_period_ms, s.complete,
   round((s.ns - s.usual_ns) / 1e6, 2) AS replay_extra_ms, b.n AS other_ops, round(b.ns / 1e6, 2) AS other_ops_ms,
-  if(s.complete, round((s.period_ns - s.ns - coalesce(b.ns, 0)) / 1e6, 2), NULL) AS idle_ms, l.op AS longest_op, round(l.ns / 1e6, 2) AS longest_op_ms
-FROM slow s LEFT JOIN beside b USING (session, chip, replay) LEFT JOIN longest l USING (session, chip, replay) ORDER BY s.start_ns, s.chip;
+  if(s.complete, round((s.period_ns - s.ns - coalesce(b.ns, 0)) / 1e6, 2), NULL) AS idle_ms, b.op AS longest_op, round(b.longest_ns / 1e6, 2) AS longest_op_ms
+FROM slow s LEFT JOIN beside b USING (session, chip, replay) ORDER BY s.start_ns, s.chip;
 COMMENT ON MACRO TABLE slow_replays IS
 'Which replays had a late next replay, and why?
 Late is more than factor (1.25) times the usual period of the trace. The columns tell apart a slow replay, other ops such
@@ -104,13 +104,16 @@ buffer_min (0.5): from this buffer_share on, an op that compute does not limit i
 A share is NULL when nobody measured it. The label `data` says only that no engine was busy: level 1 does not record why.';
 
 CREATE MACRO bounds(on_chip := 0, of_trace := NULL) AS TABLE
-WITH s AS (SELECT * FROM replays WHERE trace = busiest(on_chip, of_trace)), o AS (FROM trace_ops(on_chip := on_chip, of_trace := of_trace))
-SELECT round((SELECT avg(period_ns) FROM s WHERE chip = on_chip AND period_ns < 1.5 * (SELECT median(period_ns) FROM s)) / 1e3) AS period_us,
-  round((SELECT median(wait_for_host_ns) FROM s WHERE chip = on_chip) / 1e3) AS wait_for_host_us, round((SELECT avg(ns) FROM s WHERE chip = on_chip) / 1e3) AS replay_us,
-  round((SELECT avg(ns) FROM s WHERE chip <> on_chip) / 1e3) AS other_chip_us, round(sum(us)) AS ops_us, round(sum(idle_before_us)) AS idle_us, count(*) AS ops,
+WITH s AS (SELECT *, median(period_ns) OVER () AS typical FROM replays WHERE trace = busiest(on_chip, of_trace)),
+timing AS (
+  SELECT round(avg(period_ns) FILTER (chip = on_chip AND period_ns < 1.5 * typical) / 1e3) AS period_us,
+    round(median(wait_for_host_ns) FILTER (chip = on_chip) / 1e3) AS wait_for_host_us,
+    round(avg(ns) FILTER (chip = on_chip) / 1e3) AS replay_us, round(avg(ns) FILTER (chip <> on_chip) / 1e3) AS other_chip_us FROM s)
+SELECT * FROM timing CROSS JOIN (
+  SELECT round(sum(us)) AS ops_us, round(sum(idle_before_us)) AS idle_us, count(*) AS ops,
   round(sum(math_us)) AS math_us, round(sum(read_bytes) / 1e6) AS read_mb, round(any_value(best_read_gbps), 1) AS best_read_gbps,
   round(sum(least_us)) AS least_us
-FROM o;
+FROM trace_ops(on_chip := on_chip, of_trace := of_trace));
 COMMENT ON MACRO TABLE bounds IS
 'Can a replay reach a target?
 least_us is the replay with no gaps and with every op at its math or at the best read rate.';

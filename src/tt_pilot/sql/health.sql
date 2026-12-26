@@ -2,8 +2,6 @@
 -- Can this be trusted?
 -- ---------------------------------------------------------------------------------------------------------------
 
-CREATE MACRO ns_per_cycle() AS (SELECT median(rate) FROM clock);
-
 CREATE MACRO grade(v, note, bad) AS CASE WHEN v > bad THEN 'bad' WHEN v > note THEN 'note' ELSE 'ok' END;
 
 -- Each core numbers its records from 0, so the newest one tells how many there must be. A warm worker may have opened the
