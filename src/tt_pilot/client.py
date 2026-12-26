@@ -1,5 +1,6 @@
 """The client side: start a worker, send it commands, and replace it when it dies."""
 
+import contextlib
 import fcntl
 import json
 import os
@@ -125,18 +126,10 @@ def ask(
 
 
 def _answers(client: socket.socket) -> Iterator[Any]:
-    answer = b""
-    while True:
-        while b"\n" not in answer:
-            try:
-                more = client.recv(1 << 16)
-            except ConnectionResetError:
-                return
-            if not more:
-                return
-            answer += more
-        line, _, answer = answer.partition(b"\n")
-        yield json.loads(line)
+    with client.makefile("rb") as replies, contextlib.suppress(ConnectionResetError):
+        for line in replies:
+            if line.endswith(b"\n"):  # the worker may have died mid-message
+                yield json.loads(line)
 
 
 def users() -> dict[int, str]:
@@ -165,20 +158,23 @@ def kill(client: socket.socket) -> None:
         os.kill(pid, signal.SIGKILL)
 
 
-def check() -> None:
-    """Kill a worker that does not answer. A busy one still does."""
+def status() -> Any:
+    """Return the current job or kill a worker that cannot answer even a status request."""
     if client := connect():
         client.settimeout(SILENT)
         try:
-            next(ask({"do": "status"}, client), None)
+            return next(ask({"do": "status"}, client), None)
         except TimeoutError:
             say(f"the worker did not answer for {SILENT} s, so end it")
             kill(client)
+        finally:
+            client.close()
+    return None
 
 
 def stop() -> None:
     """End the worker after the commands that wait for it."""
-    check()
+    status()
     pid = home() / "pid"
     if client := connect():
         next(ask({"do": "stop"}, client), None)
@@ -209,19 +205,12 @@ def reset() -> None:
     )
 
 
-def status() -> Any:
-    """What the worker runs, or None without a worker."""
-    check()
-    client = connect()
-    return next(ask({"do": "status"}, client), None) if client else None
-
-
 def worker() -> tuple[socket.socket, str]:
     """Connect to a worker that fits this environment, and start it if needed. Return why one had to start, or nothing."""
     with (home() / "lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         wanted = home() / "identity"
-        check()
+        status()
         client = connect()
         last = wanted.read_text() if wanted.exists() else ""
         if client and last == identity():
@@ -328,7 +317,6 @@ def follow(pid: int) -> None:
         )
 
 
-REUSE = ("seconds", "cleanup", "mesh_reused", "weights_reused", "weights_loaded")  # of an answer
 LATE = 124  # the exit code of a command that its time limit ended, as for `timeout`
 
 
@@ -357,7 +345,6 @@ def run(
     """Run a command in the worker. What it records goes to the folder of ``flight``."""
     # The worker runs each command in the command's environment, and tt-metal reads its own at the first open.
     common = dict(os.environ) | hang_env()
-    answer: dict[str, Any] = {}
     restarts: list[str] = []
     ended = ""  # why the worker that we reached before did not take the command
     for _ in range(5):  # a worker that cannot start dies every time
@@ -373,7 +360,7 @@ def run(
         answers = ask(message, client, files)
         # The first answer comes when it is our turn. Until then, a worker that dies is not our fault.
         while not select.select([client], [], [], SILENT)[0]:
-            check()  # the command before ours may hang
+            status()  # the command before ours may hang
         answer = next(answers, {})
         if "begin" not in answer:
             again = answer.get("again")
@@ -388,12 +375,8 @@ def run(
             late.start()
             dead.start()
         try:
-            answer = _outcome(
-                next(answers, None),
-                started,
-                message["flight"],
-                timeout if late.finished.is_set() else None,
-            )
+            reply = next(answers, None)
+            timed_out = late.finished.is_set()
         except KeyboardInterrupt:
             client.shutdown(socket.SHUT_WR)
             client.settimeout(GRACE + 2)
@@ -410,34 +393,22 @@ def run(
         break
     else:
         sys.exit(f"tt-pilot: no worker stays alive, see {home() / 'log'}")
-    return _result(answer, restarts, files[2])
-
-
-def _outcome(
-    answer: dict[str, Any] | None, started: float, flight: str, late: float | None
-) -> dict[str, Any]:
-    if answer is None and (problem := _diagnostics(started, flight)):
-        return {"code": 70, "problem": problem}
-    if late:
-        return {"code": LATE, "problem": f"no end after {late:g} s"}
-    return answer or {"code": 70, "problem": f"the worker died, see {home() / 'log'}"}
-
-
-def _diagnostics(started: float, flight: str) -> str:
-    report = home() / "hang" / hang.REPORT
-    if not report.exists() or report.stat().st_mtime < started:
-        return ""
-    saved = hang.keep(report, flight)
-    return f"a program hung, see {saved}\n{json.loads(saved.read_text())['summary']}"
-
-
-def _result(answer: dict[str, Any], restarts: list[str], stderr: int) -> Ran:
-    note = answer["problem"]
-    if not note:
-        note = (
-            f"{answer['seconds']} s and {answer['cleanup']} s of cleanup, "
-            f"reused {answer['weights_reused']} weights and loaded {answer['weights_loaded']}"
-        )
-    os.write(stderr, f"tt-pilot: {note}\n".encode())  # `files` may be a log
-    found = {name: answer.get(name) for name in REUSE}
-    return Ran(int(answer["code"]), answer["problem"], restarts, **found)
+    problem = (
+        hang.diagnostics(home() / "hang" / hang.REPORT, started, message["flight"])
+        if reply is None
+        else ""
+    )
+    if problem:
+        result = Ran(70, problem, restarts)
+    elif timeout and timed_out:
+        result = Ran(LATE, f"no end after {timeout:g} s", restarts)
+    elif reply is None:
+        result = Ran(70, f"the worker died, see {home() / 'log'}", restarts)
+    else:
+        result = Ran(**reply, restarts=restarts)
+    note = result.problem or (
+        f"{result.seconds} s and {result.cleanup} s of cleanup, "
+        f"reused {result.weights_reused} weights and loaded {result.weights_loaded}"
+    )
+    os.write(files[2], f"tt-pilot: {note}\n".encode())
+    return result

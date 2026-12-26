@@ -306,11 +306,15 @@ def _attempt(start: list[str], output: Path) -> tuple[str, str]:
     return text, late or next(reversed(raised or said), "no output")
 
 
-def keep(report: Path, flight: str) -> Path:
-    """Keep diagnostics before another worker reuses the runtime directory."""
-    if not flight:
-        return report
-    return shutil.copytree(report.parent, Path(flight) / "hang", dirs_exist_ok=True) / report.name
+def diagnostics(report: Path, started: float, flight: str) -> str:
+    """Keep only this command's diagnostics before another worker reuses the directory."""
+    if not report.exists() or report.stat().st_mtime < started:
+        return ""
+    if flight:
+        report = (
+            shutil.copytree(report.parent, Path(flight) / "hang", dirs_exist_ok=True) / report.name
+        )
+    return f"a program hung, see {report}\n{json.loads(report.read_text())['summary']}"
 
 
 def write(folder: Path) -> str:

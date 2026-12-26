@@ -190,12 +190,10 @@ class Worker:
             deadline.cancel("interrupt")
             deadline.start("cleanup")
             ran = time.perf_counter()
-            problem = summary = ""
-            if report.exists() and report.stat().st_mtime >= started:
-                # The cores still wait, and every wait for them would hang. Only a reset ends them.
-                summary = json.loads(report.read_text())["summary"]
-                report = hang.keep(report, job.request["flight"])
-                problem, code = f"a program hung, see {report}", code or 1
+            problem = hang.diagnostics(report, started, job.request["flight"])
+            hung = bool(problem)
+            if hung:
+                code = code or 1
             else:
                 try:
                     interpreter.clean()
@@ -206,9 +204,8 @@ class Worker:
                     problem = str(error).splitlines()[0]
             deadline.cancel("cleanup")
         if problem:
-            problem += ", so the next command gets a new process"
-        if summary:
-            problem += "\n" + summary
+            reason, separator, details = problem.partition("\n")
+            problem = f"{reason}, so the next command gets a new process{separator}{details}"
         stats = resident.stats
         answer = {
             "code": code,
@@ -217,16 +214,17 @@ class Worker:
             "mesh_reused": stats.mesh_reused,
             "weights_reused": stats.weights_reused,
             "weights_loaded": stats.weights_loaded,
-            "kernels": len(stats.kernels),
             "problem": problem,
         }
         if problem:
             self.address.unlink(missing_ok=True)
-        print(job.request["argv"], answer, flush=True)  # in the log
+        print(
+            job.request["argv"], answer | {"kernels": len(stats.kernels)}, flush=True
+        )  # in the log
         with contextlib.suppress(OSError):  # the client may be gone
             _send(job.client, answer)
         job.client.close()
-        if summary:
+        if hung:
             # Closing the mesh would wait for the hung cores. The next worker resets the card.
             os._exit(1)
         return not problem

@@ -506,6 +506,16 @@ def test_a_question_leaves_before_the_answers_are_read():
         assert next(answers) == {"running": None}
 
 
+def test_worker_answers_share_a_read_and_ignore_a_partial_last_line():
+    mine, worker = socket.socketpair()
+    with mine, worker:
+        answers = client.ask({"do": "run"}, mine)
+        worker.recv(100)
+        worker.sendall(b'{"begin": 1}\n{"code": 0}\n{"partial":')
+        worker.shutdown(socket.SHUT_WR)
+        assert list(answers) == [{"begin": 1}, {"code": 0}]
+
+
 def test_a_deadline_waits_for_the_earliest_end(monkeypatch: pytest.MonkeyPatch):
     now = [0.0]
     armed: list[float | None] = []
