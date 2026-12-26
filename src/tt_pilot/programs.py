@@ -12,29 +12,22 @@ FEWEST_BASES = 2  # runs of the base, so that the table shows how much they diff
 type Side = list[dict[str, float | None]]
 """The time of each row in every recording. None is a row whose time is not known, because no record of some op arrived."""
 
-NAMES = {
-    "op": "concat_ws(' ', p.label, p.outputs)",
-    "label": "p.label",
-    "scope": "coalesce(x.scope, '')",
-}
+# An absent op is unknown unless a complete replay proves it did not run.
+MEASURE = """
+WITH chosen AS (FROM replays WHERE chip = $1 AND trace = busiest($1, NULL))
+SELECT 'replay', avg(ns) / 1e3 FROM chosen
+UNION ALL SELECT what, us + idle_before_us FROM costs(on_chip := $1, per := $2)
+UNION ALL
+SELECT DISTINCT group_name($2, p.label, p.outputs, x.scope, c.call), NULL
+FROM calls c JOIN programs p USING (pid, program) LEFT JOIN scopes x USING (pid, call)
+WHERE c.trace = busiest($1, NULL) AND c.call NOT IN (SELECT call FROM trace_ops(on_chip := $1))
+  AND NOT EXISTS (FROM chosen WHERE complete)"""
 
 
 def _measure(runs: list[duckdb.DuckDBPyConnection], chip: int, by: str) -> Side:
-    side: Side = []
-    for recording in runs:
-        rows = recording.execute(f"""
-SELECT 'replay', avg(ns) / 1e3 FROM replays WHERE chip = {chip} AND trace = busiest({chip}, NULL)
-UNION ALL SELECT what, us + idle_before_us FROM costs(on_chip := {chip}, per := '{by}')""").fetchall()
-        found: dict[str, float | None] = dict(rows)
-        if found["replay"] is None:
-            raise LookupError("no timed replays on this chip")
-        # A recording may have lost an op that ran. One complete replay shows all that did.
-        for (name,) in recording.execute(f"""
-SELECT DISTINCT {NAMES[by]} FROM calls c JOIN programs p USING (pid, program) LEFT JOIN scopes x USING (pid, call)
-WHERE c.trace = busiest({chip}, NULL) AND c.call NOT IN (SELECT call FROM trace_ops(on_chip := {chip}))
-  AND NOT EXISTS (FROM replays WHERE chip = {chip} AND trace = busiest({chip}, NULL) AND complete)""").fetchall():
-            found[name] = None
-        side.append(found)
+    side: Side = [dict(db.execute(MEASURE, [chip, by]).fetchall()) for db in runs]
+    if any(row["replay"] is None for row in side):
+        raise LookupError("no timed replays on this chip")
     return side
 
 
@@ -84,40 +77,33 @@ def _rounded(value: float | None) -> float | None:
 
 # The host's events always arrive, so they say which replay is which, whatever the recorder read of it. Traces are
 # captured again in every command, so each gets a number in the order of its first replay in the phase.
-SENT = """
-CREATE TEMP TABLE sent AS
-WITH command AS (
-  SELECT pid, start_ns, end_ns, text->>'variant' AS variant, (text->>'round')::INTEGER AS round
-  FROM events WHERE name = 'tt-pilot.command' AND (text->>'code')::INTEGER = 0),
-submitted AS (
-  SELECT c.variant, c.round, e.pid, e.thread, e.start_ns FROM events e
-  JOIN command c ON e.pid = c.pid AND e.start_ns >= c.start_ns AND e.start_ns < c.end_ns WHERE e.name = 'trace.submit'),
-named AS (
-  SELECT s.*, r.a AS trace, if(s.start_ns < p.end_ns, p.text, '') AS phase FROM submitted s
-  ASOF JOIN (FROM events WHERE name = 'trace.replay') r ON r.pid = s.pid AND r.thread = s.thread AND r.start_ns <= s.start_ns
-  ASOF LEFT JOIN (FROM events WHERE name = 'tt-pilot.phase') p ON p.pid = s.pid AND p.start_ns <= s.start_ns),
+RUNS = """
+WITH named AS (
+  SELECT c.variant, c.round, s.pid, s.submit_ns, s.trace, coalesce(if(s.submit_ns < p.end_ns, p.text, ''), '') AS phase
+  FROM submissions s JOIN commands c ON c.pid = s.pid AND s.submit_ns >= c.start_ns AND s.submit_ns < c.end_ns
+  ASOF LEFT JOIN (FROM events WHERE name = 'tt-pilot.phase') p ON p.pid = s.pid AND p.start_ns <= s.submit_ns
+  WHERE c.code = 0),
 placed AS (
-  SELECT * REPLACE (coalesce(phase, '') AS phase), row_number() OVER (PARTITION BY variant, round, coalesce(phase, '') ORDER BY start_ns) AS position
-  FROM named),
-first AS (SELECT *, min(position) OVER (PARTITION BY variant, round, phase, trace) AS first FROM placed)
-SELECT variant, round, phase, pid, start_ns AS submit_ns, position,
-  dense_rank() OVER (PARTITION BY variant, round, phase ORDER BY first) AS k FROM first"""
-
-ORDER = "SELECT variant, round, phase, list(k ORDER BY position) FROM sent GROUP BY ALL ORDER BY min(submit_ns)"
-
-TIMES = """
-WITH read AS (
-  SELECT s.* EXCLUDE (pid, submit_ns), r.* FROM sent s JOIN chips h ON h.pid = s.pid
-  JOIN whole_replays r ON r.session = h.session AND r.chip = h.chip AND r.submit_ns = s.submit_ns)
-SELECT r.variant, r.round, r.phase, r.k, r.chip, r.position, o.label, sum(o.own_ns + o.idle_before_ns) / 1e3
-FROM read r JOIN ops o USING (session, chip, replay) WHERE o.trace = r.trace GROUP BY ALL
-UNION ALL SELECT variant, round, phase, k, chip, position, 'replay', ns / 1e3 FROM read"""
-
-# Cycles of every op over its time, so this is the clock while the compared programs ran.
-CLOCKS = """
-SELECT s.variant, s.round, s.phase, s.k, r.chip, 1e3 * sum(o.op_cycles) / sum(o.op_cycles * o.ns_per_cycle)
-FROM sent s JOIN chips h ON h.pid = s.pid JOIN whole_replays r ON r.session = h.session AND r.chip = h.chip AND r.submit_ns = s.submit_ns
-JOIN ops o ON o.session = r.session AND o.chip = r.chip AND o.replay = r.replay GROUP BY ALL"""
+  SELECT *, row_number() OVER (PARTITION BY variant, round, phase ORDER BY submit_ns) AS position FROM named),
+first AS (SELECT *, min(position) OVER (PARTITION BY variant, round, phase, trace) AS first FROM placed),
+sent AS (
+  SELECT *, dense_rank() OVER (PARTITION BY variant, round, phase ORDER BY first) AS k FROM first),
+-- Keep the submission order even when a replay is missing. Use only complete replays for times.
+measured AS (
+  SELECT r.session, r.chip, r.submit_ns, r.ns / 1e3 AS replay_us, o.label,
+    sum(o.own_ns + o.idle_before_ns) FILTER (o.trace = r.trace) / 1e3 AS us,
+    sum(o.op_cycles) AS cycles, sum(o.op_cycles * o.ns_per_cycle) AS elapsed
+  FROM whole_replays r JOIN ops o USING (session, chip, replay) GROUP BY ALL),
+positions AS (
+  SELECT s.variant, s.round, s.phase, s.k, s.position, s.submit_ns, h.chip, m.replay_us,
+    map_from_entries(list((m.label, m.us)) FILTER (m.us IS NOT NULL)) AS programs,
+    sum(m.cycles) AS cycles, sum(m.elapsed) AS elapsed
+  FROM sent s JOIN chips h USING (pid) LEFT JOIN measured m USING (session, chip, submit_ns)
+  GROUP BY ALL)
+SELECT variant, round, phase, k, chip, position, replay_us, programs,
+  1e3 * sum(cycles) OVER w / sum(elapsed) OVER w AS mhz
+FROM positions WINDOW w AS (PARTITION BY variant, round, phase, k, chip)
+ORDER BY submit_ns, chip"""
 
 type Run = tuple[str, int]
 """A variant and the number of its run."""
@@ -135,22 +121,21 @@ def by_command(
     ``base_rounds`` has the runs of the base that each variant is compared with. Return one breakdown for each trace
     and chip, and what could not be compared with the reason. ``clock_pct`` says how much faster the chip's clock ran.
     """
-    db.execute(SENT)
-    order: dict[Run, dict[str, list[int]]] = {}
-    for variant, number, phase, ks in db.execute(ORDER).fetchall():
-        order.setdefault((variant, number), {})[phase] = ks
+    order: dict[Run, dict[str, dict[int, int]]] = {}
     times: dict[tuple[Run, str, int, int], Replays] = {}
-    for variant, number, phase, k, chip, position, name, us in db.execute(TIMES).fetchall():
-        replays = times.setdefault(((variant, number), phase, k, chip), {})
-        replays.setdefault(position, {})[name] = us
-    clocks = {
-        ((variant, number), phase, k, chip): mhz
-        for variant, number, phase, k, chip, mhz in db.execute(CLOCKS).fetchall()
-    }
+    clocks = {}
+    for variant, number, phase, k, chip, pos, duration, programs, mhz in db.execute(
+        RUNS
+    ).fetchall():
+        run = (variant, number)
+        order.setdefault(run, {}).setdefault(phase, {})[pos] = k
+        if duration is not None:
+            key = (run, phase, k, chip)
+            times.setdefault(key, {})[pos] = {"replay": duration, **programs}
+            clocks[key] = mhz
     chips = [
         chip for (chip,) in db.execute("SELECT DISTINCT chip FROM chips ORDER BY 1").fetchall()
     ]
-    db.execute("DROP TABLE sent")
     removed = db.execute("SELECT cardinality(dropped) > 0 FROM run").fetchone()
     hint = ", because the disk limit removed the oldest ones. Compare fewer variants at once"
     why = hint if removed and removed[0] else ""
@@ -171,7 +156,7 @@ def by_command(
                     f"{where}: the runs did not replay the same traces in the same order{gone}"
                 )
                 continue
-            for k, chip in itertools.product(sorted(set(ks)), chips):
+            for k, chip in itertools.product(sorted(set(ks.values())), chips):
                 # The disk limit removes whole runs, the oldest first. The others still say what changed.
                 before, after = (
                     [read for run in side if (read := times.get((run, phase, k, chip)))]

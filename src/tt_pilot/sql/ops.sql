@@ -132,11 +132,9 @@ A core rounds each time down to a multiple of resolution_cycles or less, so a wa
 -- is known only when its records were read.
 CREATE TABLE replays AS
 WITH sent AS (
-  SELECT s.pid, h.opening, s.a AS replay, r.a AS trace, s.start_ns AS submit_ns,
-    lead(s.start_ns) OVER (PARTITION BY s.pid, h.opening ORDER BY s.a) AS next_submit_ns
-  FROM (FROM events WHERE name = 'trace.submit') s
-  ASOF JOIN (SELECT pid, opening, min(time_ns) AS time_ns FROM chips GROUP BY ALL) h ON h.pid = s.pid AND h.time_ns <= s.start_ns
-  ASOF JOIN (FROM events WHERE name = 'trace.replay') r ON r.pid = s.pid AND r.thread = s.thread AND r.start_ns <= s.start_ns),
+  SELECT s.*, h.opening, lead(submit_ns) OVER (PARTITION BY s.pid, h.opening ORDER BY replay) AS next_submit_ns
+  FROM submissions s ASOF JOIN (SELECT pid, opening, min(time_ns) AS time_ns FROM chips GROUP BY ALL) h
+    ON h.pid = s.pid AND h.time_ns <= s.submit_ns),
 seen AS (
   SELECT h.session, r.*, t.* EXCLUDE (pid, opening, replay),
     k.start_ns + ((r.begin::BIGINT - k.cycle) * k.rate)::BIGINT AS start_ns,

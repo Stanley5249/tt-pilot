@@ -24,6 +24,8 @@ SHOWN = {"calls", "chip_use", "clock", "counters", "cores", "events", "firmware"
 HIDDEN = {
     "arrows": "drawn as arrows",
     "chips": "one moment per chip, before its first row",
+    "commands": "command spans in events",
+    "submissions": "trace submissions in events",
     "coverage": "a statistic, and `unread` has its time",
     "engine_steps": "joins scheduler.schedule and model.execute of events",
     "raw_events": "events and calls",

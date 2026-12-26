@@ -53,13 +53,11 @@ throttler and faults are undecoded words that are 0 while nothing happens.';
 -- A window is a phase of a command, or else the command, or else the whole recording.
 -- Which parts of the recording do conditions and traffic report?
 CREATE VIEW windows AS
-WITH command AS (
-  SELECT pid, start_ns, end_ns, text->>'variant' AS variant, (text->>'round')::INTEGER AS round FROM events WHERE name = 'tt-pilot.command' AND text LIKE '{%'),
-phase AS (SELECT pid, start_ns, end_ns, text AS phase FROM events WHERE name = 'tt-pilot.phase'),
+WITH phase AS (SELECT pid, start_ns, end_ns, text AS phase FROM events WHERE name = 'tt-pilot.phase'),
 parts AS (
   SELECT c.variant, c.round, p.phase, coalesce(p.pid, c.pid) AS pid, greatest(p.start_ns, c.start_ns) AS from_ns, least(p.end_ns, coalesce(c.end_ns, p.end_ns)) AS to_ns
-  FROM phase p LEFT JOIN command c ON c.pid = p.pid AND p.start_ns BETWEEN c.start_ns AND c.end_ns
-  UNION ALL SELECT variant, round, NULL, pid, start_ns, end_ns FROM command c WHERE NOT EXISTS (FROM phase p WHERE p.pid = c.pid AND p.start_ns BETWEEN c.start_ns AND c.end_ns))
+  FROM phase p LEFT JOIN commands c ON c.pid = p.pid AND p.start_ns BETWEEN c.start_ns AND c.end_ns
+  UNION ALL SELECT variant, round, NULL, pid, start_ns, end_ns FROM commands c WHERE NOT EXISTS (FROM phase p WHERE p.pid = c.pid AND p.start_ns BETWEEN c.start_ns AND c.end_ns))
 FROM parts UNION ALL SELECT NULL, NULL, 'recording', pid, min(time_ns), (SELECT max(after_ns) FROM readings) FROM chips WHERE NOT EXISTS (FROM parts) GROUP BY pid;
 
 -- Replays count in full, from the start of the first one to the start of the last one. Work outside traces has no replays.

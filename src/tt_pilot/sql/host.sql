@@ -97,6 +97,17 @@ COMMENT ON TABLE calls IS
 'Which ops did the host send or capture?
 call is the id that TT-Metal gives the call, its runtime id. program is its row in programs.';
 
+-- The worker writes one JSON span per command. A failed command still has startup and power measurements.
+CREATE VIEW commands AS
+SELECT pid, start_ns, end_ns, text->>'variant' AS variant, (text->>'round')::INTEGER AS round, (text->>'code')::INTEGER AS code
+FROM events WHERE name = 'tt-pilot.command' AND text LIKE '{%';
+
+-- Host submissions survive even when the chip loses the records for a replay.
+CREATE VIEW submissions AS
+SELECT s.pid, s.a AS replay, r.a AS trace, s.start_ns AS submit_ns
+FROM (FROM events WHERE name = 'trace.submit') s
+ASOF JOIN (FROM events WHERE name = 'trace.replay') r ON r.pid = s.pid AND r.thread = s.thread AND r.start_ns <= s.start_ns;
+
 CREATE VIEW host_spans AS
 SELECT name, count(*) AS spans, round(sum(end_ns - start_ns) / 1e6, 1) AS total_ms, round(median(end_ns - start_ns) / 1e6, 3) AS median_ms,
   round(quantile_cont(end_ns - start_ns, 0.95) / 1e6, 3) AS p95_ms, round(max(end_ns - start_ns) / 1e6, 1) AS max_ms
@@ -118,8 +129,7 @@ WITH ready AS (
   SELECT pid, max(end_ns) FILTER (name = 'worker.warmup') AS warm, min(start_ns) FILTER (name = 'trace.submit') AS replayed,
     bool_or(name = 'tt-pilot.command') AS commands FROM events GROUP BY pid),
 windows AS (
-  SELECT pid, start_ns AS begin_ns, end_ns AS until_ns, text->>'variant' AS variant, (text->>'round')::INTEGER AS round, 'command' AS until
-  FROM events WHERE name = 'tt-pilot.command'
+  SELECT pid, start_ns AS begin_ns, end_ns AS until_ns, variant, round, 'command' AS until FROM commands
   UNION ALL
   SELECT pid, started_ns, coalesce(warm, replayed, ended_ns), NULL, NULL, CASE WHEN warm IS NOT NULL THEN 'warmup' WHEN replayed IS NOT NULL THEN 'first replay' ELSE 'end' END
   FROM (SELECT DISTINCT pid FROM chips) JOIN ready USING (pid), run WHERE NOT commands),
