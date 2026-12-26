@@ -204,7 +204,7 @@ Register differences cover a whole interval. Overlap cannot assign bytes to one 
 ```sh
 tt-pilot query history --rows 20
 tt-pilot query history "SELECT id, command_id, request, sql, error FROM history WHERE kind = 'query' ORDER BY id DESC LIMIT 10"
-tt-pilot query history "SELECT id, result_columns, result(id) FROM history WHERE sql = 'FROM health' AND query_ok ORDER BY id DESC LIMIT 1"
+tt-pilot query history "SELECT id, fully_read, result_columns, result(id) FROM history WHERE sql = 'FROM health' AND query_ok ORDER BY id DESC LIMIT 1"
 tt-pilot query history "SELECT id, variant, benchmark, base_ms, change_ms, margin_ms, output, valid, faster_than_noise FROM comparisons ORDER BY id DESC"
 tt-pilot query history "SELECT result(max(id)) FROM comparisons"
 ```
@@ -228,7 +228,9 @@ with Connection(duckdb.connect()) as db:
     print(rows.filter("i < 2").fetchall())
 ```
 
-The wrapper materializes all ten rows before returning the relation. History saves the ten rows. It does not collect the later filter or its two rows. The same applies to sources such as `table` and `read_parquet`. Use SQL to filter before materialization. Neither `fetchone()` nor CLI `--rows 1` limits the memory or storage required for the result. For scripts and `executemany`, expect only the final result. Raw connections and other engines bypass the wrapper.
+The source stays lazy. The query that reads the two rows links to the source through `parent_id`. History saves the filtered SQL and both rows when you call `fetchall()`. This also works with `table` and `read_parquet`.
+
+After `execute` or `executemany`, history saves the rows returned by `fetchone`, `fetchmany` and `fetchall` in order. Only `fully_read = true` confirms that the reader reached the end. The CLI fetches the full result before applying `--rows`. Use SQL `LIMIT` to bound it. Other result formats such as Arrow and direct reads outside the wrapper bypass row capture.
 
 To repeat a read, inspect the SQL first because it can write files. Open the same flight and pass the saved SQL and decoded parameters to `execute`. Restore types such as timestamps, decimals and blobs that JSON stored as text. A live flight may have changed since the query.
 

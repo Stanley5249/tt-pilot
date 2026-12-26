@@ -38,7 +38,17 @@ NO_READINGS = f"""CREATE VIEW register_rows AS SELECT 0::UINTEGER AS pid, 0::UIN
 
 def rows_from(cursor: duckdb.DuckDBPyConnection | Connection) -> list[dict[str, Any]]:
     """Return the result with each value under its column name."""
-    names = [column[0] for column in cursor.description or ()]
+    # JSON objects cannot preserve two values under the same key.
+    names: list[str] = []
+    used: set[str] = set()
+    for column in cursor.description or ():
+        name = column[0]
+        suffix = 0
+        while name in used:
+            suffix += 1
+            name = f"{column[0]}_{suffix}"
+        names.append(name)
+        used.add(name)
     return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
 
 

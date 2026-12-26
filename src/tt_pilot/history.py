@@ -11,7 +11,7 @@ import zlib
 from collections.abc import Generator
 from contextlib import closing, contextmanager, suppress
 from contextvars import ContextVar
-from functools import partial
+from functools import lru_cache, partial
 from importlib.metadata import PackageNotFoundError, version
 from importlib.resources import files
 from pathlib import Path
@@ -74,6 +74,9 @@ def _database() -> Generator[sqlite3.Connection]:
         db.execute(
             "CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, metadata TEXT, payload BLOB)"
         )
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS batches(event INTEGER, batch INTEGER, rows BLOB, PRIMARY KEY(event,batch)) WITHOUT ROWID"
+        )
         yield db
 
 
@@ -81,13 +84,16 @@ def _json(value: object) -> str:
     return json.dumps(value, default=str, separators=(",", ":"))
 
 
-def _save(event: dict[str, Any], result: object = None) -> None:
+def _save(event: dict[str, Any], result: object = None) -> int | None:
     try:
         payload = None if result is None else zlib.compress(_json(result).encode(), 1)
         with _database() as db:
-            db.execute("INSERT INTO events(metadata,payload) VALUES (?,?)", (_json(event), payload))
+            return db.execute(
+                "INSERT INTO events(metadata,payload) VALUES (?,?)", (_json(event), payload)
+            ).lastrowid
     except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError) as error:
         _log.warning("Could not save tt-pilot history: %s", error)
+        return None
 
 
 @contextmanager
@@ -125,31 +131,51 @@ def finished(flight: Recording) -> None:
         _log.warning("Could not save flight history: %s", error)
 
 
-def open_history() -> duckdb.DuckDBPyConnection:
-    """Read a snapshot of the index. Inflate only requested results."""
+def open_history(*, recent: int = 0) -> duckdb.DuckDBPyConnection:
+    """Read the index in bounded batches, inflating only requested results."""
 
     def payload(event_id: int) -> str | None:
-        with _database() as db:
-            row = db.execute("SELECT payload FROM events WHERE id=?", (event_id,)).fetchone()
-        return zlib.decompress(row[0]).decode() if row and row[0] else None
+        with _database() as index:
+            row = index.execute("SELECT payload FROM events WHERE id=?", (event_id,)).fetchone()
+            if row and row[0]:
+                return zlib.decompress(row[0]).decode()
+            parts = [
+                zlib.decompress(part).decode()[1:-1]
+                for (part,) in index.execute(
+                    "SELECT rows FROM batches WHERE event=? ORDER BY batch", (event_id,)
+                )
+            ]
+            return "[" + ",".join(filter(None, parts)) + "]" if parts else None
 
     with _database() as index:
-        entries = [
-            f'{{"id":{i},"meta":{meta}}}'
-            for i, meta in index.execute("SELECT id,metadata FROM events")
-        ]
+        last = index.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
+
+    @lru_cache(maxsize=4)
+    def page(start: int) -> dict[int, str]:
+        with _database() as index:
+            return dict(
+                index.execute(
+                    "SELECT id,metadata FROM events WHERE id>=? AND id<?", (start, start + 512)
+                )
+            )
+
+    def metadata(event_id: int) -> str | None:
+        return page(event_id // 512 * 512).get(event_id)
+
+    # The journal only appends. DuckDB can filter IDs before loading any JSON.
+    first = max(1, last - recent + 1) if recent > 0 else 1
     db = duckdb.connect()
     db.create_function("payload", payload, ["BIGINT"], "VARCHAR", null_handling=SPECIAL)
+    db.create_function("event_metadata", metadata, ["BIGINT"], "JSON", null_handling=SPECIAL)
     db.execute(
-        "CREATE TABLE events AS SELECT (value->>'id')::BIGINT id, value->'meta' AS meta FROM json_each(?)",
-        ["[" + ",".join(entries) + "]"],
+        f"CREATE VIEW events AS SELECT id, event_metadata(id) AS meta FROM range({first},{last + 1}) AS t(id)"
     )
     db.execute(files("tt_pilot").joinpath("sql/history.sql").read_text())
     return db
 
 
 class Connection:
-    """Record each submitted SQL statement once, including rows the caller never fetches."""
+    """Record submitted SQL without executing lazy relations or consuming unread rows."""
 
     def __init__(self, db: duckdb.DuckDBPyConnection, recording: Recording | None = None) -> None:
         """Wrap a DuckDB connection, including one opened outside tt-pilot."""
@@ -163,8 +189,7 @@ class Connection:
                 "flight_project": recording.repository or None,
                 "flight_directory": recording.directory,
             }
-        self.batch: list[tuple[Any, ...]] | None = None
-        self.held: duckdb.DuckDBPyRelation | None = None
+        self._result = _Result(None)
 
     def __enter__(self) -> Self:
         """Use this connection until the block ends."""
@@ -189,12 +214,13 @@ class Connection:
             return partial(self._source, name)
         return getattr(self.db, name)
 
-    def _source(self, name: str, *args: object, **kwargs: object) -> duckdb.DuckDBPyRelation:
-        with self._query(None, {"args": args, "kwargs": kwargs}, name) as event:
-            self.db.complete()
+    def _source(self, name: str, *args: object, **kwargs: object) -> "Relation":
+        params = {"args": args, "kwargs": kwargs}
+        with self.submission(None, params, name) as event:
             relation = getattr(self.db, name)(*args, **kwargs)
             event["sql"] = relation.sql_query()
-            return self._hold(relation, event)
+            event["kind"] = "relation"
+        return Relation(self, relation, event)
 
     def cursor(self) -> "Connection":
         """Open another cursor on the same flight."""
@@ -205,9 +231,10 @@ class Connection:
     duplicate = cursor
 
     @contextmanager
-    def _query(
+    def submission(
         self, query: str | duckdb.Statement | None, parameters: object, method: str
     ) -> Generator[dict[str, Any]]:
+        """Record success or failure of a single DuckDB operation."""
         event = self.info | {
             "kind": "query",
             "sql": query.query if isinstance(query, duckdb.Statement) else query,
@@ -223,75 +250,153 @@ class Connection:
             raise
         finally:
             event["elapsed_ns"] = time.perf_counter_ns() - start
-            rows = event.pop("rows", None)
-            if rows is not None:
-                event["row_count"] = len(rows)
-            _save(event, rows)
+            event["id"] = _save(event, event.pop("rows", None))
 
     def sql(
         self, query: str | duckdb.Statement, alias: str = "", params: object = None
-    ) -> duckdb.DuckDBPyRelation | None:
-        """Return a relation over exactly the rows saved in history."""
-        return self._submit(query, alias, params, "sql")
-
-    def _submit(
-        self, query: str | duckdb.Statement, alias: str, params: object, method: str
-    ) -> duckdb.DuckDBPyRelation | None:
-        with self._query(query, params, method) as event:
-            self.db.complete()
+    ) -> "Relation | None":
+        """Keep the original SQL and let DuckDB defer execution until requested."""
+        with self.submission(query, params, "sql") as event:
             relation = self.db.sql(query, alias=alias, params=params)
             if relation is None:
                 return None
-            held = self._hold(relation, event)
-            if method == "execute":
-                self.db.execute(held.sql_query())
-            return held
-
-    @staticmethod
-    def _hold(relation: duckdb.DuckDBPyRelation, event: dict[str, Any]) -> duckdb.DuckDBPyRelation:
-        held = relation.materialize()
-        event["columns"] = [(col[0], str(col[1])) for col in held.description]
-        event["rows"] = held.fetchall()
-        return held
+            event["kind"] = "relation"
+        return Relation(self, relation, event)
 
     query = from_query = sql
 
     def execute(self, query: str | duckdb.Statement, parameters: object = None) -> Self:
-        """Leave the saved result available through DuckDB's fetch methods."""
-        self.batch = None
-        self.held = self._submit(query, "", parameters, "execute")
-        return self
+        """Execute once with native DuckDB cursor semantics."""
+        return self._execute(query, parameters, "execute")
 
     def executemany(self, query: str | duckdb.Statement, parameters: object = None) -> Self:
-        """Keep the batch and its final result together."""
-        with self._query(query, parameters, "executemany") as event:
-            self.db.complete()
-            self.batch = None
-            self.db.executemany(query, parameters)
-            event["columns"] = [(col[0], str(col[1])) for col in self.db.description or ()]
-            self.batch = self.db.fetchall()
-            event["rows"] = self.batch
+        """Keep the parameters and the rows fetched from the last statement."""
+        return self._execute(query, parameters, "executemany")
+
+    def _execute(self, query: str | duckdb.Statement, parameters: object, method: str) -> Self:
+        self._result = _Result(None)
+        with self.submission(query, parameters, method) as event:
+            getattr(self.db, method)(query, parameters)
+            event["columns"] = _columns(self.db)
+        self._result = _Result(event["id"])
         return self
 
     def fetchall(self) -> list[tuple[Any, ...]]:
-        """Return all remaining rows."""
-        if self.batch is None:
-            return self.db.fetchall()
-        rows = self.batch
-        self.batch = []
-        return rows
+        """Return and save all remaining rows."""
+        return self._result.fetch(self.db.fetchall)
 
     def fetchone(self) -> tuple[Any, ...] | None:
-        """Return the next row."""
-        if self.batch is None:
-            return self.db.fetchone()
-        return self.batch.pop(0) if self.batch else None
+        """Return and save only the next row."""
+        return self._result.fetch(self.db.fetchone, one=True)
 
     def fetchmany(self, size: int = 1) -> list[tuple[Any, ...]]:
-        """Return up to size rows."""
-        if self.batch is None:
-            return self.db.fetchmany(size)
-        rows, self.batch = self.batch[:size], self.batch[size:]
+        """Return and save up to size rows."""
+        return self._result.fetch(partial(self.db.fetchmany, size), size=size)
+
+
+def _columns(source: duckdb.DuckDBPyConnection | duckdb.DuckDBPyRelation) -> list[tuple[str, str]]:
+    return [(col[0], str(col[1])) for col in source.description or ()]
+
+
+class _Result:
+    """Keep batches separate so a partial read never copies earlier rows."""
+
+    def __init__(self, event_id: int | None) -> None:
+        self.event_id = event_id
+        self.count = 0
+        self.elapsed = 0
+
+    def fetch(self, read: Any, *, one: bool = False, size: int | None = None) -> Any:
+        start = time.perf_counter_ns()
+        try:
+            value = read()
+        except BaseException as error:
+            self._record([], complete=False, error=f"{type(error).__name__}: {error}")
+            raise
+        self.elapsed += time.perf_counter_ns() - start
+        rows: list[Any] = ([] if value is None else [value]) if one else value
+        complete = value is None if one else size is None or len(rows) < size
+        self._record(rows, complete=complete)
+        return value
+
+    def _record(self, rows: list[Any], *, complete: bool, error: str | None = None) -> None:
+        if self.event_id is None:
+            return
+        try:
+            with _database() as db:
+                if rows or not self.count:
+                    db.execute(
+                        "INSERT INTO batches VALUES (?,?,?)",
+                        (self.event_id, self.count, zlib.compress(_json(rows).encode(), 1)),
+                    )
+                self.count += len(rows)
+                db.execute(
+                    """UPDATE events SET metadata=json_set(metadata,
+                    '$.row_count',?, '$.fully_read',json(?), '$.fetch_ns',?, '$.error',?)
+                    WHERE id=?""",
+                    (self.count, _json(complete), self.elapsed, error, self.event_id),
+                )
+        except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError) as exc:
+            _log.warning("Could not save tt-pilot result: %s", exc)
+            self.event_id = None
+        if complete or error:
+            self.event_id = None
+
+
+class Relation:
+    """Track the final SQL after lazy transformations, without scanning the source."""
+
+    def __init__(
+        self, connection: Connection, relation: duckdb.DuckDBPyRelation, source: dict[str, Any]
+    ) -> None:
+        """Share the original submission across transformations."""
+        self._connection = connection
+        self.native = relation
+        self._source = source
+
+    def __getattr__(self, name: str) -> Any:
+        """Keep chained DuckDB transformations lazy."""
+        attr = getattr(self.native, name)
+        if not callable(attr):
+            return attr
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            args = tuple(arg.native if isinstance(arg, Relation) else arg for arg in args)
+            started = time.time_ns()
+            try:
+                result = attr(*args, **kwargs)
+            except duckdb.Error as error:
+                _save(
+                    self._connection.info
+                    | {
+                        "kind": "query",
+                        "parent_id": self._source["id"],
+                        "method": name,
+                        "sql": self.native.sql_query(),
+                        "started": started,
+                        "parameters": {"args": args, "kwargs": kwargs},
+                        "elapsed_ns": time.time_ns() - started,
+                        "error": str(error),
+                    }
+                )
+                raise
+            if isinstance(result, duckdb.DuckDBPyRelation):
+                return Relation(self._connection, result, self._source)
+            return result
+
+        return call
+
+    def fetchall(self) -> list[tuple[Any, ...]]:
+        """Execute only the final plan and record the rows it actually returned."""
+        with self._connection.submission(
+            self.native.sql_query(), self._source["parameters"], "fetchall"
+        ) as event:
+            event["parent_id"] = self._source["id"]
+            rows = self.native.fetchall()
+            event["columns"] = _columns(self.native)
+            event["fully_read"] = True
+            event["row_count"] = len(rows)
+            event["rows"] = rows
         return rows
 
 

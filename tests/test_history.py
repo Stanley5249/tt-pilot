@@ -59,6 +59,7 @@ def test_partial_fetch_and_parameters(process: Process):
         sql = "select $n::integer as number, random() as sample from range(2)"
         first = cursor.execute(sql, {"n": 3}).fetchone()
         assert first
+        cursor.complete()
         relation = cursor.sql("select 42")
         assert relation is not None
         assert relation.fetchall() == [(42,)]
@@ -70,7 +71,7 @@ def test_partial_fetch_and_parameters(process: Process):
             [sql],
         ).fetchall()
         assert json.loads(saved)[0] == list(first)
-        assert count == 2
+        assert count == 1
         assert json.loads(columns) == [["number", "INTEGER"], ["sample", "DOUBLE"]]
         assert (
             log.execute("select error from history where error is not null")
@@ -83,7 +84,7 @@ def test_partial_fetch_and_parameters(process: Process):
 
 def _read(file: Path) -> None:
     with Connection(duckdb.connect(config={"threads": 1})) as db:
-        db.execute("from read_parquet(?)", [str(file)])
+        db.execute("from read_parquet(?)", [str(file)]).fetchall()
 
 
 def test_concurrent_external_reads(tmp_path: Path):
@@ -118,8 +119,9 @@ def test_batch_and_relation_keep_the_returned_rows():
         assert db.executemany("select ?", [[1], [2]]).fetchone() == (2,)
         assert db.fetchall() == []
     with open_history() as log:
-        assert log.execute("select result(id) from history order by id").fetchall() == [
-            ("[[1]]",),
+        assert log.execute(
+            "select result(id) from history where row_count is not null order by id"
+        ).fetchall() == [
             ("[[1]]",),
             ("[[2]]",),
         ]
@@ -131,3 +133,42 @@ def test_sql_and_view_shorthand():
         assert cli.fetch(db, "numbers where n=1") == [{"n": 1}]
         assert cli.fetch(db, "values (1)") == [{"col0": 1}]
         assert cli.fetch(db, "explain select 1")[0]["explain_key"] == "physical_plan"
+
+
+def test_lazy_filter_and_duplicate_names():
+    with Connection(duckdb.connect()) as db:
+        query = "select * from range(10000) t(i)"
+        relation = db.sql(query)
+        assert relation is not None
+        assert relation.filter("i<2").fetchall() == [(0,), (1,)]
+        db.execute("select 1 as x, 2 as x")
+        assert [item[0] for item in db.description] == ["x", "x"]
+        assert db.fetchall() == [(1, 2)]
+        assert cli.fetch(db, "select 1 as x, 2 as x") == [{"x": 1, "x_1": 2}]
+        with pytest.raises(duckdb.Error, match="missing"):
+            relation.filter("missing")
+
+    with open_history() as log:
+        assert log.execute(
+            "select method,query_ok from history where error is not null"
+        ).fetchall() == [("filter", False)]
+        assert log.execute(
+            "select result(id) from history where sql ilike '%range%' and row_count is not null"
+        ).fetchall() == [("[[0],[1]]",)]
+
+
+def test_fetched_rows_accumulate_once():
+    with Connection(duckdb.connect()) as db:
+        db.execute("select * from range(5)")
+        assert db.fetchone() == (0,)
+        assert db.fetchmany(2) == [(1,), (2,)]
+        with open_history() as log:
+            assert log.execute(
+                "select row_count,fully_read,result(id) from history"
+            ).fetchone() == (3, False, "[[0],[1],[2]]")
+        assert db.fetchall() == [(3,), (4,)]
+        assert db.fetchall() == []
+    with open_history() as log:
+        assert log.execute("select row_count,fully_read,result(id) from history").fetchall() == [
+            (5, True, "[[0],[1],[2],[3],[4]]")
+        ]

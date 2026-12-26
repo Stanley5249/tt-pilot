@@ -318,7 +318,8 @@ def _query(args: argparse.Namespace) -> int:
     raw = sys.stdin.read() if args.query == "-" else args.query
     query = raw.strip() if raw else ""
     if args.flight == "history":
-        with journal.open_history() as db:
+        recent = args.rows if not (query or args.columns or args.json) else 0
+        with journal.open_history(recent=recent) as db:
             statement = (
                 query
                 or "SELECT id, started, kind, flight, sql, row_count, error FROM history ORDER BY id DESC"

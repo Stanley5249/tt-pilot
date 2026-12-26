@@ -8,13 +8,16 @@ SELECT id, meta->>'command_id' AS command_id, meta->>'kind' AS kind,
        coalesce(meta->>'flight_directory', meta->'run'->>'directory') AS flight_directory,
        meta->>'request' AS request, meta->>'method' AS method, meta->>'sql' AS sql,
        CASE WHEN kind = 'query' THEN (meta->>'error') IS NULL END AS query_ok,
+       (meta->>'fully_read')::BOOLEAN AS fully_read,
+       (meta->>'parent_id')::BIGINT AS parent_id,
        meta->'parameters' AS parameters, meta->'columns' AS result_columns,
-       (meta->>'elapsed_ns')::BIGINT / 1e6 AS elapsed_ms,
+       ((meta->>'elapsed_ns')::BIGINT + coalesce((meta->>'fetch_ns')::BIGINT,0)) / 1e6 AS elapsed_ms,
        (meta->>'row_count')::BIGINT AS row_count, meta->>'error' AS error,
        coalesce(meta->>'exit_code', meta->'run'->>'exit_code')::INTEGER AS exit_code, meta
 FROM events;
 
 COMMENT ON VIEW history IS 'Which commands, flights and queries ran here?
+Row counts cover fetched rows only. Only fully_read=true confirms the end of the result.
 Use command_id to group one invocation. A query error says nothing about benchmark correctness.';
 
 CREATE MACRO result(event_id) AS payload(event_id)::JSON;
