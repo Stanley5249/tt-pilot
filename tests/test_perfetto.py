@@ -107,7 +107,7 @@ def test_every_table_with_times_is_shown_or_has_a_reason(served: duckdb.DuckDBPy
 
 
 def test_shows_every_row(served: duckdb.DuckDBPyConnection, tmp_path: Path) -> None:
-    events = load(served, tmp_path, from_s=0, to_s=1e5)
+    events = load(served, tmp_path)
     slices = Counter(e["track"].split()[0] for e in events if "name" in e)
     [(host, ops, steps, unread, cores, requests)] = rows(
         served,
