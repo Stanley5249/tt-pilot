@@ -27,7 +27,7 @@ import duckdb
 
 from tt_pilot import client, hang, perfetto
 from tt_pilot.cores import leave_step_core
-from tt_pilot.recording import Recording, flights
+from tt_pilot.recording import Recording, history
 
 PORT = 9002  # Perfetto itself asks port 9001 for a trace processor
 ADDRESS = f"http://127.0.0.1:{PORT}"
@@ -78,18 +78,16 @@ def ensure() -> str:
 
 def listed() -> Iterator[dict[str, Any]]:
     """Return what the list shows of each flight, the newest first."""
-    for path in reversed(flights()):
-        try:
-            flight = Recording.load(path / "run.json")
-        except (LookupError, FileNotFoundError):  # of another version, or it began just now
-            continue
+    for flight in history()[0]:
+        path = flight.path
         yield {
             "flight": int(path.name),
             "started": flight.started_realtime_ns // 10**6,
             "started_ns": flight.started_ns,
             "seconds": (flight.ended_ns or time.monotonic_ns()) / 1e9 - flight.started_ns / 1e9,
             "directory": flight.directory,
-            "project": Path(flight.directory).name,
+            "project": flight.project,
+            "repository": flight.repository,
             "command": flight.title,
             "title": flight.short_title,
             "note": flight.note,

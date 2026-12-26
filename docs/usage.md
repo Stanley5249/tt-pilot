@@ -30,6 +30,8 @@ The [Tenstorrent glossary](https://github.com/Stanley5249/tt-skills/blob/main/sk
 
 ## Look back at a flight
 
+The project filter groups linked Git worktrees by their common Git directory. Outside Git it uses the working directory name. `log --json` includes the original directory.
+
 tt-pilot numbers every `run`, `compare` and `record` on this machine, from any project.
 
 ```sh

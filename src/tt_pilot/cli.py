@@ -23,7 +23,7 @@ from tt_pilot.handover import hand_over
 from tt_pilot.programs import by_command
 from tt_pilot.programs import compare as compare_recordings
 from tt_pilot.record import BUFFER_MB, attach, record
-from tt_pilot.recording import Recording, flights, state
+from tt_pilot.recording import Recording, flights, history, state
 from tt_pilot.variants import EditError, Variant, grid
 
 DISK_MB = 4096  # five minutes of a busy server
@@ -386,24 +386,22 @@ def _tell_overview(trace: perfetto.Exported) -> None:
 
 def _log(args: argparse.Namespace) -> int:
     rows: Rows = []
-    other = 0
-    for path in reversed(flights()):
-        try:
-            flight = Recording.load(path / "run.json")
-        except LookupError:
-            other += 1
-            continue
-        except FileNotFoundError:  # it began just now
-            continue
+    items, other = history()
+    for flight in items:
         rows.append(
             {
-                "flight": int(path.name),
+                "flight": int(flight.path.name),
                 "started": time.strftime(
                     "%m-%d %H:%M", time.localtime(flight.started_realtime_ns / 1e9)
                 ),
-                "project": Path(flight.directory).name,
+                "project": flight.project,
+                **(
+                    {"repository": flight.repository, "directory": flight.directory}
+                    if args.json
+                    else {}
+                ),
                 "seconds": round((flight.ended_ns - flight.started_ns) / 1e9, 1)
-                if flight.ended_ns
+                if flight.ended_ns is not None
                 else None,
                 "status": flight.status,
                 "slowest": flight.headline,

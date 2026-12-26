@@ -439,3 +439,34 @@ def test_record_leaves_a_live_writers_files(
     _finish(Collector(new_flight(), spool), 0)
     assert definitions.exists()
     assert str(spool) in capsys.readouterr().err
+
+
+def test_project_survives_a_removed_worktree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    repo, work = tmp_path / "model", tmp_path / "dev"
+    git = shutil.which("git")
+    assert git
+    for args in (
+        ["init", "-q", str(repo)],
+        [
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "-qm",
+            "initial",
+            "--allow-empty",
+        ],
+        ["-C", str(repo), "worktree", "add", "-q", "--detach", str(work)],
+    ):
+        subprocess.run([git, *args], check=True)
+    (work / "src").mkdir()
+    monkeypatch.chdir(work / "src")
+    flight = new_flight()
+    monkeypatch.chdir(repo)
+    shutil.rmtree(work)
+    saved = Recording.load(flight.path / "run.json")
+    assert saved.repository == new_flight().repository == str(repo / ".git")
+    assert saved.project == "model"

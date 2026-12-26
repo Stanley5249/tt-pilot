@@ -9,6 +9,7 @@ import json
 import os
 import shlex
 import shutil
+import subprocess
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -56,6 +57,7 @@ class Recording:
     """The subcommand, or ``worker`` for what a worker recorded and no flight has yet."""
     command: list[str] = field(default_factory=list)
     directory: str = field(default_factory=lambda: str(Path.cwd()))
+    repository: str = ""
     note: str = ""
     level: int = 1
     disk_mb: int = 0
@@ -90,6 +92,12 @@ class Recording:
             except FileExistsError:  # another flight began just now
                 number += 1
         recording = cls(path, kind, command, note=note, level=level, disk_mb=disk_mb)
+        with contextlib.suppress(OSError, subprocess.CalledProcessError):
+            recording.repository = subprocess.check_output(
+                ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],  # noqa: S607
+                stderr=subprocess.DEVNULL,
+                text=True,
+            ).strip()
         recording.environment = {
             key: value
             for key, value in sorted(os.environ.items())
@@ -125,6 +133,14 @@ class Recording:
         temporary = self.path / "run.json.tmp"
         temporary.write_text(json.dumps(content, indent=2) + "\n", newline="\n")
         temporary.replace(self.path / "run.json")
+
+    @property
+    def project(self) -> str:
+        """Display name of the repository shared by all its worktrees."""
+        if not self.repository:
+            return Path(self.directory).name
+        common = Path(self.repository)
+        return common.parent.name if common.name == ".git" else common.name.removesuffix(".git")
 
     @property
     def headline(self) -> str:
@@ -166,3 +182,17 @@ class Recording:
     def size(self) -> int:
         """Bytes on disk, without what can be computed again."""
         return sum(f.stat().st_size for f in self.path.glob("*/*") if f.is_file())
+
+
+def history() -> tuple[list[Recording], int]:
+    """Return newest flights first and count incompatible recordings."""
+    found = []
+    other = 0
+    for path in reversed(flights()):
+        try:
+            found.append(Recording.load(path / "run.json"))
+        except LookupError:
+            other += 1
+        except FileNotFoundError:
+            continue
+    return found, other

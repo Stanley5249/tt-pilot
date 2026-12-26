@@ -235,7 +235,7 @@
       const found = flights.filter((flight) => {
         const text = JSON.stringify(flight).toLowerCase();
         return (
-          (!project.value || flight.project === project.value) &&
+          (!project.value || (flight.repository || flight.project) === project.value) &&
           words.every((word) => text.includes(word))
         );
       });
@@ -263,13 +263,19 @@
         const text = await (await fetch("/flights")).text();
         if (text !== shown) {
           flights = JSON.parse((shown = text));
-          const names = [...new Set(flights.map((flight) => flight.project))].sort();
+          const projects = new Map(flights.map((f) => [f.repository || f.project, f.project]));
+          const names = [...projects.values()];
           const chosen = project.value;
           project.replaceChildren(
             new Option("All projects", ""),
-            ...names.map((name) => new Option(name)),
+            ...[...projects]
+              .sort((a, b) => a[1].localeCompare(b[1]))
+              .map(
+                ([key, name]) =>
+                  new Option(names.indexOf(name) === names.lastIndexOf(name) ? name : key, key),
+              ),
           );
-          project.value = names.includes(chosen) ? chosen : "";
+          project.value = projects.has(chosen) ? chosen : "";
           draw();
         }
       }
