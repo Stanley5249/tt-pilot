@@ -13,6 +13,7 @@ import json
 import math
 import os
 import shutil
+import statistics
 import sys
 import tempfile
 import time
@@ -155,15 +156,12 @@ class Comparison:
         for number in range(rounds):
             # A failed base run leaves the variants nothing to compare with, so stop.
             waiting = [t for t in self.tried if not number or self.unclear(t)]
-            if self._failed() or not waiting:
+            if self.base.error or not waiting:
                 break
             # The other way round each time, so that a slow drift cannot favor a place in the line.
             for tried in waiting[:: -1 if number % 2 else 1]:
                 self._measure(tried)
             self._measure(self.base)
-
-    def _failed(self) -> bool:
-        return bool(self.base.error)
 
     def _measure(self, tried: Tried) -> None:
         """Run one version and say at once what came out."""
@@ -256,15 +254,11 @@ class Comparison:
         }
 
     @staticmethod
-    def _mean(case: Case) -> float:
-        runs = case.ms
-        return sum(map(sum, runs)) / sum(map(len, runs))
-
-    def _times(self, case: Case) -> dict[str, float]:
-        """The mean of all runs, and the means of the fastest and the slowest run."""
-        means = [sum(run) / len(run) for run in case.ms]
+    def _times(case: Case) -> dict[str, float]:
+        """All runs of a case have the same step count."""
+        means = list(map(statistics.fmean, case.ms))
         return {
-            "mean_ms": round(self._mean(case), 3),
+            "mean_ms": round(statistics.fmean(means), 3),
             "fastest_run_ms": round(min(means), 3),
             "slowest_run_ms": round(max(means), 3),
         }
@@ -307,31 +301,35 @@ class Comparison:
         file.write_text(json.dumps(data), newline="\n")
         return file
 
-    def rows(self) -> list[dict[str, Any]]:
-        """One row per variant and case."""
+    def results(self) -> tuple[list[dict[str, Any]], str]:
+        """Build the table and flight summary from the same measurements."""
+        summary = []
         out: list[dict[str, Any]] = []
         for name, case in self.base.cases.items():
             row = {"variant": "base", "case": name} | self._times(case)
             out.append(row | {"runs": len(case.ms), "note": self.base.error})
         for tried in self.tried:
             if tried.error:
+                summary.append(f"{tried.name} failed")
                 out.append({"variant": tried.name, "status": "failed", "note": tried.error})
             for name, change in self.changes(tried).items():
                 row: dict[str, Any] = {"variant": tried.name, "case": name}
                 row |= self._times(tried.cases[name])
                 row["change_ms"] = round(change.ms, 3)
-                row["change_pct"] = (
-                    round(100 * change.ms / change.base_ms, 1) if change.base_ms else None
-                )
+                detail = f"{tried.name} {name}".rstrip() + f" {row['change_ms']:+g} ms"
+                if change.base_ms:
+                    row["change_pct"] = round(100 * change.ms / change.base_ms, 1)
+                    detail += f" ({row['change_pct']:+.1f}%)"
                 if self.least.adaptive:
                     row["margin_ms"] = round(change.margin, 3)
                 output = self._output(tried, name)
                 row |= {"output": output, "runs": len(tried.cases[name].ms)}
+                summary.append(detail if output == "same" else f"{detail} [{output}]")
                 if output in ("close", "different"):
                     error = largest_error(tried.cases[name].output, self.base.cases[name].output)
                     row["output_error"] = float(f"{error:.2g}") if math.isfinite(error) else None
                 out.append(row | {"note": "" if tried.diff else "no difference from the base"})
-        return out
+        return out, ", ".join(summary)
 
     def close(self) -> None:
         """Delete the copies."""

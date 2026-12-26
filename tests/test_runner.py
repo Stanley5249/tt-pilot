@@ -237,18 +237,19 @@ def test_a_comparison_reports_every_variant(checkout: Path, monkeypatch: pytest.
         ],
         rounds=4,
     )
-    assert all("verdict" not in row for row in comparison.rows())
-    half = [row for row in comparison.rows() if row["variant"] == "half"]
+    table, summary = comparison.results()
+    assert all("verdict" not in row for row in table)
+    half = [row for row in table if row["variant"] == "half"]
     assert half[0]["status"] == "failed"
     assert half[1]["mean_ms"] == 4
-    rows = {row["variant"]: row for row in comparison.rows()}
+    rows = {row["variant"]: row for row in table}
     assert rows["depth = 4"]["change_ms"] == 1
     assert rows["depth = 4"]["margin_ms"] > 0
     assert rows["depth = 2"]["change_ms"] == -1
     assert rows["depth = bad"]["status"] == "failed"
     assert "error: no such depth" in rows["depth = bad"]["note"]
     assert rows["short"]["status"] == "failed"
-    assert "[different]" in cli._summary(comparison.rows())
+    assert "[different]" in summary
     assert rows["output"]["output"] == "different"
     assert rows["depth = 4"]["output"] == "same"
     assert rows["nothing"]["note"] == "no difference from the base"
@@ -660,7 +661,7 @@ def test_trimmed_change_uses_the_measured_base(checkout: Path):
 
     comparison = Comparison(checkout, run, decide.Least("off"), trim_percent=5)
     comparison.go([Variant("fast")], 1)
-    assert cli._summary(comparison.rows()) == "fast -1 ms (-10.0%) [unchecked]"
+    assert comparison.results()[1] == "fast -1 ms (-10.0%) [unchecked]"
     comparison.close()
 
 

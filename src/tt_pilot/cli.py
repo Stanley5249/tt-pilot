@@ -218,8 +218,7 @@ def _compare(args: argparse.Namespace) -> int:
             os.close(folder)
         artifact = comparison.save(flight.path, argv, rounds)
         flight.exit_code = int(any(t.error for t in (comparison.base, *comparison.tried)))
-        rows = comparison.rows()
-        flight.result = _summary(rows)
+        rows, flight.result = comparison.results()
     print(f"tt-pilot: benchmark reports in {artifact}", file=sys.stderr, flush=True)
     seconds = time.monotonic() - comparison.started
     beside = {
@@ -264,20 +263,6 @@ def _compare(args: argparse.Namespace) -> int:
         return 1
     comparison.close()
     return 0
-
-
-def _summary(rows: Rows) -> str:
-    """The change of each variant, for the list of flights."""
-    changes = []
-    for row in rows:
-        if (ms := row.get("change_ms")) is None:
-            continue
-        pct = row["change_pct"]
-        relative = f" ({pct:+.1f}%)" if pct is not None else ""
-        check = "" if row["output"] == "same" else f" [{row['output']}]"
-        changes.append(f"{row['variant']} {row['case']}".rstrip() + f" {ms:+g} ms{relative}{check}")
-    changes += [f"{row['variant']} failed" for row in rows if row.get("status") == "failed"]
-    return ", ".join(changes)
 
 
 def _programs(path: Path, base_rounds: dict[str, range]) -> tuple[Rows, list[str], str]:
