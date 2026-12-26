@@ -30,11 +30,11 @@ CREATE MACRO host_time(tick, interval_row) AS interval_row.start_ns + ((tick - i
 -- tt-metal's hostdev/flight_recorder.h describes the two exponents in `flags`.
 CREATE VIEW cores AS
 SELECT pid, opening, chip, x, y, segment, replay, call, start_hi::BIGINT << 32 | start_lo AS start_cycle, cycles::BIGINT << t AS cycles,
-  (flags & 8) <> 0 AS compute, fpu::BIGINT << t AS fpu, sfpu::BIGINT << t AS sfpu, unpacker::BIGINT << t AS unpacker,
-  packer::BIGINT << t AS packer, noc_read::BIGINT << w AS noc_read, noc_write::BIGINT << w AS noc_write,
+  (flags & 8) <> 0 AS compute, COLUMNS(['fpu', 'sfpu', 'unpacker', 'packer'])::BIGINT << t AS '\0',
+  COLUMNS(['noc_read', 'noc_write'])::BIGINT << w AS '\0',
   brisc0::BIGINT << t AS brisc, brisc1::BIGINT << t AS brisc_buffer, brisc2::BIGINT << t AS brisc_semaphore,
   ncrisc0::BIGINT << t AS ncrisc, ncrisc1::BIGINT << t AS ncrisc_buffer, ncrisc2::BIGINT << t AS ncrisc_semaphore,
-  list_transform([mark0, mark1, mark2, mark3, mark4, mark5, mark6, mark7, mark8, mark9], lambda m: m::BIGINT << t) AS marks,
+  list_transform([*COLUMNS('^mark[0-9]$')], lambda m: m::BIGINT << t) AS marks,
   1::BIGINT << t AS resolution_cycles
 FROM (SELECT *, (flags >> 5 & 31)::INTEGER AS t, (flags >> 10 & 31)::INTEGER AS w FROM records);
 COMMENT ON VIEW cores IS

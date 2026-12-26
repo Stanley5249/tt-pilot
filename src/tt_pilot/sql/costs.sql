@@ -88,7 +88,7 @@ WITH judged AS (
   WHERE o.chip = on_chip AND o.trace = busiest(on_chip, of_trace) AND o.whole AND o.own_ns IS NOT NULL)
 SELECT what, verdict AS limited_by, count(*) AS samples, round(sum(us), 1) AS us,
   round(100 * sum(us) / nullif(sum(sum(us)) OVER (PARTITION BY what), 0), 1) AS label_pct,
-  round(avg(math_share), 3) AS math_share, round(avg(pack_share), 3) AS pack_share, round(avg(buffer_share), 3) AS buffer_share, round(avg(sync_share), 3) AS sync_share
+  round(avg(COLUMNS('.*_share$')), 3) AS '\0'
 FROM judged GROUP BY what, verdict ORDER BY sum(sum(us)) OVER (PARTITION BY what) DESC, what, sum(us) DESC, verdict;
 COMMENT ON MACRO TABLE limits IS
 'What limits each op, and would another threshold say something else?
@@ -120,9 +120,9 @@ least_us is the replay with no gaps and with every op at its math or at the best
 CREATE MACRO op_cores(of_call, on_chip := 0) AS TABLE
 WITH c AS (SELECT *, start_cycle - min(start_cycle) OVER (PARTITION BY pid, opening, replay, segment) AS late FROM cores WHERE call = of_call AND chip = on_chip)
 SELECT x, y, count(*) AS samples, round(avg(late)) AS start, round(avg(cycles)) AS cycles, round(avg(late + cycles)) AS "end",
-  round(avg(fpu)) AS fpu, round(avg(sfpu)) AS sfpu, round(avg(unpacker)) AS unpacker, round(avg(packer)) AS packer, 32 * round(avg(noc_read)) AS read_bytes,
-  32 * round(avg(noc_write)) AS write_bytes, round(avg(brisc)) AS brisc, round(avg(brisc_buffer)) AS brisc_buffer, round(avg(brisc_semaphore)) AS brisc_semaphore,
-  round(avg(ncrisc)) AS ncrisc, round(avg(ncrisc_buffer)) AS ncrisc_buffer, round(avg(ncrisc_semaphore)) AS ncrisc_semaphore
+  round(avg(COLUMNS(['fpu', 'sfpu', 'unpacker', 'packer']))) AS '\0',
+  32 * round(avg(noc_read)) AS read_bytes, 32 * round(avg(noc_write)) AS write_bytes,
+  round(avg(COLUMNS('^(brisc|ncrisc)'))) AS '\0'
 FROM c GROUP BY x, y ORDER BY "end" DESC;
 COMMENT ON MACRO TABLE op_cores IS
 'What did each core do for one call of an op?
