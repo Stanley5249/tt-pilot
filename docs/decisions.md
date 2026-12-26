@@ -162,7 +162,7 @@ The first rule called a `gelu` limited by unpacking, because the unpacker was bu
 
 Five older commands took 850 lines of Python over the same tables. Asking for another column still required SQL. Use a filter or a group first, then a view or macro if the question needs one. A review of about 1,170 commands found eight views whose answers readers could get with a filter or group. Keep helpers out of `help`.
 
-Keep `compare` and `diff` for comparisons across runs. Keep `tt-pilot perfetto` because it opens an interactive timeline and exports files.
+Keep `compare` and `diff` for comparisons across runs. Only `serve` starts a listener, so listing flights with `log` leaves no background process.
 
 ## Name a table after its rows
 
@@ -178,7 +178,9 @@ We gave a small model only the names in the schema and asked what one row was. I
 
 ## Show the timeline in Perfetto
 
-The [Perfetto command](perfetto.md) uses SQL to build the trace and a local page to open it in a frame. Direct file links failed behind a forwarded port. The page passes the trace to Perfetto and starts queries over the visible data.
+The [flight page](perfetto.md) uses SQL to build the trace and a local page to open it in a frame. Direct file links failed behind a forwarded port. The page passes the trace to Perfetto and starts queries over the visible data.
+
+The browser offers named queries from DuckDB. Custom SQL stays in the CLI because it can read and write local files.
 
 JSON traces added process numbers to every chip name. [Perfetto's format](../src/tt_pilot/sql/protobuf.sql) preserves names, units and track order, but leaves the process minimap empty. Each million core slices took about 1 GB in the browser, so long recordings open as an overview.
 

@@ -1,23 +1,12 @@
-"""The local web page: the list of flights, and each flight in Perfetto.
-
-Perfetto is a web page of its own. Ours holds it in a frame and hands it the trace, so nothing leaves this machine and any
-forwarded port works. The first command that shows a link starts the server, which then stays in the background.
-"""
+"""Browse local flights and pass traces to Perfetto through the browser."""
 
 import contextlib
-import hashlib
 import json
+import math
 import os
 import re
 import shutil
-import signal
-import subprocess
-import sys
 import textwrap
-import threading
-import time
-import urllib.request
-from collections.abc import Iterator
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -26,86 +15,54 @@ from urllib.parse import parse_qs, urlsplit
 
 import duckdb
 
-from tt_pilot import client, hang, perfetto
+from tt_pilot import hang, perfetto
 from tt_pilot.cores import leave_step_core
+from tt_pilot.evidence import open_evidence, rows_from
 from tt_pilot.recording import Recording, history
 
 PORT = 9002  # Perfetto itself asks port 9001 for a trace processor
 ADDRESS = f"http://127.0.0.1:{PORT}"
-IDLE = 12 * 3600  # seconds without a request after which the server ends
+PAGE_ROWS = 500
 PACKAGE = Path(__file__).parent
 
 
-def build() -> str:
-    """Return what tells this version of the code from others, also between environments."""
-    digest = hashlib.sha256()
-    for file in sorted(PACKAGE.rglob("*")):
-        if file.suffix in {".py", ".sql", ".html"}:
-            digest.update(file.read_bytes())
-    return digest.hexdigest()[:12]
+def check_range(begin: float | None, end: float | None) -> None:
+    """Reject a range that cannot select a part of the timeline."""
+    if any(t is not None and (not math.isfinite(t) or t < 0) for t in (begin, end)):
+        raise LookupError("use nonnegative seconds for --from and --to")
+    if end is not None and end <= (begin or 0):
+        raise LookupError("--to must be later than the start")
 
 
-def ensure() -> str:
-    """Start the server unless one with this code runs, and return its address."""
-    file = client.home() / "server"
-    wanted = build()
-    with contextlib.suppress(OSError, ValueError):
-        pid, code = file.read_text().split()
-        if client.alive(pid):
-            if code == wanted:
-                return ADDRESS
-            os.kill(int(pid), signal.SIGTERM)
-            while client.alive(pid):
-                time.sleep(0.02)
-    with (client.home() / "server.log").open("a") as log:
-        process = subprocess.Popen(
-            [sys.executable, "-P", "-m", "tt_pilot.server"],
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=log,
-            start_new_session=True,
-            cwd="/",
-        )
-    while process.poll() is None:
-        with contextlib.suppress(OSError), urllib.request.urlopen(f"{ADDRESS}/build") as answer:  # noqa: S310
-            if answer.read().decode() == wanted:
-                file.write_text(f"{process.pid} {wanted}", newline="\n")
-                return ADDRESS
-        time.sleep(0.05)
-    raise LookupError(
-        f"the web page did not start, see {client.home() / 'server.log'}. Another program may use port {PORT}"
-    )
+def serve(path: str) -> None:
+    """Keep the page available until Ctrl+C."""
+    leave_step_core()
+    with Server() as server, contextlib.suppress(KeyboardInterrupt):
+        print(f"{ADDRESS}{path}", flush=True)  # noqa: T201
+        server.serve_forever()
 
 
-def listed() -> Iterator[dict[str, Any]]:
-    """Return what the list shows of each flight, the newest first."""
-    for flight in history()[0]:
-        row = flight.listing()
-        yield row | {
-            "started_ns": flight.started_ns,
-            "title": flight.short_title,
-            "result": flight.result,
-            "moments": flight.moments,
-            "recorded": row["status"] == "running" or (flight.path / "records").is_dir(),
-            "hung": (flight.path / "hang" / hang.REPORT).exists(),
-        }
+def summary(flight: Recording) -> dict[str, Any]:
+    """Return the same flight details on the list and its own page."""
+    row = flight.listing()
+    return row | {
+        "started_ns": flight.started_ns,
+        "title": flight.short_title,
+        "result": flight.result,
+        "moments": flight.moments,
+        "recorded": row["status"] == "running" or (flight.path / "records").is_dir(),
+        "hung": (flight.path / "hang" / hang.REPORT).exists(),
+    }
 
 
 class Server(ThreadingHTTPServer):
-    """Answer only this machine, and end when nobody asks any more."""
+    """Listen on loopback."""
 
     daemon_threads = True
 
     def __init__(self, port: int = PORT) -> None:
         """Take the port."""
         super().__init__(("127.0.0.1", port), Handler)
-        self.asked = time.monotonic()
-
-    @override
-    def service_actions(self) -> None:
-        if time.monotonic() - self.asked > IDLE:
-            threading.Thread(target=self.shutdown).start()
-            self.asked = time.monotonic()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -117,22 +74,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         """Answer one request."""
-        if isinstance(self.server, Server):
-            self.server.asked = time.monotonic()
         url = urlsplit(self.path)
         with contextlib.suppress(BrokenPipeError, ConnectionResetError):
             try:
-                self._answer(url.path, parse_qs(url.query))
+                self._answer(url.path, parse_qs(url.query, keep_blank_values=True))
             except (LookupError, ValueError, FileNotFoundError, duckdb.Error) as error:
                 self._send(str(error).encode(), "text/plain", HTTPStatus.NOT_FOUND)
 
     def _answer(self, path: str, query: dict[str, list[str]]) -> None:
         if path == "/":
             self._send((PACKAGE / "web/list.html").read_bytes(), "text/html")
-        elif path == "/build":
-            self._send(build().encode(), "text/plain")
+        elif path == "/style.css":
+            self._send((PACKAGE / "web/style.css").read_bytes(), "text/css")
         elif path == "/flights":
-            self._send(json.dumps(list(listed())).encode(), "application/json")
+            self._send(json.dumps([summary(f) for f in history()[0]]).encode(), "application/json")
         elif match := re.fullmatch(r"/(\d+)(/[a-z0-9.-]*)?", path):
             self._flight(Recording.find(match[1]), match[2] or "", query)
         else:
@@ -140,18 +95,50 @@ class Handler(BaseHTTPRequestHandler):
 
     def _flight(self, flight: Recording, what: str, query: dict[str, list[str]]) -> None:
         if not what:
-            self._send((PACKAGE / "web/flight.html").read_bytes(), "text/html")
+            page = "flight" if query.keys() & {"from", "to", "timeline"} else "overview"
+            self._send((PACKAGE / f"web/{page}.html").read_bytes(), "text/html")
+        elif what == "/summary":
+            self._send(json.dumps(summary(flight)).encode(), "application/json")
+        elif what == "/query":
+            with open_evidence(flight) as db:
+                catalog = rows_from(
+                    db.execute(
+                        "FROM help WHERE len(parameters) = 0 OR name IN ('slow_replays', 'costs', 'bounds', 'limits', 'marks', 'trace_ops') ORDER BY name"
+                    )
+                )
+                name = query.get("view", ["moments"])[0]
+                permitted = {item["name"]: item["parameters"] for item in catalog}
+                if name not in permitted or not re.fullmatch("[a-z0-9_]+", name):
+                    raise LookupError(f"unknown view {name}")
+                meanings = dict(db.execute("SELECT name, meaning FROM columns").fetchall())
+                suffix = "()" if permitted[name] else ""
+                cursor = db.execute(f'FROM "{name}"{suffix} LIMIT {PAGE_ROWS + 1}')
+                names = [column[0] for column in cursor.description or ()]
+                data = cursor.fetchall()
+                result = {
+                    "catalog": catalog,
+                    "columns": names,
+                    "meanings": [meanings.get(n) for n in names],
+                    "rows": data[:PAGE_ROWS],
+                    "more": len(data) > PAGE_ROWS,
+                    "started": flight.started_ns,
+                    "headline": flight.headline,
+                }
+            self._send(json.dumps(result, default=str).encode(), "application/json")
         elif what == "/hang":
             report = json.loads((flight.path / "hang" / hang.REPORT).read_text())
             self._send(report["summary"].encode(), "text/plain")
-        elif what == "/timeline":
+        elif what in {"/timeline", "/download"}:
             begin, end = (
                 float(query[name][0]) if name in query else None for name in ("from", "to")
             )
+            check_range(begin, end)
             home = f"http://{self.headers.get('Host', '')}"
-            file, exported = perfetto.trace(flight, begin, end, home)
+            file, exported = perfetto.trace(flight, begin, end, home if what == "/timeline" else "")
             label = (flight.note or "").strip() or flight.short_title
             answer = {
+                "left_out": exported.left_out,
+                "opener": perfetto.opener(exported) if what == "/download" else None,
                 "title": f"{flight.path.name} {textwrap.shorten(label, width=64, placeholder='...')}",
                 "address": perfetto.address(exported),
                 "trace": f"/{flight.path.name}/{file.name}",
@@ -174,9 +161,3 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(size))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-
-
-if __name__ == "__main__":
-    leave_step_core()  # before DuckDB starts its threads
-    with Server() as server:
-        server.serve_forever()

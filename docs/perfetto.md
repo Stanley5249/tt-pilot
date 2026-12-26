@@ -1,19 +1,15 @@
 # Timeline in Perfetto
 
-`tt-pilot perfetto` shows a [flight](usage.md#look-back-at-a-flight) on one time axis: what each request waited for, what the host did, and what every Tensix core ran. Use it to find where time went. Use [`tt-pilot query`](usage.md#query) when you know the question and want a number.
+Run `tt-pilot serve` and open the printed URL. Click a wait to see it on the timeline, or choose a [flight](usage.md#look-back-at-a-flight) and click **Open Perfetto**. The timeline opens at the slowest moment. Set **From** or **To** to inspect a shorter part.
 
 ```sh
-tt-pilot perfetto                              # the latest flight
-tt-pilot perfetto 42 --from 31.4 --to 32.6     # a part, in seconds of the flight
+tt-pilot serve latest                         # the latest flight
+tt-pilot serve 42 --from 31.4 --to 32.6       # the timeline for part of flight 42
 ```
 
-Replace 42 with a flight number from `tt-pilot log`. The command prints a link such as `http://127.0.0.1:9002/42`. The page opens the flight in [Perfetto](https://ui.perfetto.dev) inside your browser and does not upload it. If the local server exits while the flight still exists, run `tt-pilot log` to restart it. `http://127.0.0.1:9002` lists all flights and opens each in a new tab.
+The page passes the trace to [Perfetto](https://ui.perfetto.dev) in your browser without uploading it. Keep `serve` running while opening links.
 
-To send a part to somebody who has no tt-pilot, save it as a file. The command also writes `part.html`, so send both. They open `part.html`, which goes to Perfetto, and drop the trace on the page. The trace also opens on https://ui.perfetto.dev alone, but without the [tables](#tables). Look for paths and names in the details that you do not want to share.
-
-```sh
-tt-pilot perfetto 42 --from 31.4 --to 32 --save part.pftrace.zst
-```
+To share a part, set the interval on the flight page, click **Prepare download** and download both files. Check the trace for private names and paths before sending it. The recipient opens the HTML file and drops the trace into Perfetto to see the [tables](#tables).
 
 If your browser runs on another machine, forward the port first. Any free local port works, such as `ssh -L 49002:127.0.0.1:9002 HOST` and then `http://127.0.0.1:49002`.
 

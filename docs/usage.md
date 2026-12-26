@@ -84,7 +84,11 @@ If a collector died, use `tt-pilot record --attach FOLDER` on the flight with it
 
 ## Look back at a flight
 
-Each `run`, `compare` or `record` gets a flight number shared across projects. Use `tt-pilot log` to find a flight with device records. Replace `latest` with its number to keep inspecting it after the next run. Use `tt-pilot perfetto latest` for a [timeline](perfetto.md) or [history](#query-local-history) for earlier SQL and benchmark reports.
+Each `run`, `compare` or `record` gets a flight number shared across projects. Use `tt-pilot log` to find a flight with device records. Replace `latest` with its number to keep inspecting it after the next run. Use [history](#query-local-history) for earlier SQL and benchmark reports.
+
+Run `tt-pilot serve` and open the printed URL to browse flights. Use `tt-pilot serve latest` to open the newest flight. Choose **Open Perfetto** for the [timeline](perfetto.md). Ctrl+C stops the server.
+
+Under **Query**, choose a view or a macro with default arguments. The page shows up to 500 rows, column meanings and the command for the full result. Bars compare values in each column among the rows shown. Choose **Open** beside an interval to see it in Perfetto.
 
 Flights live under `$XDG_STATE_HOME/tt-pilot/flights` or `~/.local/state/tt-pilot/flights`. Starting another flight can remove older inactive flights under the [expiry rule](../src/tt_pilot/recording.py). To keep one, copy its [folder](architecture.md#layout-of-a-flight) and query it by path, for example `tt-pilot query ./saved-flight health`. Omit rebuildable `cache-*` and `trace-*` files. Review request IDs, paths and environment variables before sharing.
 

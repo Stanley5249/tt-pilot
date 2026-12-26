@@ -55,7 +55,7 @@ def trace(
     about = file.with_suffix("").with_suffix(".about")
     with EXPORTING, locked(recording.path):
         if recording.ended_ns is None or not (about.exists() and file.exists()):
-            link = f"{home}/{recording.path.name}"
+            link = f"{home}/{recording.path.name}" if home else ""
             with (
                 tempfile.TemporaryDirectory(dir=recording.path) as folder,
                 open_locked(recording) as db,

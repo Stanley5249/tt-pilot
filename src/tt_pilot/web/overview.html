@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width" />
+  <title>Flight</title>
+  <link rel="stylesheet" href="/style.css" />
+  <style>
+    h2 {
+      font-size: 16px;
+      margin: 0;
+    }
+    header {
+      margin-top: 16px;
+    }
+    section {
+      margin-top: 24px;
+      border-top: 1px solid var(--line);
+      padding-top: 16px;
+    }
+    form {
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    input {
+      width: 7em;
+    }
+    button {
+      font: inherit;
+      cursor: pointer;
+      padding: 4px 10px;
+    }
+    #table {
+      overflow: auto;
+      max-height: 60vh;
+    }
+    th {
+      padding: 6px 8px;
+      position: sticky;
+      top: 0;
+      background: Canvas;
+      white-space: nowrap;
+    }
+    td {
+      max-width: 48ch;
+      overflow-wrap: break-word;
+      padding: 6px 8px;
+    }
+    table {
+      width: max-content;
+      min-width: 100%;
+    }
+    td.number {
+      background: linear-gradient(
+        to right,
+        color-mix(in srgb, var(--link) 13%, transparent) var(--bar, 0%),
+        transparent 0
+      );
+    }
+    #command {
+      white-space: pre-wrap;
+    }
+    #result {
+      white-space: pre-line;
+    }
+    summary {
+      cursor: pointer;
+    }
+    dl {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 6px;
+    }
+    dd {
+      margin: 0;
+    }
+    .links {
+      display: flex;
+      gap: 16px;
+    }
+  </style>
+  <a href="/">All flights</a>
+  <header>
+    <h1></h1>
+    <span id="status" class="quiet"></span>
+  </header>
+  <div id="command" class="command"></div>
+  <div id="note"></div>
+  <p id="result"></p>
+  <p id="error" class="bad" role="alert"></p>
+  <main hidden>
+    <section>
+      <form target="_blank">
+        <h2>Timeline</h2>
+        <label>From <input name="from" type="number" min="0" step="any" placeholder="0" /> s</label>
+        <label>To <input name="to" type="number" min="0" step="any" placeholder="End" /> s</label>
+        <button>Open Perfetto</button>
+        <button type="button" id="prepare">Prepare download</button>
+      </form>
+      <p class="links" id="files" role="status"></p>
+    </section>
+    <section>
+      <header>
+        <h2>Query</h2>
+        <select aria-label="View"></select
+        ><code></code>
+      </header>
+      <strong id="question"></strong>
+      <p class="quiet" id="details"></p>
+      <details>
+        <summary>Column meanings</summary>
+        <dl></dl>
+      </details>
+      <p id="count" role="status"></p>
+      <div id="table"><table></table></div>
+    </section>
+  </main>
+  <script type="module">
+    const $ = (selector) => document.querySelector(selector);
+    const path = location.pathname;
+    const view = $("select");
+    const form = $("form");
+    const files = $("#files");
+    const error = $("#error");
+    async function read(route) {
+      const response = await fetch(path + "/" + route);
+      if (!response.ok) throw Error(await response.text());
+      return response.json();
+    }
+    function node(tag, text) {
+      const el = document.createElement(tag);
+      el.textContent = text;
+      return el;
+    }
+    function range() {
+      const params = new URLSearchParams(new FormData(form));
+      for (const key of ["from", "to"]) if (!params.get(key)) params.delete(key);
+      if (params.has("to") && Number(params.get("to")) <= Number(params.get("from")))
+        throw Error("End must be later than start.");
+      return params.toString() || "timeline";
+    }
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      error.textContent = "";
+      try {
+        window.open(path + "?" + range(), "_blank", "noopener");
+      } catch (e) {
+        error.textContent = e.message;
+      }
+    };
+    let opener;
+    form.oninput = () => {
+      files.replaceChildren();
+      if (opener) URL.revokeObjectURL(opener);
+    };
+    $("#prepare").onclick = async () => {
+      if (!form.reportValidity()) return;
+      form.oninput();
+      error.textContent = "";
+      try {
+        const part = range();
+        files.textContent = "Preparing trace…";
+        $("#prepare").disabled = true;
+        const data = await read("download?" + part);
+        if (part !== range()) return;
+        const trace = node("a", "Download trace");
+        trace.href = data.trace;
+        trace.download = "flight-" + path.slice(1) + ".pftrace.zst";
+        const page = node("a", "Download HTML");
+        page.href = opener = URL.createObjectURL(new Blob([data.opener], { type: "text/html" }));
+        page.download = "flight-" + path.slice(1) + ".html";
+        files.replaceChildren(
+          trace,
+          page,
+          data.left_out
+            ? "Overview only. Shorten the interval to include ops."
+            : "Share both files to include the Perfetto tables.",
+        );
+      } catch (e) {
+        files.textContent = e.message;
+      } finally {
+        $("#prepare").disabled = false;
+      }
+    };
+    function draw({ columns, meanings, rows, more, started }) {
+      const table = $("table");
+      const head = table.createTHead().insertRow();
+      const start = columns.indexOf("start_ns"),
+        end = columns.indexOf("end_ns");
+      const timed = start >= 0 && end >= 0;
+      if (timed) head.append(node("th", "Timeline"));
+      const maxima = columns.map((name, i) => {
+        const th = node("th", name);
+        th.title = meanings[i] ?? "";
+        if (rows.some((row) => typeof row[i] === "number")) th.className = "number";
+        head.append(th);
+        $("dl").append(node("dt", name), node("dd", meanings[i] ?? "Unknown"));
+        return /_(ms|us|pct|gbps|mhz)$|^(ms|ns|execution_ns|wait_for_host_ns|next_queued_ns|period_ns|queued_ns)$/.test(
+          name,
+        )
+          ? Math.max(0, ...rows.map((row) => row[i] ?? 0))
+          : 0;
+      });
+      const body = table.createTBody();
+      for (const values of rows) {
+        const row = body.insertRow();
+        if (timed) {
+          const cell = row.insertCell();
+          if (values[start] != null && values[end] != null) {
+            const margin = Math.max(5e6, (values[end] - values[start]) / 2);
+            const at = (ns) => Math.max(0, ns - started) / 1e9;
+            const link = node("a", "Open");
+            link.href =
+              path + "?from=" + at(values[start] - margin) + "&to=" + at(values[end] + margin);
+            link.target = "_blank";
+            cell.append(link);
+          }
+        }
+        values.forEach((value, i) => {
+          const cell = row.insertCell();
+          cell.textContent =
+            value == null ? "NULL" : typeof value === "object" ? JSON.stringify(value) : value;
+          if (value == null) cell.className = "quiet";
+          if (typeof value === "number") {
+            cell.className = "number";
+            if (maxima[i] && value > 0)
+              cell.style.setProperty("--bar", (100 * value) / maxima[i] + "%");
+          }
+        });
+      }
+      $("#count").textContent =
+        (more ? "First " + rows.length + " rows" : rows.length + " rows") +
+        (maxima.some(Boolean) ? " · Bars compare values within each column." : "");
+    }
+    async function query() {
+      const name = view.value || new URLSearchParams(location.search).get("view") || "moments";
+      view.disabled = true;
+      $("table").replaceChildren();
+      $("dl").replaceChildren();
+      $("#question").textContent = $("#details").textContent = "";
+      $("#count").textContent = "Reading flight…";
+      $("code").textContent = "tt-pilot query " + path.slice(1) + " " + name;
+      try {
+        const data = await read("query?view=" + encodeURIComponent(name));
+        view.replaceChildren(...data.catalog.map((item) => new Option(item.name, item.name)));
+        view.value = name;
+        const item = data.catalog.find((item) => item.name === name);
+        $("#question").textContent = item.question;
+        $("#details").textContent = item.details;
+        $("#result").textContent = data.headline;
+        draw(data);
+      } catch (e) {
+        $("#count").textContent = e.message;
+      } finally {
+        view.disabled = false;
+      }
+    }
+    view.onchange = () => {
+      history.replaceState(null, "", "?view=" + view.value);
+      query();
+    };
+    try {
+      const f = await read("summary");
+      document.title = $("h1").textContent = "Flight " + f.flight + " · " + f.project;
+      $("#status").textContent = f.status + " · " + f.seconds.toFixed(2) + " s";
+      $("#command").textContent = f.command;
+      $("#note").textContent = f.note;
+      $("#result").textContent = f.slowest;
+      if (f.hung) {
+        const link = node("a", "Hang report");
+        link.href = path + "/hang";
+        $("#result").after(link);
+      }
+      if (f.recorded) {
+        $("main").hidden = false;
+        await query();
+      } else $("#status").append(" · No device records");
+    } catch (e) {
+      error.textContent = e.message;
+    }
+  </script>
+</html>

@@ -1,0 +1,88 @@
+:root {
+  color-scheme: light dark;
+  font:
+    14px/1.45 system-ui,
+    sans-serif;
+  --quiet: light-dark(#5f6368, #9aa0a6);
+  --line: light-dark(#e3e5e8, #35373b);
+  --link: light-dark(#0b57d0, #a8c7fa);
+  --bad: light-dark(#b3261e, #f2b8b5);
+}
+body {
+  margin: 0 auto;
+  padding: 20px 28px 60px;
+  max-width: 1500px;
+}
+header {
+  flex-wrap: wrap;
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  margin-bottom: 8px;
+}
+h1 {
+  font-size: 20px;
+  margin: 0 auto 0 0;
+}
+input,
+select {
+  font: inherit;
+  padding: 4px 8px;
+}
+input {
+  width: 22em;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--quiet);
+}
+th,
+td {
+  padding: 6px 14px 6px 0;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+.number {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.day th {
+  padding-top: 22px;
+  color: inherit;
+  font-weight: 600;
+}
+tbody tr:not(.day):hover {
+  background: light-dark(#f5f7fa, #26282c);
+}
+a {
+  color: var(--link);
+  text-decoration: none;
+}
+a:hover,
+a:focus-visible {
+  text-decoration: underline;
+}
+.project {
+  white-space: nowrap;
+}
+.command {
+  font-family: ui-monospace, monospace;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.quiet {
+  color: var(--quiet);
+}
+.bad {
+  color: var(--bad);
+}
+.moment {
+  display: block;
+  white-space: nowrap;
+}

@@ -48,7 +48,7 @@ On chip 0, `ff_compute` alone took 254 us longer per matched replay with depth 4
 
 - [Report benchmark results](docs/usage.md#use-your-own-benchmark) and [compare edits](docs/usage.md#measure-an-edit-against-unchanged-code).
 - [Record a server](docs/usage.md#record-a-server), [follow a slow request](docs/usage.md#follow-a-slow-request) or [inspect a hang](docs/usage.md#inspect-a-hang).
-- [Query a flight](docs/usage.md#query), [compare flights](docs/usage.md#compare-two-flights) or [open a timeline in Perfetto](docs/perfetto.md).
+- [Query a flight](docs/usage.md#query), [compare flights](docs/usage.md#compare-two-flights) or [browse flights and timelines with `tt-pilot serve`](docs/perfetto.md).
 - [Recover earlier SQL and reports](docs/usage.md#query-local-history) or [keep a flight](docs/usage.md#look-back-at-a-flight).
 - [Instrument a workload](docs/usage.md#instrument-a-workload) or look up [Tenstorrent terms](https://github.com/Stanley5249/tt-skills/blob/main/skills/tenstorrent/references/glossary.md).
 - [Change and test tt-pilot](CONTRIBUTING.md), review the [architecture](docs/architecture.md) or check [past experiments and decisions](docs/decisions.md).

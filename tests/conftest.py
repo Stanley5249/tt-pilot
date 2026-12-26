@@ -9,7 +9,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from tt_pilot import server
 from tt_pilot.collect import DATA_OFFSET, HEADER, Collector
 from tt_pilot.evidence import open_evidence
 from tt_pilot.history import Connection
@@ -190,7 +189,6 @@ class Process:
 @pytest.fixture(autouse=True)
 def own_folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep tests away from the flights, the worker and the web page of this machine."""
-    monkeypatch.setattr(server, "ensure", lambda: server.ADDRESS)
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "runtime"))
 

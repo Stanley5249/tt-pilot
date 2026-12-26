@@ -274,18 +274,6 @@ def test_only_a_saved_file_starts_at_its_part(served: Connection, tmp_path: Path
         assert flight["dur"] == dur
 
 
-def test_save_writes_a_page_that_opens_the_tables(served: Connection, tmp_path: Path) -> None:
-    served.close()
-    file = tmp_path / "part.pftrace.zst"
-    part = ["--from", "0.004", "--to", "0.0195"]
-    assert cli.main(["perfetto", "1", *part, "--save", str(file)]) == 0
-    assert file.exists()
-    page = (tmp_path / "part.html").read_text(encoding="utf-8")
-    assert f'location.replace("{perfetto.UI}/#!/?startupCommands=' in page
-    assert "RunQueryAndShowTab" in page
-    assert "&visStart=4000000&visEnd=19500000" in page
-
-
 def test_a_core_that_ran_outside_the_part_is_left_out(process: Process, tmp_path: Path) -> None:
     process.open_chip()
     process.capture(1, "Op1DeviceOperation")
@@ -455,6 +443,17 @@ def address() -> Iterator[str]:
         running.shutdown()
 
 
+def test_only_serve_starts_the_page(served: Connection, monkeypatch: pytest.MonkeyPatch) -> None:
+    served.close()
+    paths: list[str] = []
+    monkeypatch.setattr(server, "serve", paths.append)
+    assert cli.main(["log"]) == 0
+    assert cli.main(["serve"]) == 0
+    assert cli.main(["serve", "latest", "--from", "0.1", "--to", "0.2"]) == 0
+    assert cli.main(["serve", "1", "--to", "0"]) == 2
+    assert paths == ["", "/1?from=0.1&to=0.2"]
+
+
 def test_serves_flights_and_nothing_else(served: Connection, address: str) -> None:
     served.close()
 
@@ -467,13 +466,30 @@ def test_serves_flights_and_nothing_else(served: Connection, address: str) -> No
     assert flight["moments"][0]["what"] == "wait for step"
     assert b"<title>" in get("/")
     assert b"<title>" in get("/1")
+    result = json.loads(get("/1/query?view=replays"))
+    assert len(result["rows"]) == 4
+    assert "next_queued_ns" in result["columns"]
+    assert "limited_by" in json.loads(get("/1/query?view=limits"))["columns"]
+    part = json.loads(get("/1/download?from=0.004&to=0.0195"))
+    assert get(part["trace"]).startswith(b"\x28\xb5\x2f\xfd")
+    page = part["opener"]
+    assert f'location.replace("{perfetto.UI}/#!/?startupCommands=' in page
+    assert "RunQueryAndShowTab" in page
+    assert "&visStart=4000000&visEnd=19500000" in page
     timeline = json.loads(get("/1/timeline?from=0.001&to=0.02"))
     assert timeline["title"] == "1 record test"
     assert "&ts=" not in timeline["address"]
     assert "&visStart=1000000&visEnd=20000000" in timeline["address"]
     assert get(timeline["trace"]).startswith(b"\x28\xb5\x2f\xfd")  # zstd
     assert json.loads(get("/1/timeline?from=0.001&to=0.02")) == timeline
-    for path in ("/2", "/1/run.json", "/1/trace-0.pftrace.zst", "/../1", "/1/timeline?from=x"):
+    for path in (
+        "/2",
+        "/1/query?view=run.json",
+        "/1/run.json",
+        "/1/trace-0.pftrace.zst",
+        "/../1",
+        "/1/timeline?from=x",
+    ):
         with pytest.raises(urllib.error.HTTPError, match="404"):
             get(path)
 

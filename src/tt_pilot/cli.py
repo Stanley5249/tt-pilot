@@ -17,7 +17,7 @@ from typing import Any
 
 import duckdb
 
-from tt_pilot import client, hang, perfetto, server
+from tt_pilot import client, hang, server
 from tt_pilot import history as journal
 from tt_pilot.compare import Comparison
 from tt_pilot.compare import __doc__ as compare_help
@@ -343,36 +343,25 @@ def _query(args: argparse.Namespace) -> int:
     return 0
 
 
-def _perfetto(args: argparse.Namespace) -> int:
-    flight = Recording.find(args.flight)
-    if flight.path not in flights():
-        raise LookupError(f"copy {flight.path} to {state() / 'flights'}/NUMBER to open it")
-    begin, end = getattr(args, "from"), args.to
-    if args.save:
-        trace = perfetto.export(open_evidence(flight), args.save, from_s=begin, to_s=end)
-        name = args.save.name.removesuffix(".zst").removesuffix(".pftrace")
-        page = args.save.with_name(f"{name}.html")
-        page.write_text(perfetto.opener(trace), encoding="utf-8", newline="\n")
-        print(f"{args.save}, {args.save.stat().st_size / 1e6:.1f} MB")
-        print(f"{page} opens Perfetto with the tables. Then drop the trace on that page")
-        _tell_overview(trace)
-        return 0
-    # Made here, so that its errors and its wait are in the terminal.
-    _, trace = perfetto.trace(flight, begin, end, server.ADDRESS)
+def _serve(args: argparse.Namespace) -> int:
+    path = ""
+    if args.flight:
+        flight = Recording.find(args.flight)
+        if flight.path not in flights():
+            raise LookupError(f"copy {flight.path} to {state() / 'flights'}/NUMBER to open it")
+        path = f"/{flight.path.name}"
+    server.check_range(args.begin, args.to)
     part = "&".join(
-        f"{name}={at:g}" for name, at in (("from", begin), ("to", end)) if at is not None
+        f"{key}={value}"
+        for key, value in (("from", args.begin), ("to", args.to))
+        if value is not None
     )
-    print(f"{server.ensure()}/{flight.path.name}{'?' * bool(part)}{part}")
-    _tell_overview(trace)
+    if part:
+        if not path:
+            raise LookupError("choose a flight for --from or --to")
+        path += "?" + part
+    server.serve(path)
     return 0
-
-
-def _tell_overview(trace: perfetto.Exported) -> None:
-    if trace.left_out:
-        client.say(
-            f"this is an overview, because Perfetto opens {trace.left_out / 1e6:.0f} million ops on cores too slowly. "
-            "Pick a shorter time with --from and --to to see each op"
-        )
 
 
 def _log(args: argparse.Namespace) -> int:
@@ -389,8 +378,6 @@ def _log(args: argparse.Namespace) -> int:
     show(rows, args)
     if other:
         client.say(f"{other} more flights are from another version")
-    if not args.json:
-        client.say(f"see them at {server.ensure()}")
     return 0
 
 
@@ -427,7 +414,7 @@ Use the card
 Look back
   log       list the flights and their slowest moments
   query     ask one flight with SQL
-  perfetto  open one flight on a timeline
+  serve     browse flights, queries and timelines in a browser
   diff      compare two flights
 
 Each run, compare and record is a flight with a number. `tt-pilot COMMAND --help` explains a command."""
@@ -583,19 +570,15 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915, one place for the wh
     )
     sub.set_defaults(action=_query)
 
-    sub = commands.add_parser("perfetto", description="Open one flight on a timeline.")
-    sub.add_argument("flight", nargs="?", default="latest", help=FLIGHT_HELP)
-    sub.add_argument(
-        "--from", type=float, metavar="S", help="start, in seconds after the start of the flight"
+    sub = commands.add_parser(
+        "serve", description="Browse flights on localhost. Ctrl+C stops the server."
     )
-    sub.add_argument("--to", type=float, metavar="S", help="end, in seconds of the flight")
+    sub.add_argument("flight", nargs="?", help="number or latest. Omit to list flights")
     sub.add_argument(
-        "--save",
-        type=Path,
-        metavar="FILE",
-        help="write a .pftrace.zst file and an .html page to send, instead",
+        "--from", dest="begin", type=float, metavar="S", help="start the timeline at this second"
     )
-    sub.set_defaults(action=_perfetto)
+    sub.add_argument("--to", type=float, metavar="S", help="end the timeline at this second")
+    sub.set_defaults(action=_serve)
 
     sub = commands.add_parser(
         "diff", parents=[output], description="Compare the replays of two flights."
