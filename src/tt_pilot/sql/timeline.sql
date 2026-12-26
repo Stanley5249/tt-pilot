@@ -151,31 +151,31 @@ late AS (
   SELECT chip, max(greatest(s.end_ns, last_ns)) OVER (PARTITION BY session, chip ORDER BY replay ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW) AS start_ns, least(submit_ns, s.start_ns) AS end_ns, clock_error_ns
   FROM replays s LEFT JOIN last_op USING (session, chip, replay))
 SELECT 'chip ' || chip AS owner, 'replays' AS track, 'replay of trace ' || coalesce(trace::VARCHAR, '?') AS name, start_ns, end_ns,
-  {replay: replay, trace: trace, complete: complete, queued_us: queued_ns / 1e3, wait_for_host_us: wait_for_host_ns / 1e3, after_last_op_us: after_last_op_ns / 1e3, clock_error_us: clock_error_ns / 1e3}::JSON AS detail, clock_error_ns FROM replays
-UNION ALL SELECT 'chip ' || chip, 'replays', 'wait for host', start_ns, end_ns, {clock_error_us: clock_error_ns / 1e3}::JSON, clock_error_ns FROM late WHERE end_ns > start_ns
+  struct_pack(replay, trace, complete, queued_us := queued_ns / 1e3, wait_for_host_us := wait_for_host_ns / 1e3, after_last_op_us := after_last_op_ns / 1e3, clock_error_us := clock_error_ns / 1e3)::JSON AS detail, clock_error_ns FROM replays
+UNION ALL SELECT 'chip ' || chip, 'replays', 'wait for host', start_ns, end_ns, struct_pack(clock_error_us := clock_error_ns / 1e3)::JSON, clock_error_ns FROM late WHERE end_ns > start_ns
 UNION ALL SELECT 'chip ' || chip, if(limited_by = 'background', 'background ops', 'ops'), o.label, start_ns, end_ns,
-  {call: call, replay: replay, scope: scope, inputs: p.inputs, outputs: o.outputs, kernels: p.stems, fidelity: p.fidelity, limited_by: limited_by, cores: o.cores, own_us: own_ns / 1e3, idle_before_us: idle_before_ns / 1e3, clock_mhz: round(1e3 / ns_per_cycle),
-   buffer_share: buffer_share, sync_share: sync_share, whole: whole,
-   core_cycles: {total: cycles, fpu: fpu, sfpu: sfpu, unpacker: unpacker, packer: packer}, noc_read_bytes: 32 * noc_read, noc_write_bytes: 32 * noc_write, clock_error_us: clock_error_ns / 1e3}::JSON, clock_error_ns
+  struct_pack(call, replay, scope, p.inputs, o.outputs, kernels := p.stems, p.fidelity, limited_by, o.cores, own_us := own_ns / 1e3, idle_before_us := idle_before_ns / 1e3, clock_mhz := round(1e3 / ns_per_cycle),
+   buffer_share, sync_share, whole,
+   core_cycles := struct_pack(total := cycles, fpu, sfpu, unpacker, packer), noc_read_bytes := 32 * noc_read, noc_write_bytes := 32 * noc_write, clock_error_us := clock_error_ns / 1e3)::JSON, clock_error_ns
   FROM ops o LEFT JOIN programs p USING (pid, program)
-UNION ALL SELECT 'chip ' || chip, 'ops', scope, start_ns, end_ns, {replay: replay, ops: ops, own_us: own_ns / 1e3, idle_before_us: idle_before_ns / 1e3}::JSON, clock_error_ns FROM scoped
+UNION ALL SELECT 'chip ' || chip, 'ops', scope, start_ns, end_ns, struct_pack(replay, ops, own_us := own_ns / 1e3, idle_before_us := idle_before_ns / 1e3)::JSON, clock_error_ns FROM scoped
 -- The counters fail at different times, so each has a track. Rounds that got out of step can overlap.
-UNION ALL SELECT 'chip ' || chip, if(reason LIKE 'no rate of %', 'missing ' || reason[12:], 'missing records'), reason, start_ns, least(end_ns, lead(start_ns) OVER (PARTITION BY chip, reason ORDER BY start_ns)), {clock_error_us: clock_error_ns / 1e3}::JSON, clock_error_ns FROM unread
-UNION ALL SELECT 'host process ' || pid, 'thread ' || thread, if(name = 'scope', text, name), start_ns, end_ns, {a: a, b: b, c: c, d: d, text: text,
-  engine_step: CASE WHEN name = 'scheduler.schedule' THEN nullif(d, 0) - 1 WHEN name IN ('model.execute', 'runner.execute', 'runner.sample', 'runner.read_tokens') THEN a END}::JSON, 0
+UNION ALL SELECT 'chip ' || chip, if(reason LIKE 'no rate of %', 'missing ' || reason[12:], 'missing records'), reason, start_ns, least(end_ns, lead(start_ns) OVER (PARTITION BY chip, reason ORDER BY start_ns)), struct_pack(clock_error_us := clock_error_ns / 1e3)::JSON, clock_error_ns FROM unread
+UNION ALL SELECT 'host process ' || pid, 'thread ' || thread, if(name = 'scope', text, name), start_ns, end_ns, struct_pack(a, b, c, d, text,
+  engine_step := CASE WHEN name = 'scheduler.schedule' THEN nullif(d, 0) - 1 WHEN name IN ('model.execute', 'runner.execute', 'runner.sample', 'runner.read_tokens') THEN a END)::JSON, 0
   FROM events WHERE name <> 'process'
 UNION ALL SELECT 'host process ' || pid, 'thread ' || thread, coalesce(p.label, 'unknown'), start_ns, end_ns,
-  {call: call, trace: trace, cache_hit: cache_hit, inputs: p.inputs, outputs: p.outputs, kernels: p.kernels, attributes: p.attributes}::JSON, 0
+  struct_pack(call, trace, cache_hit, p.inputs, p.outputs, p.kernels, p.attributes)::JSON, 0
   FROM calls c LEFT JOIN programs p USING (pid, program)
 UNION ALL SELECT 'engine ' || pid, 'engine steps', CASE WHEN prefill_rows = 0 THEN 'decode' WHEN decode_rows = 0 THEN 'prefill' ELSE 'decode + prefill chunk' END, start_ns, end_ns,
-  {engine_step: engine_step, decode_rows: decode_rows, prefill_rows: prefill_rows, prefill_tokens: prefill_tokens, running: running, waiting: waiting, kv_pct: kv_pct, model_ms: model_ms, replays: replays, ops: ran.ops, chip_busy_pct: round(pct, 1), clock_error_us: clock_error_ns / 1e3}::JSON, clock_error_ns
+  struct_pack(engine_step, decode_rows, prefill_rows, prefill_tokens, running, waiting, kv_pct, model_ms, replays, ran.ops, chip_busy_pct := round(pct, 1), clock_error_us := clock_error_ns / 1e3)::JSON, clock_error_ns
   FROM ran JOIN engine_steps USING (pid, engine_step) LEFT JOIN busy USING (pid, engine_step) WHERE end_ns > start_ns
-UNION ALL SELECT 'engine ' || pid, track, coalesce('TTFT ' || ttft_ms::BIGINT || ' ms' || coalesce(', TPOT ' || round(decode_ms / nullif(output - 1, 0), 1) || ' ms', ''), 'no token'), start_ns, end_ns, {request: request, prompt: prompt, cached: cached, output: output, ttft_ms: ttft_ms, tpot_ms: decode_ms / nullif(output - 1, 0),
-  queue_ms: queue_ms, prefill_ms: prefill_ms, decode_ms: decode_ms, longest_token_wait_ms: worst_token_ms, preempted: preempted, finished: finished}::JSON, clock_error_ns
+UNION ALL SELECT 'engine ' || pid, track, coalesce('TTFT ' || ttft_ms::BIGINT || ' ms' || coalesce(', TPOT ' || round(decode_ms / nullif(output - 1, 0), 1) || ' ms', ''), 'no token'), start_ns, end_ns, struct_pack(request, prompt, cached, output, ttft_ms, tpot_ms := decode_ms / nullif(output - 1, 0),
+  queue_ms, prefill_ms, decode_ms, longest_token_wait_ms := worst_token_ms, preempted, finished)::JSON, clock_error_ns
   FROM (SELECT pid, track, request, min(start_ns) AS start_ns, max(coalesce(end_ns, start_ns)) AS end_ns, max(clock_error_ns) AS clock_error_ns FROM parts GROUP BY ALL) JOIN requests USING (request)
-UNION ALL SELECT 'engine ' || pid, track, waiting_for, start_ns, end_ns, {engine_step: engine_step, prefilled: prefilled, prefill_beside: prefill_beside, drafts: drafts, accepted: accepted, clock_error_us: clock_error_ns / 1e3}::JSON, clock_error_ns
+UNION ALL SELECT 'engine ' || pid, track, waiting_for, start_ns, end_ns, struct_pack(engine_step, prefilled, prefill_beside, drafts, accepted, clock_error_us := clock_error_ns / 1e3)::JSON, clock_error_ns
   FROM parts LEFT JOIN tokens USING (pid, request, engine_step)
-UNION ALL SELECT 'engine ' || pid, track, name, start_ns, end_ns, {engine_step: engine_step, replay: replay, ops: ops, clock_error_us: clock_error_ns / 1e3}::JSON, clock_error_ns
+UNION ALL SELECT 'engine ' || pid, track, name, start_ns, end_ns, struct_pack(engine_step, replay, ops, clock_error_us := clock_error_ns / 1e3)::JSON, clock_error_ns
   FROM nested WHERE end_ns > start_ns;
 COMMENT ON VIEW timeline IS
 'What did the host and both chips do around one moment?
@@ -270,6 +270,7 @@ WITH shown AS (
   WHERE coalesce(end_ns, if(track LIKE 'missing%', to_ns, start_ns)) >= from_ns AND start_ns <= to_ns AND NOT (overview AND (detail->>'call') IS NOT NULL)),
 used AS (
   SELECT * REPLACE (greatest(start_ns, from_ns) AS start_ns, least(end_ns, to_ns) AS end_ns), 'chip ' || chip || ' Tensix cores' AS owner, 'core ' || x || ',' || y AS track,
+    struct_pack(call, replay, cycles, fpu, sfpu, unpacker, packer, noc_read_bytes := 32 * noc_read, noc_write_bytes := 32 * noc_write) AS activity,
     -- The core that finished last decided when the op ended.
     row_number() OVER (PARTITION BY session, chip, segment, replay, call ORDER BY end_ns DESC, x, y) = 1 AS last
   -- An op can reach into the part while some of its cores ran only outside it.
@@ -316,9 +317,8 @@ drawn AS (
     FROM shown JOIN tracks USING (owner, track), run
   UNION ALL SELECT 'slice', id, replace(label, 'generic:', ''), start_ns, end_ns - start_ns, NULL, NULL,
     -- Level 1 has no times of kernels, and millions of empty fields would double the size.
-    if(brisc IS NULL, {call: call, replay: replay, cycles: cycles, fpu: fpu, sfpu: sfpu, unpacker: unpacker, packer: packer, noc_read_bytes: 32 * noc_read, noc_write_bytes: 32 * noc_write}::JSON,
-      {call: call, replay: replay, cycles: cycles, fpu: fpu, sfpu: sfpu, unpacker: unpacker, packer: packer, noc_read_bytes: 32 * noc_read, noc_write_bytes: 32 * noc_write, brisc: brisc, brisc_buffer: brisc_buffer,
-       brisc_semaphore: brisc_semaphore, ncrisc: ncrisc, ncrisc_buffer: ncrisc_buffer, ncrisc_semaphore: ncrisc_semaphore, marks: if(list_max(marks) > 0, marks, NULL)}::JSON) FROM used JOIN tracks USING (owner, track)
+    if(brisc IS NULL, activity::JSON, struct_concat(activity, struct_pack(brisc, brisc_buffer, brisc_semaphore, ncrisc, ncrisc_buffer,
+      ncrisc_semaphore, marks := if(list_max(marks) > 0, marks, NULL)))::JSON) FROM used JOIN tracks USING (owner, track)
   UNION ALL SELECT 'value', id, name, start_ns, NULL, value, NULL, NULL FROM values v JOIN tracks t ON t.owner = v.owner AND t.track = v.name AND t.unit = v.unit
   UNION ALL SELECT 'arrow', id, kind, start_ns, NULL, NULL, arrow, NULL FROM joined
   UNION ALL SELECT 'arrow', to_id, kind, end_ns, NULL, NULL, arrow, NULL FROM joined)
