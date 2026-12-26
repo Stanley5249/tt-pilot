@@ -85,6 +85,28 @@ class Tried:
     rounds: int = 0  # runs so far; the worker's recording names each run by variant and round
 
 
+def _cases(text: str) -> list[dict[str, Any]]:
+    lines = []
+    for number, line in enumerate(text.splitlines(), 1):
+        try:
+            case = json.loads(line)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"the report has a broken line {number}") from error
+        if not (isinstance(case, dict) and isinstance(case.get("name", ""), str)):
+            raise TypeError(f"invalid case on line {number}")
+        times = case.get("ms")
+        if (
+            not isinstance(times, list)
+            or not times
+            or not all(type(t) in (int, float) and math.isfinite(t) for t in times)
+        ):
+            raise ValueError(f"expected a nonempty array of step times in ms on line {number}")
+        lines.append(case)
+    if not lines:
+        raise ValueError("the report has no cases")
+    return lines
+
+
 class Comparison:
     """Bracket each round of variants with base runs."""
 
@@ -196,9 +218,9 @@ class Comparison:
             }
         )
         try:
-            lines = [json.loads(line) for line in text.splitlines()]
-        except json.JSONDecodeError:  # the run ended while it wrote
-            tried.error = tried.error or "the report has a broken line"
+            lines = _cases(text)
+        except (ValueError, TypeError) as error:
+            tried.error = tried.error or str(error)
             return
         steps = {found.get("name", ""): len(found["ms"]) for found in lines}
         wanted = {name: len(case.ms[0]) for name, case in self.base.cases.items()}

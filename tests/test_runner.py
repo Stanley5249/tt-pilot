@@ -636,3 +636,16 @@ def test_the_worker_starts_where_tt_pilot_is_not_installed():
     assert str(client.PACKAGE.parent) not in path
     assert argv == ["-c", "socket"]
     assert Path(file).parent == client.PACKAGE
+
+
+@pytest.mark.parametrize("data", ["", "{}", '{"ms":[]}', '{"ms":[true]}', '{"ms":[null]}'])
+def test_invalid_steps_keep_original_report(checkout: Path, data: str):
+    def run(env: dict[str, str], _log: Path, _limit: float) -> client.Ran:
+        Path(env["TT_PILOT_REPORT"]).write_text(data)
+        return client.Ran(0)
+
+    comparison = Comparison(checkout, run, decide.Least("off"))
+    comparison.go([], 1)
+    assert comparison.base.error
+    assert comparison.history[0]["report_jsonl"] == data
+    comparison.close()
