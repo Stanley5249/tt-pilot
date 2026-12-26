@@ -5,12 +5,14 @@ count, so a number finds a flight from any project.
 """
 
 import contextlib
+import fcntl
 import json
 import os
 import shlex
 import shutil
 import subprocess
 import time
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from signal import SIGINT, SIGTERM
@@ -34,6 +36,17 @@ def state() -> Path:
 def flights() -> list[Path]:
     """Return the folders of all flights, the newest last."""
     return sorted((state() / "flights").glob("[0-9]*"), key=lambda path: int(path.name))
+
+
+@contextlib.contextmanager
+def locked(path: Path, *, wait: bool = True) -> Iterator[None]:
+    """Serialize publishers across processes and threads, without creating a lock file."""
+    fd = os.open(path, os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        yield
+    finally:
+        os.close(fd)
 
 
 def expire() -> None:

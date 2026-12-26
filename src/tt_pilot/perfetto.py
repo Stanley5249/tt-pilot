@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import tempfile
 import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -11,8 +12,8 @@ from urllib.parse import quote
 import duckdb
 
 from tt_pilot.evidence import SQL as EVIDENCE
-from tt_pilot.evidence import open_evidence
-from tt_pilot.recording import Recording
+from tt_pilot.evidence import open_locked
+from tt_pilot.recording import Recording, locked
 
 UI = "https://ui.perfetto.dev"
 MOST = 4_000_000  # ops on cores. Perfetto needs half a minute and 4 GB for them
@@ -48,19 +49,25 @@ def trace(
         MOST,
         recording.ended_ns,
         EVIDENCE,
-        *map(Path.read_text, SQL.glob("*.sql")),
+        *map(Path.read_text, sorted(SQL.glob("*.sql"))),
     ]
     name = hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:12]
     file = recording.path / f"trace-{name}.pftrace.zst"
     about = file.with_suffix("").with_suffix(".about")
-    with EXPORTING:
-        if recording.ended_ns is None or not about.exists():
-            db = open_evidence(recording)
+    with EXPORTING, locked(recording.path):
+        if recording.ended_ns is None or not (about.exists() and file.exists()):
             link = f"{home}/{recording.path.name}"
-            exported = export(db, file, from_s=from_s, to_s=to_s, link=link)
-            db.close()
-            about.write_text(json.dumps(asdict(exported)), newline="\n")
-    return file, Exported(**json.loads(about.read_text()))
+            with (
+                tempfile.TemporaryDirectory(dir=recording.path) as folder,
+                open_locked(recording) as db,
+            ):
+                output = Path(folder) / file.name
+                metadata = Path(folder) / about.name
+                exported = export(db, output, from_s=from_s, to_s=to_s, link=link)
+                metadata.write_text(json.dumps(asdict(exported)), newline="\n")
+                output.replace(file)
+                metadata.replace(about)
+        return file, Exported(**json.loads(about.read_text()))
 
 
 def export(

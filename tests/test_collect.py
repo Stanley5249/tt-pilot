@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -470,3 +471,15 @@ def test_project_survives_a_removed_worktree(tmp_path: Path, monkeypatch: pytest
     saved = Recording.load(flight.path / "run.json")
     assert saved.repository == new_flight().repository == str(repo / ".git")
     assert saved.project == "model"
+
+
+def test_concurrent_first_queries(process: Process):
+    workload(process, [Op(1, 10000, 500)])
+    flight = collect(process)
+
+    def query(_: int) -> list[tuple[object, ...]]:
+        with open_evidence(Recording.find(flight.path.name)) as db:
+            return rows(db, "SELECT replay FROM replays")
+
+    with ThreadPoolExecutor(3) as pool:
+        assert list(pool.map(query, range(3))) == [[(1,)]] * 3

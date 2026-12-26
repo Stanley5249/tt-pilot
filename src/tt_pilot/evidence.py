@@ -12,7 +12,7 @@ from importlib.resources import files
 
 import duckdb
 
-from tt_pilot.recording import Recording
+from tt_pilot.recording import Recording, locked
 
 # Each file uses what the files before it created.
 TOPICS = (
@@ -41,6 +41,12 @@ def open_recording(name: str = "latest") -> duckdb.DuckDBPyConnection:
 
 def open_evidence(recording: Recording) -> duckdb.DuckDBPyConnection:
     """Open what ``recording`` holds, or holds so far."""
+    with locked(recording.path):
+        return open_locked(recording)
+
+
+def open_locked(recording: Recording) -> duckdb.DuckDBPyConnection:
+    """Open the database while the caller owns the flight directory lock."""
     name = f"flight {recording.path.name}"
     if not (recording.path / "records").is_dir():
         if recording.kind != "record" and recording.status == "running":
@@ -49,7 +55,7 @@ def open_evidence(recording: Recording) -> duckdb.DuckDBPyConnection:
             f"{name} holds no device records: the command never opened a chip, or its TTNN has no flight recorder"
         )
     sql = (READINGS if recording.files("readings") else NO_READINGS) + SQL
-    sql = sql.replace("$RUN", str(recording.path.resolve()))
+    sql = sql.replace("$RUN", str(recording.path.resolve()).replace("'", "''"))
     if recording.ended_ns is None:
         return _build(":memory:", sql)
     version = hashlib.sha256(f"{sql}{recording.ended_ns}{duckdb.__version__}".encode()).hexdigest()[
