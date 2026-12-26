@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -303,6 +304,13 @@ def _attempt(start: list[str], output: Path) -> tuple[str, str]:
     # tt-triage prints an exception at the end of a table of frames, and may print more after it.
     raised = [found[0] for line in said if (found := RAISED.search(line))]
     return text, late or next(reversed(raised or said), "no output")
+
+
+def keep(report: Path, flight: str) -> Path:
+    """Keep diagnostics before another worker reuses the runtime directory."""
+    if not flight:
+        return report
+    return shutil.copytree(report.parent, Path(flight) / "hang", dirs_exist_ok=True) / report.name
 
 
 def write(folder: Path) -> str:

@@ -347,7 +347,7 @@ class Ran:
     weights_loaded: int | None = None
 
 
-def run(  # noqa: C901, one exchange with the worker, from the first answer to the last
+def run(
     argv: list[str],
     timeout: float | None = None,
     env: dict[str, str] | None = None,
@@ -380,6 +380,7 @@ def run(  # noqa: C901, one exchange with the worker, from the first answer to t
             ended = f"{again} changed" if again else "the worker ended before the command began"
             client.close()
             continue
+        started = answer["begin"]
         # Closing our side interrupts the command.
         late = threading.Timer(timeout or 0, client.shutdown, [socket.SHUT_WR])
         dead = threading.Timer((timeout or 0) + GRACE + 2, kill, [client])
@@ -387,10 +388,12 @@ def run(  # noqa: C901, one exchange with the worker, from the first answer to t
             late.start()
             dead.start()
         try:
-            died = {"code": 70, "problem": f"the worker died, see {home() / 'log'}"}
-            answer = next(answers, died)
-            if timeout and late.finished.is_set():
-                answer |= {"code": LATE, "problem": f"no end after {timeout:g} s"}
+            answer = _outcome(
+                next(answers, None),
+                started,
+                message["flight"],
+                timeout if late.finished.is_set() else None,
+            )
         except KeyboardInterrupt:
             client.shutdown(socket.SHUT_WR)
             client.settimeout(GRACE + 2)
@@ -408,6 +411,24 @@ def run(  # noqa: C901, one exchange with the worker, from the first answer to t
     else:
         sys.exit(f"tt-pilot: no worker stays alive, see {home() / 'log'}")
     return _result(answer, restarts, files[2])
+
+
+def _outcome(
+    answer: dict[str, Any] | None, started: float, flight: str, late: float | None
+) -> dict[str, Any]:
+    if answer is None and (problem := _diagnostics(started, flight)):
+        return {"code": 70, "problem": problem}
+    if late:
+        return {"code": LATE, "problem": f"no end after {late:g} s"}
+    return answer or {"code": 70, "problem": f"the worker died, see {home() / 'log'}"}
+
+
+def _diagnostics(started: float, flight: str) -> str:
+    report = home() / "hang" / hang.REPORT
+    if not report.exists() or report.stat().st_mtime < started:
+        return ""
+    saved = hang.keep(report, flight)
+    return f"a program hung, see {saved}\n{json.loads(saved.read_text())['summary']}"
 
 
 def _result(answer: dict[str, Any], restarts: list[str], stderr: int) -> Ran:

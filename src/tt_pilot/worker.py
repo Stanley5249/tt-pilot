@@ -8,7 +8,6 @@ import contextlib
 import json
 import os
 import queue
-import shutil
 import signal
 import socket
 import sys
@@ -161,10 +160,10 @@ class Worker:
             if job.gone.is_set():
                 return True
             self.current = job
-        with contextlib.suppress(OSError):  # the client may be gone
-            _send(job.client, {"begin": True})
-        begin = time.perf_counter()
         started = time.time()
+        with contextlib.suppress(OSError):  # the client may be gone
+            _send(job.client, {"begin": started})
+        begin = time.perf_counter()
         if self.folder and (flight := job.request["flight"]):
             with contextlib.suppress(LookupError):  # the client says when the records are missing
                 claim(self.folder, Path(flight))
@@ -195,7 +194,7 @@ class Worker:
             if report.exists() and report.stat().st_mtime >= started:
                 # The cores still wait, and every wait for them would hang. Only a reset ends them.
                 summary = json.loads(report.read_text())["summary"]
-                report = _keep(report, job.request["flight"])
+                report = hang.keep(report, job.request["flight"])
                 problem, code = f"a program hung, see {report}", code or 1
             else:
                 try:
@@ -231,13 +230,6 @@ class Worker:
             # Closing the mesh would wait for the hung cores. The next worker resets the card.
             os._exit(1)
         return not problem
-
-
-def _keep(report: Path, flight: str) -> Path:
-    """Copy a hang report to the flight, because the next hang writes to the same folder."""
-    if not flight:
-        return report
-    return shutil.copytree(report.parent, Path(flight) / "hang", dirs_exist_ok=True) / report.name
 
 
 def _send(client: socket.socket, message: dict[str, Any]) -> None:

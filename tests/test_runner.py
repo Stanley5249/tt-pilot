@@ -662,3 +662,33 @@ def test_trimmed_change_uses_the_measured_base(checkout: Path):
     comparison.go([Variant("fast")], 1)
     assert cli._summary(comparison.rows()) == "fast -1 ms (-10.0%) [unchecked]"
     comparison.close()
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+def test_worker_death_keeps_only_current_hang(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+    *,
+    fresh: bool,
+):
+    mine, peer = socket.socketpair()
+    monkeypatch.setattr(client, "worker", lambda: (mine, ""))
+    report = client.home() / "hang" / hang.REPORT
+    report.parent.mkdir()
+    report.write_text('{"summary":"CB 5 full"}')
+    (report.parent / "triage.csv").write_text("details")
+
+    def die():
+        with peer:
+            peer.recv(65536)
+            peer.sendall(
+                json.dumps({"begin": report.stat().st_mtime + (0 if fresh else 1)}).encode() + b"\n"
+            )
+
+    thread = threading.Thread(target=die)
+    thread.start()
+    assert client.run(["bench"], flight=tmp_path).code
+    thread.join()
+    assert ("CB 5 full" in capfd.readouterr().err) == fresh
+    assert (tmp_path / "hang" / "triage.csv").exists() == fresh
