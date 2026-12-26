@@ -2,13 +2,13 @@
 -- What a serving engine did
 -- ---------------------------------------------------------------------------------------------------------------
 
-CREATE VIEW tokens AS
+CREATE TABLE tokens AS
 WITH part AS (
-  SELECT e.pid, e.a AS engine_step, e.start_ns, e.d AS prefill, unnest(regexp_extract_all(e.text, '\d+:\d+-\d+d?')) AS item
-  FROM events e WHERE e.name = 'model.execute'),
+  SELECT pid, a AS engine_step, start_ns, d AS prefill,
+    unnest(regexp_extract_all(text, '(\d+):(\d+)-(\d+)(d?)', ['slot', 'first', 'last', 'suffix'])) AS item
+  FROM events WHERE name = 'model.execute'),
 piece AS (
-  SELECT *, split_part(item, ':', 1)::BIGINT AS slot, regexp_extract(item, ':(\d+)-(\d+)', 1)::BIGINT AS first,
-    regexp_extract(item, ':(\d+)-(\d+)', 2)::BIGINT AS last, item LIKE '%d' AS decode FROM part),
+  SELECT *, item.slot::BIGINT AS slot, item.first::BIGINT AS first, item.last::BIGINT AS last, item.suffix = 'd' AS decode FROM part),
 ready AS (
   SELECT pid, a AS engine_step, coalesce(max(end_ns) FILTER (name = 'runner.read_tokens'), max(end_ns)) AS ns
   FROM events WHERE name IN ('runner.read_tokens', 'runner.sample', 'model.execute') GROUP BY pid, a)
@@ -18,7 +18,7 @@ SELECT p.pid, r.text AS request, p.engine_step, p.slot, if(decode, 0, last - fir
   if(decode, lead(first) OVER (PARTITION BY p.pid, r.text ORDER BY p.engine_step) - first - 1, 0) AS ahead, if(ahead BETWEEN 0 AND drafts, ahead, NULL) AS accepted
 FROM piece p ASOF JOIN (FROM events WHERE name = 'request.scheduled') r ON r.pid = p.pid AND r.a = p.slot AND r.start_ns <= p.start_ns
 LEFT JOIN ready ON ready.pid = p.pid AND ready.engine_step = p.engine_step;
-COMMENT ON VIEW tokens IS
+COMMENT ON TABLE tokens IS
 'What did each engine step do for each request?
 ready_ns estimates when the engine produced output. It does not measure delivery to the client. accepted is unknown for the last step of a request.';
 
@@ -39,18 +39,19 @@ CREATE VIEW request_life AS
   FROM events WHERE name LIKE 'request.%' GROUP BY pid, text;
 
 CREATE VIEW requests AS
-WITH waits AS (SELECT *, 1 + coalesce(accepted, 0) AS made, ready_ns - lag(ready_ns) OVER (PARTITION BY pid, request ORDER BY engine_step) AS wait FROM tokens WHERE ready_ns IS NOT NULL),
-usual AS (SELECT pid, request, median(wait) FILTER (prefill_beside = 0) AS usual FROM waits GROUP BY ALL),
+WITH waits AS (
+  SELECT *, 1 + coalesce(accepted, 0) AS made, ready_ns - lag(ready_ns IGNORE NULLS) OVER (PARTITION BY pid, request ORDER BY engine_step) AS wait FROM tokens),
+paced AS (SELECT *, median(wait) FILTER (prefill_beside = 0) OVER (PARTITION BY pid, request) AS usual FROM waits),
 made AS (
-  SELECT pid, request, sum(made) AS output, min(ready_ns) AS first, max(ready_ns) AS last, median(wait / made) AS token, max(wait) AS worst,
-    sum(greatest(0, wait - usual)) FILTER (prefill_beside > 0) AS stalled FROM waits JOIN usual USING (pid, request) GROUP BY ALL),
-filled AS (SELECT pid, request, sum(prefilled) AS prefilled FROM tokens GROUP BY ALL)
+  SELECT pid, request, sum(prefilled) AS prefilled, sum(made) FILTER (ready_ns IS NOT NULL) AS output,
+    min(ready_ns) AS first, max(ready_ns) AS last, median(wait / made) AS token, max(wait) AS worst,
+    sum(greatest(0, wait - usual)) FILTER (prefill_beside > 0) AS stalled FROM paced GROUP BY ALL)
 SELECT request, round((arrived_ns - (SELECT started_ns FROM run)) / 1e9, 2) AS at_s, prompt, cached, prefilled, coalesce(output, 0) AS output,
   round((scheduled_ns - arrived_ns) / 1e6, 1) AS queue_ms, round((first - scheduled_ns) / 1e6, 1) AS prefill_ms, round((first - arrived_ns) / 1e6, 1) AS ttft_ms,
   round((last - first) / 1e6, 1) AS decode_ms, round(token / 1e6, 2) AS token_ms, round(worst / 1e6, 1) AS worst_token_ms,
   round(coalesce(stalled, 0) / 1e6, 1) AS stalled_by_prefill_ms, round(1e9 * output / (last - arrived_ns), 1) AS tokens_per_s, preempted, released IS NOT NULL AS finished,
   arrived_ns
-FROM request_life LEFT JOIN made USING (pid, request) LEFT JOIN filled USING (pid, request) ORDER BY arrived_ns;
+FROM request_life LEFT JOIN made USING (pid, request) ORDER BY arrived_ns;
 COMMENT ON VIEW requests IS
 'Why was a request slow?
 Splits it into queue, prefill and decode time. tokens_per_s counts all three.';

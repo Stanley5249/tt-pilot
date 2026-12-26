@@ -65,9 +65,8 @@ SELECT what, count(*) AS ops, round(sum(us), 1) AS us, round(sum(idle_before_us)
   if(count(variance) = count(*), round(1.96 * sqrt(sum(variance)), 1), NULL) AS ci95_us,
   round(avg(cores))::INTEGER AS cores, mode(limited_by) AS limited_by, round(sum(us * (1 - even)), 1) AS uneven_us,
   round(sum(us) - count(*) * min(us), 1) AS over_best_us, round(sum(us - least_us), 1) AS over_least_us,
-  round(sum(fpu_share * us) / sum(us), 2) AS fpu_share, round(sum(sfpu_share * us) / sum(us), 2) AS sfpu_share, round(sum(unpacker_share * us) / sum(us), 2) AS unpacker_share,
-  round(sum(buffer_share * us) / sum(us), 2) AS buffer_share, round(sum(sync_share * us) / sum(us), 2) AS sync_share,
-  round(sum(read_gbps * run_us) / sum(run_us), 1) AS read_gbps, round(sum(write_gbps * run_us) / sum(run_us), 1) AS write_gbps, min(samples) AS samples
+  round(sum(COLUMNS('.*_share$') * us) / sum(us), 2) AS '\0',
+  round(sum(COLUMNS(['read_gbps', 'write_gbps']) * run_us) / sum(run_us), 1) AS '\0', min(samples) AS samples
 FROM grouped GROUP BY what ORDER BY us DESC;
 COMMENT ON MACRO TABLE costs IS
 'Which ops own the replay, and how much could a fix save?

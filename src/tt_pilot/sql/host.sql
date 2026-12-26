@@ -136,14 +136,15 @@ windows AS (
 captured AS (
   SELECT b.pid, b.start_ns, e.end_ns FROM (FROM events WHERE name = 'trace.begin') b
   ASOF JOIN (FROM events WHERE name = 'trace.end') e ON e.pid = b.pid AND e.thread = b.thread AND e.a = b.a AND e.start_ns >= b.start_ns),
+names(name, activity) AS (VALUES
+  ('worker.load_model', 'load model'), ('worker.warmup', 'warm up'), ('op.build', 'build programs'),
+  ('queue.write', 'write to chips'), ('queue.read', 'read from chips'), ('queue.finish', 'wait for chips'),
+  (NULL, 'capture traces'), (NULL, 'open chips')),
 parts AS (
-  SELECT pid, CASE name WHEN 'worker.load_model' THEN 'load model' WHEN 'worker.warmup' THEN 'warm up' WHEN 'op.build' THEN 'build programs'
-    WHEN 'queue.write' THEN 'write to chips' WHEN 'queue.read' THEN 'read from chips' WHEN 'queue.finish' THEN 'wait for chips' END AS activity,
-    start_ns, end_ns, if(name IN ('queue.write', 'queue.read'), b, NULL) AS bytes
-  FROM events WHERE name IN ('worker.load_model', 'worker.warmup', 'op.build', 'queue.write', 'queue.read', 'queue.finish')
+  SELECT pid, activity, start_ns, end_ns, if(name IN ('queue.write', 'queue.read'), b, NULL) AS bytes
+  FROM events JOIN names USING (name)
   UNION ALL SELECT pid, 'capture traces', start_ns, end_ns, NULL FROM captured
   UNION ALL SELECT pid, 'open chips', (SELECT started_ns FROM run), min(time_ns), NULL FROM chips GROUP BY pid),
-names AS (SELECT unnest(['open chips', 'load model', 'build programs', 'write to chips', 'read from chips', 'wait for chips', 'capture traces', 'warm up']) AS activity),
 known AS (SELECT DISTINCT pid, activity FROM parts),
 clipped AS (
   SELECT w.*, p.activity, greatest(p.start_ns, w.begin_ns) AS start_ns, least(p.end_ns, w.until_ns) AS end_ns, p.bytes

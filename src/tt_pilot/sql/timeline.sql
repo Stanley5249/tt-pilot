@@ -55,7 +55,7 @@ Lists skipped or removed op records, a chip that stopped answering and counter i
 An op that lacks only some cores has whole = false instead. end_ns is NULL while a recording runs.';
 
 -- A step without a ready token computed a part of the prompt, so its work belongs to the wait for the next token.
-CREATE VIEW request_waits AS
+CREATE TABLE request_waits AS
 WITH span AS (
   SELECT t.*, max(ready_ns) OVER (PARTITION BY pid, request ORDER BY engine_step ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW) AS token_ns, coalesce(token_ns, scheduled_ns) AS since_ns,
     min(ready_ns) OVER (PARTITION BY pid, request ORDER BY engine_step ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS until_ns
@@ -77,7 +77,7 @@ part AS (
   FROM work GROUP BY pid, request, until_ns)
 SELECT pid, request, dense_rank() OVER (PARTITION BY pid ORDER BY coalesce(arrived_ns, scheduled_ns), request) AS arrival, engine_step, part AS waiting_for, start_ns, end_ns, clock_error_ns
 FROM part JOIN request_life USING (pid, request) WHERE end_ns IS NULL OR end_ns > start_ns;
-COMMENT ON VIEW request_waits IS
+COMMENT ON TABLE request_waits IS
 'What was a request waiting for at each moment?
 The parts of a step add up to the time between two tokens. prefill and decode are the times when a chip ran the step, for
 all requests in it. wait for step: the chips had not started the next step of this request. preempted: the same, after the
@@ -113,8 +113,7 @@ rates AS (
     unnest([100 * o.cycles / op_cycles / s.cores, 100 * fpu / op_cycles / s.cores, 100 * sfpu / op_cycles / s.cores, 32 * noc_read / ns, 32 * noc_write / ns]) AS value
   FROM ops o JOIN size s USING (session, chip) WHERE ns > 0),
 changes AS (
-  SELECT chip, counter, unit, start_ns AS at_ns, value FROM rates WHERE value > 0
-  UNION ALL SELECT chip, counter, unit, end_ns, -value FROM rates WHERE value > 0)
+  SELECT chip, counter, unit, unnest([start_ns, end_ns]) AS at_ns, unnest([value, -value]) AS value FROM rates WHERE value > 0)
 SELECT chip, counter, unit, at_ns AS start_ns, greatest(0, round(sum(sum(value)) OVER (PARTITION BY chip, counter ORDER BY at_ns), 3)) AS value
 FROM changes GROUP BY chip, counter, unit, at_ns;
 
@@ -212,7 +211,7 @@ WITH near AS (SELECT session, pid, chip, segment, replay, call, label FROM ops W
 placed AS (
   SELECT n.session, n.label, c.*, c.start_cycle + c.cycles AS stop FROM cores c JOIN chips h USING (pid, opening, chip)
   JOIN near n ON n.session = h.session AND n.pid = c.pid AND n.chip = c.chip AND n.segment = c.segment AND n.replay IS NOT DISTINCT FROM c.replay AND n.call = c.call)
-SELECT p.chip, p.x, p.y, p.call, p.replay, p.label, k.start_ns + ((p.start_cycle - k.cycle) * k.rate)::BIGINT AS start_ns, l.start_ns + ((p.stop - l.cycle) * l.rate)::BIGINT AS end_ns,
+SELECT p.chip, p.x, p.y, p.call, p.replay, p.label, host_time(p.start_cycle, k) AS start_ns, host_time(p.stop, l) AS end_ns,
   p.session, p.segment, p.compute, p.cycles, p.fpu, p.sfpu, p.unpacker, p.packer, p.noc_read, p.noc_write, p.brisc, p.brisc_buffer, p.brisc_semaphore, p.ncrisc, p.ncrisc_buffer, p.ncrisc_semaphore, p.marks
 FROM placed p ASOF JOIN clock k ON k.session = p.session AND k.chip = p.chip AND k.cycle <= p.start_cycle
 ASOF JOIN clock l ON l.session = p.session AND l.chip = p.chip AND l.cycle <= p.stop;
