@@ -20,7 +20,7 @@ from tt_pilot import client, hang, perfetto, server
 from tt_pilot.compare import Comparison
 from tt_pilot.compare import __doc__ as compare_help
 from tt_pilot.decide import NOISE_PERCENT, Least
-from tt_pilot.evidence import open_evidence, open_recording
+from tt_pilot.evidence import open_evidence, open_recording, rows_from
 from tt_pilot.handover import hand_over
 from tt_pilot.programs import by_command
 from tt_pilot.programs import compare as compare_recordings
@@ -61,9 +61,7 @@ def _statement(db: duckdb.DuckDBPyConnection, query: str) -> str:
 
 def fetch(db: duckdb.DuckDBPyConnection, query: str) -> Rows:
     """Run a query and return plain rows. A query without SELECT names a view or a macro."""
-    cursor = db.execute(_statement(db, query))
-    names = [column[0] for column in cursor.description or ()]
-    return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
+    return rows_from(db.execute(_statement(db, query)))
 
 
 def columns(db: duckdb.DuckDBPyConnection, query: str) -> Rows:
@@ -86,22 +84,15 @@ def show(rows: Rows, args: argparse.Namespace) -> None:
     if not names:
         print("no rows")
         return
-    lines = [names, *(["-" if row.get(n) is None else str(row[n]) for n in names] for row in shown)]
-    widths = [max(len(line[i]) for line in lines) for i in range(len(names))]
-    numeric = [
-        any(
-            isinstance(row.get(n), (int, float)) and not isinstance(row.get(n), bool)
-            for row in shown
-        )
-        for n in names
-    ]
-    for line in lines:
-        cells = [
-            cell.rjust(width) if right else cell.ljust(width)
-            for cell, width, right in zip(line, widths, numeric, strict=True)
-        ]
-        cells[-1] = line[-1]  # nothing follows it
-        print("  ".join(cells).rstrip())
+    columns = []
+    for name in names:
+        values = [row.get(name) for row in shown]
+        cells = [name, *("-" if v is None else str(v) for v in values)]
+        width = max(map(len, cells))
+        align = str.rjust if any(type(v) in (int, float) for v in values) else str.ljust
+        columns.append([align(cell, width) for cell in cells] if name != names[-1] else cells)
+    for line in zip(*columns, strict=True):
+        print("  ".join(line).rstrip())
     if len(rows) > len(shown):
         print(f"... {len(rows) - len(shown)} more rows; use --rows 0 for all")
 
@@ -109,13 +100,11 @@ def show(rows: Rows, args: argparse.Namespace) -> None:
 def _report(recording: Recording) -> None:
     """Say what a flight shows first and what is wrong with it. The command's own exit code matters more."""
     try:
-        for row in fetch(open_evidence(recording), "health WHERE grade <> 'ok'"):
-            print(
-                f"tt-pilot: {row['grade']}: {row['check']} = {row['value']}, {row['meaning']}",
-                file=sys.stderr,
-            )
+        with open_evidence(recording) as db:
+            for row in fetch(db, "health WHERE grade <> 'ok'"):
+                client.say(f"{row['grade']}: {row['check']} = {row['value']}, {row['meaning']}")
     except (LookupError, duckdb.Error) as error:
-        print(f"tt-pilot: bad: {str(error).splitlines()[0]}", file=sys.stderr)
+        client.say(f"bad: {str(error).splitlines()[0]}")
     slowest = f", slowest: {recording.headline}" if recording.headline else ""
     client.say(f"flight {recording.path.name}, {recording.size() / 2**20:.1f} MB{slowest}")
 
@@ -191,17 +180,11 @@ def _compare(args: argparse.Namespace) -> int:
     rounds = least.rounds(args.rounds)
     variants = [Variant(name, tuple(edits)) for name, *edits in args.tries]
     variants += [v for edit, *values in args.grid for v in grid(edit, values)]
-    folder = os.open(os.devnull, os.O_RDONLY)
 
     def one(env: dict[str, str], log: Path, limit: float) -> client.Ran:
         with log.open("wb") as file:
-            return client.run(
-                argv,
-                limit,
-                env,
-                (folder, file.fileno(), file.fileno()),
-                flight.path,
-            )
+            fds = (stdin.fileno(), file.fileno(), file.fileno())
+            return client.run(argv, limit, env, fds, flight.path)
 
     comparison = Comparison(
         args.tree.resolve(),
@@ -211,34 +194,27 @@ def _compare(args: argparse.Namespace) -> int:
         args.trim_percent,
         tolerance=args.tolerance,
     )
-    with _flight("compare", argv) as flight:
-        try:
-            comparison.go(variants, rounds)
-        finally:
-            os.close(folder)
+    with _flight("compare", argv) as flight, Path(os.devnull).open("rb") as stdin:
+        comparison.go(variants, rounds)
         artifact = comparison.save(flight.path, argv, rounds)
         flight.exit_code = int(any(t.error for t in (comparison.base, *comparison.tried)))
         rows, flight.result = comparison.results()
-    print(f"tt-pilot: benchmark reports in {artifact}", file=sys.stderr, flush=True)
+    client.say(f"benchmark reports in {artifact}")
     seconds = time.monotonic() - comparison.started
     beside = {
         tried.name: comparison.base_rounds(tried) for tried in comparison.tried if not tried.error
     }
-    moved, withheld, note = _programs(flight.path, {} if comparison.base.error else beside)
+    moved, withheld, note = _programs(flight, {} if comparison.base.error else beside)
     if args.json:
-        print(
-            json.dumps(
-                {
-                    "flight": int(flight.path.name),
-                    "artifact": str(artifact),
-                    "variants": rows,
-                    "programs": moved,
-                    "withheld": withheld,
-                    "note": note,
-                },
-                default=str,
-            )
-        )
+        report = {
+            "flight": int(flight.path.name),
+            "artifact": str(artifact),
+            "variants": rows,
+            "programs": moved,
+            "withheld": withheld,
+            "note": note,
+        }
+        print(json.dumps(report, default=str))
     else:
         print(
             f"Benchmark summary (all steps in mean, --trim-percent {args.trim_percent} per tail for change):"
@@ -254,30 +230,28 @@ def _compare(args: argparse.Namespace) -> int:
             show(moved, args)
         if withheld:
             print("\nProgram times that could not be compared:", *withheld, sep="\n  ")
-        print(f"tt-pilot: {note}", file=sys.stderr)
+        client.say(note)
     if comparison.base.error:
-        print(f"tt-pilot: the base failed, {comparison.base.error}", file=sys.stderr)
-        return 1
-    if any(tried.error for tried in comparison.tried):
-        print(f"tt-pilot: logs are in {comparison.folder}", file=sys.stderr)
-        return 1
-    comparison.close()
-    return 0
+        client.say(f"the base failed, {comparison.base.error}")
+    elif flight.exit_code:
+        client.say(f"logs are in {comparison.folder}")
+    else:
+        comparison.close()
+    return flight.exit_code
 
 
-def _programs(path: Path, base_rounds: dict[str, range]) -> tuple[Rows, list[str], str]:
+def _programs(recording: Recording, base_rounds: dict[str, range]) -> tuple[Rows, list[str], str]:
     """What changed per program in a comparison, what cannot be told, and a note about the recording."""
     if not base_rounds:
         return [], [], "no successful comparison for program times"
-    recording = Recording.load(path / "run.json")
+    path = recording.path
     if not recording.level:
         return [], [], f"no recording, so no program times: {client.RECORD}=0"
     if not (path / "definitions").is_dir():
         return [], [], "this TTNN has no flight recorder, so no program times"
     try:
-        db = open_evidence(recording)
-        moved, withheld = by_command(db, base_rounds)
-        db.close()
+        with open_evidence(recording) as db:
+            moved, withheld = by_command(db, base_rounds)
     except (LookupError, duckdb.Error) as error:
         return [], [], f"no program times: {str(error).splitlines()[0]}"
     note = f"program times are in flight {path.name}"
@@ -305,10 +279,10 @@ def _record(args: argparse.Namespace) -> int:
         client.say(f"the card is open for `tt-pilot run`, so close it {what}")
         client.stop()
     recording = _create(command, args)
-    print(f"tt-pilot: flight {recording.path.name}", file=sys.stderr, flush=True)
+    client.say(f"flight {recording.path.name}")
     code = record(recording, command, args.buffer)
     if (report := recording.path / "hang" / hang.REPORT).exists():
-        print(f"tt-pilot: a program hung, see {report}", file=sys.stderr)
+        client.say(f"a program hung, see {report}")
         print(json.loads(report.read_text())["summary"], file=sys.stderr)
     _report(recording)
     return code

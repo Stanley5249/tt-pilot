@@ -9,6 +9,7 @@ import hashlib
 import os
 import shutil
 from importlib.resources import files
+from typing import Any
 
 import duckdb
 
@@ -32,6 +33,12 @@ READINGS = "CREATE VIEW register_rows AS FROM read_parquet('$RUN/readings/*.parq
 NO_READINGS = f"""CREATE VIEW register_rows AS SELECT 0::UINTEGER AS pid, 0::UINTEGER AS source, 0::UINTEGER AS first,
   0::UBIGINT AS before_ns, 0::UBIGINT AS after_ns, {", ".join(f"0::UINTEGER AS word{i}" for i in range(8))} WHERE false;
 """
+
+
+def rows_from(cursor: duckdb.DuckDBPyConnection) -> list[dict[str, Any]]:
+    """Return the result with each value under its column name."""
+    names = [column[0] for column in cursor.description or ()]
+    return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
 
 
 def open_recording(name: str = "latest") -> duckdb.DuckDBPyConnection:
@@ -70,11 +77,8 @@ def open_locked(recording: Recording) -> duckdb.DuckDBPyConnection:
             shutil.rmtree(old) if old.is_dir() else old.unlink(missing_ok=True)
         temporary = file.with_suffix(f".{os.getpid()}")
         try:
-            db = _build(str(temporary), sql)
-            found = db.execute("FROM moments")
-            names = [column[0] for column in found.description or ()]
-            recording.moments = [dict(zip(names, row, strict=True)) for row in found.fetchall()]
-            db.close()
+            with _build(str(temporary), sql) as db:
+                recording.moments = rows_from(db.execute("FROM moments"))
             temporary.replace(file)
             recording.save()
         finally:
