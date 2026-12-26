@@ -53,6 +53,7 @@ class Change:
 
     ms: float
     margin: float
+    base_ms: float
 
     def crosses(self, least: float) -> bool:
         """Does the interval touch either threshold for another round?"""
@@ -76,7 +77,8 @@ def change(
     zero, moved = (
         [_trimmed(run, trim_percent) for run in side] for side in (differences(base, base), steps)
     )
-    usual = noise_percent / 100 * statistics.mean(statistics.mean(run) for run in base)
+    base_ms = statistics.mean(statistics.mean(run) for run in base)
+    usual = noise_percent / 100 * base_ms
     squares = sum((x - statistics.mean(xs)) ** 2 for xs in (zero, moved) for x in xs)
     freedom = len(zero) + len(moved) - 2
     variance, sure = (WEIGHT * usual**2 + squares) / (WEIGHT + freedom), SURE
@@ -90,7 +92,7 @@ def change(
         # A change of the code moves most steps alike. Time that only some steps lost can also be another process on
         # the host, and only a second run tells the two apart.
         margin += abs(moved[0] - statistics.median(steps[0]))
-    return Change(statistics.mean(moved) - statistics.mean(zero), margin)
+    return Change(statistics.mean(moved) - statistics.mean(zero), margin, base_ms)
 
 
 def _trimmed(values: list[float], percent: int) -> float:

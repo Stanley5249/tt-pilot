@@ -252,9 +252,10 @@ def _summary(rows: Rows) -> str:
     for row in rows:
         if (ms := row.get("change_ms")) is None:
             continue
-        usual = row["mean_ms"] - ms
-        case = f" {row['case']}" if row["case"] else ""
-        changes.append(f"{row['variant']}{case} {ms:+g} ms ({100 * ms / usual:+.1f}%)")
+        pct = row["change_pct"]
+        relative = f" ({pct:+.1f}%)" if pct is not None else ""
+        check = "" if row["output"] == "same" else f" [{row['output']}]"
+        changes.append(f"{row['variant']} {row['case']}".rstrip() + f" {ms:+g} ms{relative}{check}")
     changes += [f"{row['variant']} failed" for row in rows if row.get("status") == "failed"]
     return ", ".join(changes)
 

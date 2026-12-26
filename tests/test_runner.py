@@ -248,6 +248,7 @@ def test_a_comparison_reports_every_variant(checkout: Path, monkeypatch: pytest.
     assert rows["depth = bad"]["status"] == "failed"
     assert "error: no such depth" in rows["depth = bad"]["note"]
     assert rows["short"]["status"] == "failed"
+    assert "[different]" in cli._summary(comparison.rows())
     assert rows["output"]["output"] == "different"
     assert rows["depth = 4"]["output"] == "same"
     assert rows["nothing"]["note"] == "no difference from the base"
@@ -648,4 +649,16 @@ def test_invalid_steps_keep_original_report(checkout: Path, data: str):
     comparison.go([], 1)
     assert comparison.base.error
     assert comparison.history[0]["report_jsonl"] == data
+    comparison.close()
+
+
+def test_trimmed_change_uses_the_measured_base(checkout: Path):
+    def run(env: dict[str, str], _log: Path, _limit: float) -> client.Ran:
+        times = [10] * 20 if env["TT_PILOT_VARIANT"] == "base" else [9] * 19 + [209]
+        Path(env["TT_PILOT_REPORT"]).write_text(json.dumps({"ms": times}))
+        return client.Ran(0)
+
+    comparison = Comparison(checkout, run, decide.Least("off"), trim_percent=5)
+    comparison.go([Variant("fast")], 1)
+    assert cli._summary(comparison.rows()) == "fast -1 ms (-10.0%) [unchecked]"
     comparison.close()

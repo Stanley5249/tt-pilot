@@ -255,10 +255,6 @@ class Comparison:
             if name in tried.cases
         }
 
-    def usual(self, name: str) -> float:
-        """The base's time of a step."""
-        return self._mean(self.base.cases[name])
-
     @staticmethod
     def _mean(case: Case) -> float:
         runs = case.ms
@@ -278,8 +274,8 @@ class Comparison:
         return not tried.error and (
             not self.least.adaptive
             or any(
-                change.crosses(self.least.ms(self.usual(name)))
-                for name, change in self.changes(tried).items()
+                change.crosses(self.least.ms(change.base_ms))
+                for change in self.changes(tried).values()
             )
         )
 
@@ -324,6 +320,9 @@ class Comparison:
                 row: dict[str, Any] = {"variant": tried.name, "case": name}
                 row |= self._times(tried.cases[name])
                 row["change_ms"] = round(change.ms, 3)
+                row["change_pct"] = (
+                    round(100 * change.ms / change.base_ms, 1) if change.base_ms else None
+                )
                 if self.least.adaptive:
                     row["margin_ms"] = round(change.margin, 3)
                 output = self._output(tried, name)

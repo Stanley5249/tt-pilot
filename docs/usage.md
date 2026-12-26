@@ -69,6 +69,7 @@ tt-pilot compare \
 The terminal prints a summary and the path to `reports.json` in the folder of the flight. With `--json`, read the path from `artifact`.
 
 - `mean_ms` averages all reported durations for that case after warm-up. `fastest_run_ms` and `slowest_run_ms` are the means of single runs, so you can see how far apart the runs are.
+- `change_pct` expresses the change as a percentage of the untrimmed mean of the surrounding base runs. The flight list marks cases with different, close or unchecked outputs.
 - `change_ms` estimates the change relative to the surrounding base runs. All steps count by default. To trim the lowest and highest 5% of step differences in each run, use `--trim-percent 5`. This affects the benchmark estimate and stopping rule. The means, saved samples and device breakdown keep all observations.
 - `margin_ms` appears only with `--least`. It is the distance from the estimate to either end of the [interval that decides about another run](decisions.md#how-host-noise-affects-adaptive-stopping).
 
