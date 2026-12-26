@@ -812,3 +812,17 @@ def test_missing_submission_has_unknown_queue_time(process: Process):
     process.capture(1, "Op1")
     process.replay(step(1, 10000, 500), sent=False)
     assert ask(process, "SELECT queued_ns FROM replays") == [(None,)]
+
+
+def test_capture_gaps_leave_real_stalls_visible(process: Process):
+    process.open_chip()
+    process.capture(1, "Op1")
+    for i in range(1, 25):
+        at = i * 100000 + (5000000 if i > 12 else 0) + (1000000 if i > 16 else 0)
+        process.replay(step(i, at, 500), trace=int(i > 12))
+    process.event("trace.begin", 1300000)
+    process.event("trace.end", 5000000)
+    db = open_evidence(collect(process))
+    assert rows(db, "SELECT period_ns FROM replays WHERE replay=12") == [(5100000,)]
+    assert rows(db, "SELECT replay FROM slow_replays()") == [(16,)]
+    assert rows(db, "SELECT ms FROM moments ORDER BY ms DESC LIMIT 1") == [(1.1,)]

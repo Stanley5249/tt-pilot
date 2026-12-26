@@ -36,6 +36,7 @@ HIDDEN = {
     "run": "one row",
     "sources": "what the host reads",
     "step_work": "joins events and replays, which arrows connect",
+    "steady_replays": "replays without capture gaps",
     "whole_replays": "a part of replays",
     "window_replays": "a statistic",
     "tokens": "request_waits",

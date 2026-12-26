@@ -26,11 +26,18 @@ COMMENT ON MACRO TABLE trace_ops IS
 'In what order do the ops of a replay run, and when does each start?
 Averages over the samples that were read. An op starts at at_us, runs for run_us and moves the end of the replay by us.';
 
+-- A capture between replay starts is setup, even when the next trace has the same number.
+CREATE VIEW steady_replays AS
+SELECT r.* FROM replays r JOIN chips c USING (session, chip)
+ASOF LEFT JOIN (SELECT pid, start_ns FROM events WHERE name = 'trace.begin') b
+  ON c.pid = b.pid AND r.start_ns < b.start_ns
+WHERE b.start_ns IS NULL OR r.period_ns IS NULL OR b.start_ns >= r.start_ns + r.period_ns;
+
 -- What a token waits for: the time from one replay to the next. Other ops, such as a prefill pass, may run before the next replay.
 CREATE MACRO slow_replays(factor := 1.25) AS TABLE
-WITH usual AS (SELECT session, chip, trace, median(period_ns) AS period, median(ns) AS ns FROM replays WHERE trace IS NOT NULL GROUP BY ALL HAVING count(*) >= 8),
+WITH usual AS (SELECT session, chip, trace, median(period_ns) AS period, median(ns) AS ns FROM steady_replays WHERE trace IS NOT NULL GROUP BY ALL HAVING count(*) >= 8),
 slow AS (
-  SELECT s.*, u.period AS usual_period, u.ns AS usual_ns FROM replays s JOIN usual u USING (session, chip, trace) WHERE s.period_ns > factor * u.period),
+  SELECT s.*, u.period AS usual_period, u.ns AS usual_ns FROM steady_replays s JOIN usual u USING (session, chip, trace) WHERE s.period_ns > factor * u.period),
 beside AS (
   SELECT session, chip, replay, count(*) AS n, sum(own_ns) AS ns FROM ops WHERE trace IS NULL GROUP BY ALL),
 longest AS (
