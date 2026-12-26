@@ -361,35 +361,14 @@ def run(
         # The first answer comes when it is our turn. Until then, a worker that dies is not our fault.
         while not select.select([client], [], [], SILENT)[0]:
             status()  # the command before ours may hang
-        answer = next(answers, {})
+        answer: dict[str, Any] = next(answers, {})
         if "begin" not in answer:
             again = answer.get("again")
             ended = f"{again} changed" if again else "the worker ended before the command began"
             client.close()
             continue
         started = answer["begin"]
-        # Closing our side interrupts the command.
-        late = threading.Timer(timeout or 0, client.shutdown, [socket.SHUT_WR])
-        dead = threading.Timer((timeout or 0) + GRACE + 2, kill, [client])
-        if timeout:
-            late.start()
-            dead.start()
-        try:
-            reply = next(answers, None)
-            timed_out = late.finished.is_set()
-        except KeyboardInterrupt:
-            client.shutdown(socket.SHUT_WR)
-            client.settimeout(GRACE + 2)
-            try:
-                while client.recv(1 << 16):
-                    pass
-            except TimeoutError:
-                kill(client)
-            raise
-        finally:
-            late.cancel()
-            dead.cancel()
-            client.close()
+        reply, timed_out = _wait(client, answers, timeout)
         break
     else:
         sys.exit(f"tt-pilot: no worker stays alive, see {home() / 'log'}")
@@ -412,3 +391,30 @@ def run(
     )
     os.write(files[2], f"tt-pilot: {note}\n".encode())
     return result
+
+
+def _wait(
+    client: socket.socket, answers: Iterator[Any], timeout: float | None
+) -> tuple[dict[str, Any] | None, bool]:
+    """Give the worker time to clean up after a timeout or Ctrl-C before killing it."""
+    # Closing our side interrupts the command.
+    late = threading.Timer(timeout or 0, client.shutdown, [socket.SHUT_WR])
+    dead = threading.Timer((timeout or 0) + GRACE + 2, kill, [client])
+    if timeout:
+        late.start()
+        dead.start()
+    try:
+        return next(answers, None), late.finished.is_set()
+    except KeyboardInterrupt:
+        client.shutdown(socket.SHUT_WR)
+        client.settimeout(GRACE + 2)
+        try:
+            while client.recv(1 << 16):
+                pass
+        except TimeoutError:
+            kill(client)
+        raise
+    finally:
+        late.cancel()
+        dead.cancel()
+        client.close()
