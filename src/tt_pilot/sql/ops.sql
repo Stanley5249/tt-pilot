@@ -135,7 +135,7 @@ A core rounds each time down to a multiple of resolution_cycles or less, so a wa
 -- is known only when its records were read.
 CREATE TABLE replays AS
 WITH sent AS (
-  SELECT s.*, h.opening, lead(submit_ns) OVER (PARTITION BY s.pid, h.opening ORDER BY replay) AS next_submit_ns
+  SELECT s.*, h.opening
   FROM submissions s ASOF JOIN (SELECT pid, opening, min(time_ns) AS time_ns FROM chips GROUP BY ALL) h
     ON h.pid = s.pid AND h.time_ns <= s.submit_ns),
 seen AS (
@@ -159,18 +159,25 @@ sizes AS (
   FROM seen s LEFT JOIN read o USING (session, chip, replay)
   WINDOW w AS (PARTITION BY s.session, s.chip, s.trace)),
 timed AS (
-  SELECT *, CASE WHEN records = coalesce(known_records, fewest) THEN last_ns WHEN complete THEN trace_end END AS end_ns FROM sizes)
+  SELECT *, CASE WHEN records = coalesce(known_records, fewest) THEN last_ns WHEN complete THEN trace_end END AS end_ns,
+    lead(start_ns) OVER w AS next_start_ns, lead(replay) OVER w AS next_replay, lead(trace) OVER w AS next_trace,
+    lead(submit_ns) OVER w AS next_submit_ns
+  FROM sizes WINDOW w AS (PARTITION BY session, chip ORDER BY replay))
 SELECT s.session, s.chip, s.trace, s.replay, s.start_ns, s."begin"::BIGINT AS start_cycle, s.end_ns,
-  s.end_ns - s.start_ns AS ns, lead(s.start_ns) OVER w - s.start_ns AS period_ns,
+  s.end_ns - s.start_ns AS ns, s.next_start_ns - s.start_ns AS period_ns,
+  s.next_replay, s.next_trace, s.next_submit_ns,
   s.complete, s.ops, s.known_records IS NULL AS inferred_size, s.last_ns - s.end_ns AS after_last_op_ns,
   s.submit_ns, CASE WHEN s.start_ns IS NOT NULL AND s.submit_ns IS NOT NULL THEN greatest(s.start_ns - s.submit_ns, 0) END AS queued_ns,
-  CASE WHEN s.next_submit_ns > s.end_ns THEN s.next_submit_ns - s.end_ns
-    WHEN s.next_submit_ns IS NOT NULL AND s.end_ns IS NOT NULL THEN 0 END AS wait_for_host_ns, s.clock_error_ns
-FROM timed s
-WINDOW w AS (PARTITION BY s.session, s.chip ORDER BY s.replay);
+  CASE WHEN s.next_replay = s.replay + 1 AND s.next_submit_ns IS NOT NULL AND s.end_ns IS NOT NULL
+    THEN greatest(s.next_submit_ns - s.end_ns, 0) END AS wait_for_host_ns,
+  CASE WHEN s.next_replay = s.replay + 1 AND s.next_submit_ns IS NOT NULL AND s.next_start_ns IS NOT NULL
+    THEN greatest(s.next_start_ns - s.next_submit_ns, 0) END AS next_queued_ns, s.clock_error_ns
+FROM timed s;
 COMMENT ON TABLE replays IS
 'How long did each trace replay take on each chip?
-after_last_op_ns is the time after the trace, which ns leaves out. wait_for_host_ns is the time until the next host submission.
+after_last_op_ns is the time after the trace, which ns leaves out. period_ns ends when next_replay starts on this chip.
+queued_ns precedes this replay. next_queued_ns can overlap this replay. Do not add it to ns.
+wait_for_host_ns measures the gap to submission, which can include other work. It does not identify the cause.
 inferred_size marks a trace size that was guessed, because no replay was read in full.';
 
 -- The only replays in which an op without a row took no time. In any other one, its record may be lost.

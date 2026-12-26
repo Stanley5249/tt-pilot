@@ -358,7 +358,7 @@ def test_a_part_with_too_many_ops_becomes_an_overview(
 def tabs(db: Connection, folder: Path) -> dict[str, list[dict[str, Any]]]:
     """Run the query of every tab in Perfetto's own engine."""
     file = folder / "trace.pftrace.zst"
-    names = perfetto.export(db, file, from_s=0, to_s=1).tables
+    names = perfetto.export(db, file, from_s=0, to_s=2).tables
     with TraceProcessor(trace=str(file)) as engine:
         return {
             name: [vars(row) for row in engine.query((perfetto.SQL / f"{name}.sql").read_text())]
@@ -402,6 +402,38 @@ def test_a_flight_opens_at_its_slowest_moment(served: Connection, tmp_path: Path
     assert perfetto.export(served, file, from_s=0.001, to_s=0.002).view == (1 * MS, 2 * MS)
 
 
+def test_period_ends_at_the_next_replay_on_this_chip(process: Process, tmp_path: Path) -> None:
+    process.open_chip()
+    process.capture(1, "Matmul")
+    for replay, at, duration in [
+        (1, MS, 11_800_000),
+        (2, 1321 * MS, 20 * MS),
+        (3, 1341 * MS, MS),
+        (4, 1343 * MS, MS),
+        (5, 1345 * MS, MS),
+    ]:
+        process.replay([Op(1, at, duration, replay=replay)], trace=replay % 2, sent=replay != 4)
+    flight = collect(process)
+    db = open_evidence(flight)
+    assert rows(
+        db,
+        "SELECT period_ns, ns, next_trace, wait_for_host_ns, next_queued_ns FROM replays ORDER BY replay",
+    ) == [
+        (1320 * MS, 11_800_000, 0, 1_308_199_501, 499),
+        (20 * MS, 20 * MS, 1, 0, 499),
+        (2 * MS, MS, None, None, None),
+        (2 * MS, MS, 1, 999_501, 499),
+        (None, MS, None, None, None),
+    ]
+    assert "submission gap 1,308.200 ms" in flight.headline
+    assert rows(
+        db,
+        "SELECT detail->>'next_replay', detail->>'wait_for_host_us' FROM timeline WHERE name = 'replay of trace 1' ORDER BY start_ns",
+    )[0] == ("2", "1308199.501")
+    shown = tabs(db, tmp_path)["replays"]
+    assert any(row["median_wait_for_host_ms"] == 1308.2 for row in shown)
+
+
 def test_long_replays_are_the_moments_without_requests(process: Process) -> None:
     process.open_chip()
     process.capture(1, "Op1DeviceOperation")
@@ -409,7 +441,7 @@ def test_long_replays_are_the_moments_without_requests(process: Process) -> None
         late = 5 * MS if replay > 10 else 0
         process.replay([Op(1, replay * MS + late, 500, replay=replay)])
     assert ask(process, "SELECT what, at_s, ms, usual_ms FROM moments") == [
-        ("replay of trace 0", 0.01, 6.0, 1.0)
+        ("trace 0 period", 0.01, 6.0, 1.0)
     ]
 
 

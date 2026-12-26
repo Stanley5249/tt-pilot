@@ -114,6 +114,8 @@ A blank interval can contain lost work. Check `core_records` for missing prefixe
 
 ### Find a slow replay
 
+Compare the start-to-start period with execution on the same chip. Other work can run before the next submission. The next replay can queue while this one runs, so adding the queue time can count the same time twice. Use `tt-pilot query latest replays --columns` to check the timing boundaries.
+
 ```sh
 tt-pilot query latest "slow_replays()"
 tt-pilot query latest - <<'SQL'

@@ -74,7 +74,7 @@ The tabs at the bottom are statistics of what the page shows. In `Requests` and 
 | Engine steps | How long do steps with and without a prefill chunk take, and did the chips work or wait during them? |
 | Host | What did the host spend its time on? `own_ms` leaves out the events inside an event. |
 | Layers | Which layer takes the most time on the chip? `median_idle_before_us` is the idle time of the chip before its ops, for one run of the layer. |
-| Replays | How long does a replay of a trace take on the chip, and how long does the chip wait for the host before it? |
+| Replays | How long does a replay of a trace take on the chip, and how long after it does the host submit the next replay? |
 | Ops | Which op with which output shape takes the most time, on how many cores, and [what limits it](usage.md#what-limits-an-op)? |
 | Tensix cores | Which cores are busy, and which are idle? |
 

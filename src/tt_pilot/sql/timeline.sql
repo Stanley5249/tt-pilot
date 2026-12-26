@@ -89,18 +89,20 @@ only from the moment of the read. no chip times: the recording lacks the end of 
 CREATE VIEW moments AS
 WITH waits AS (
   SELECT waiting_for AS what, 'request ' || arrival || ' (' || request || ')' AS track, (end_ns - start_ns) / 1e6 AS ms, median(ms) OVER (PARTITION BY waiting_for) AS usual_ms, start_ns, end_ns FROM request_waits WHERE waiting_for <> 'no chip times' AND end_ns IS NOT NULL),
--- A replay lasts until the next one starts, because the time between them is what a user waits for. All
--- chips of a mesh run the same replays, so one is enough.
 periods AS (
-  SELECT 'replay of trace ' || trace AS what, 'replays' AS track, period_ns / 1e6 AS ms, median(ms) OVER (PARTITION BY session, trace) AS usual_ms, start_ns, start_ns + period_ns AS end_ns
-  FROM steady_replays WHERE chip = (SELECT min(chip) FROM replays) AND period_ns IS NOT NULL AND trace IS NOT NULL AND NOT EXISTS (FROM request_waits))
-SELECT what, track, round((start_ns - (SELECT started_ns FROM run)) / 1e9, 3) AS at_s, round(ms, 1) AS ms, round(usual_ms, 1) AS usual_ms, start_ns, end_ns
-FROM (FROM waits UNION ALL FROM periods) QUALIFY row_number() OVER (PARTITION BY what ORDER BY ms DESC, start_ns, track) = 1 -- requests of a batch share a wait
-ORDER BY ms DESC, what LIKE '%+%'; -- a prefill explains the step that it shares with a decode
+  SELECT 'trace ' || trace || ' period' AS what, 'replays' AS track, period_ns / 1e6 AS ms,
+    median(ms) OVER (PARTITION BY session, chip, trace) AS usual_ms, start_ns, start_ns + period_ns AS end_ns,
+    session, chip, replay, next_replay, next_trace, ns AS execution_ns, wait_for_host_ns, next_queued_ns
+  FROM steady_replays WHERE period_ns IS NOT NULL AND trace IS NOT NULL AND NOT EXISTS (FROM request_waits))
+SELECT what, track, round((start_ns - (SELECT started_ns FROM run)) / 1e9, 3) AS at_s, round(ms, 1) AS ms, round(usual_ms, 1) AS usual_ms,
+  chip, replay, next_replay, execution_ns, wait_for_host_ns, next_queued_ns, next_trace, session, start_ns, end_ns
+FROM (FROM waits UNION ALL BY NAME FROM periods)
+QUALIFY row_number() OVER (PARTITION BY what, session, chip ORDER BY ms DESC, start_ns, track) = 1
+ORDER BY ms DESC, what LIKE '%+%', chip;
 COMMENT ON VIEW moments IS
 'Where should I look first?
-Has the longest wait of a request for each reason, or without requests the longest replay of each trace. `tt-pilot log` shows
-the first row, and `tt-pilot perfetto` opens there.';
+Shows the longest request wait for each reason. Without requests, shows the longest start-to-start period per trace and chip.
+The next queue can overlap execution. Open the interval in Perfetto to see what ran between submissions.';
 
 -- An op adds its share of the chip when it starts and takes it away when it ends, so ops that overlap add up.
 -- How much of each chip did the ops use at each moment? Each op counts with its mean from its start to its end. 100%
@@ -148,10 +150,11 @@ scoped AS (
 -- The host can send other ops after a replay, so the wait starts at the end of the last op of any kind.
 last_op AS (SELECT session, chip, replay, max(end_ns) AS last_ns FROM ops WHERE limited_by <> 'background' GROUP BY ALL),
 late AS (
-  SELECT chip, max(greatest(s.end_ns, last_ns)) OVER (PARTITION BY session, chip ORDER BY replay ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW) AS start_ns, least(submit_ns, s.start_ns) AS end_ns, clock_error_ns
+  SELECT chip, CASE WHEN s.end_ns IS NOT NULL THEN greatest(s.end_ns, last_ns) END AS start_ns,
+    CASE WHEN wait_for_host_ns > 0 AND period_ns IS NOT NULL THEN least(next_submit_ns, s.start_ns + period_ns) END AS end_ns, clock_error_ns
   FROM replays s LEFT JOIN last_op USING (session, chip, replay))
 SELECT 'chip ' || chip AS owner, 'replays' AS track, 'replay of trace ' || coalesce(trace::VARCHAR, '?') AS name, start_ns, end_ns,
-  struct_pack(replay, trace, complete, queued_us := queued_ns / 1e3, wait_for_host_us := wait_for_host_ns / 1e3, after_last_op_us := after_last_op_ns / 1e3, clock_error_us := clock_error_ns / 1e3)::JSON AS detail, clock_error_ns FROM replays
+  struct_pack(replay, trace, complete, execution_us := ns / 1e3, period_us := period_ns / 1e3, next_replay, next_trace, next_queued_us := next_queued_ns / 1e3, queued_us := queued_ns / 1e3, wait_for_host_us := wait_for_host_ns / 1e3, after_last_op_us := after_last_op_ns / 1e3, clock_error_us := clock_error_ns / 1e3)::JSON AS detail, clock_error_ns FROM replays
 UNION ALL SELECT 'chip ' || chip, 'replays', 'wait for host', start_ns, end_ns, struct_pack(clock_error_us := clock_error_ns / 1e3)::JSON, clock_error_ns FROM late WHERE end_ns > start_ns
 UNION ALL SELECT 'chip ' || chip, if(limited_by = 'background', 'background ops', 'ops'), o.label, start_ns, end_ns,
   struct_pack(call, replay, scope, p.inputs, o.outputs, kernels := p.stems, p.fidelity, limited_by, o.cores, own_us := own_ns / 1e3, idle_before_us := idle_before_ns / 1e3, clock_mhz := round(1e3 / ns_per_cycle),

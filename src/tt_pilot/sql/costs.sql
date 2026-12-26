@@ -44,6 +44,7 @@ beside AS (
   SELECT session, chip, replay, sum(n)::BIGINT AS n, sum(ns) AS ns, arg_max(label, ns) AS op, max(ns) AS longest_ns
   FROM by_label GROUP BY ALL)
 SELECT s.session, s.chip, s.trace, s.replay, s.start_ns, round(s.period_ns / 1e6, 2) AS period_ms, round(s.usual_period / 1e6, 2) AS usual_period_ms, s.complete,
+  s.next_replay, s.next_trace, s.ns AS execution_ns, s.wait_for_host_ns, s.next_queued_ns,
   round((s.ns - s.usual_ns) / 1e6, 2) AS replay_extra_ms, b.n AS other_ops, round(b.ns / 1e6, 2) AS other_ops_ms,
   if(s.complete, round((s.period_ns - s.ns - coalesce(b.ns, 0)) / 1e6, 2), NULL) AS idle_ms, b.op AS longest_op, round(b.longest_ns / 1e6, 2) AS longest_op_ms
 FROM slow s LEFT JOIN beside b USING (session, chip, replay) ORDER BY s.start_ns, s.chip;

@@ -24,6 +24,7 @@ from tt_pilot.client import alive
 SECRET = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 
 
+NS_PER_MS = 1_000_000
 IDLE_DAYS = 3  # after which a flight goes
 
 
@@ -199,6 +200,20 @@ class Recording:
         if self.result or not self.moments:
             return self.result
         slowest = self.moments[0]
+        if slowest.get("chip") is not None:
+
+            def duration(key: str) -> str:
+                value = slowest[key]
+                if value is None:
+                    return "unknown"
+                return f"{value / NS_PER_MS:,.3f} ms" if value >= NS_PER_MS else f"{value:,} ns"
+
+            return (
+                f"chip {slowest['chip']} replay {slowest['replay']} to {slowest['next_replay']}: "
+                f"{slowest['ms']:,.1f} ms at {slowest['at_s']:.2f} s, "
+                f"execution {duration('execution_ns')}, submission gap {duration('wait_for_host_ns')}, "
+                f"next queued {duration('next_queued_ns')}"
+            )
         return f"{slowest['what']} {slowest['ms']:,.1f} ms at {slowest['at_s']:.2f} s"
 
     @property
