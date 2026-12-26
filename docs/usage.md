@@ -26,7 +26,7 @@ The [Tenstorrent glossary](https://github.com/Stanley5249/tt-skills/blob/main/sk
 
 ## Run
 
-`tt-pilot run SCRIPT`, `-m MODULE` and `-c CODE` work like `python`. `--tree model/try1` runs the sources of another checkout. Open the card with `ttnn.open_mesh_device`, because `ttnn.open_device` only works with `--fresh`.
+`tt-pilot run SCRIPT`, `-m MODULE` and `-c CODE` work like `python`. `--tree model/try1` runs the sources of another checkout. A fresh run saves its command, duration and exit status without starting the worker or enabling profiling. Open the card with `ttnn.open_mesh_device`, because `ttnn.open_device` only works with `--fresh`.
 
 ## Look back at a flight
 

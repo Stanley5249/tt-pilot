@@ -508,3 +508,16 @@ def test_failed_launch_finishes_without_spool():
         record(flight, [str(flight.path / "missing")])
     assert Recording.find().status == "failed"
     assert not (flight.path / "spool").is_symlink()
+
+
+@pytest.mark.parametrize("code", [0, 7])
+def test_fresh_run_has_a_flight_without_a_worker(code: int, tmp_path: Path):
+    assert (
+        main(["run", "--fresh", "--tree", str(tmp_path), "-c", f"raise SystemExit({code})"]) == code
+    )
+    flight = Recording.find()
+    assert flight.exit_code == code
+    assert flight.level == 0
+    assert flight.command[:3] == ["--tree", str(tmp_path), "--fresh"]
+    assert flight.ended_ns
+    assert not (flight.path / "records").exists()

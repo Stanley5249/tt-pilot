@@ -5,6 +5,8 @@ import contextlib
 import json
 import os
 import re
+import signal
+import subprocess
 import sys
 import time
 from collections.abc import Generator
@@ -133,26 +135,45 @@ def _run(args: argparse.Namespace) -> int:
     if args.tree:  # as compare does for each variant
         path = [str(args.tree.resolve() / "src"), os.environ.get("PYTHONPATH", "")]
         env["PYTHONPATH"] = os.pathsep.join(filter(None, path))
+    options = ["--tree", str(args.tree.resolve())] if args.tree else []
     if args.fresh:
         client.stop()
-        os.environ.update(env)
-        os.execv(python := client.python(), [python, *argv])  # noqa: S606
-    with _flight("run", argv) as flight:
-        flight.exit_code = client.run(argv, args.timeout, env, flight=flight.path).code
+        options.append("--fresh")
+    with _flight("run", [*options, *argv], fresh=args.fresh) as flight:
+        if args.fresh:
+            flight.exit_code = _fresh(argv, env)
+        else:
+            flight.exit_code = client.run(argv, args.timeout, env, flight=flight.path).code
     return flight.exit_code
 
 
+def _fresh(argv: list[str], env: dict[str, str]) -> int:
+    """Keep stdin in the foreground process group. The terminal also sends Ctrl-C to the child."""
+    with subprocess.Popen([client.python(), *argv], env=os.environ | env) as child:  # noqa: S603
+        before = signal.signal(signal.SIGTERM, lambda number, _: child.send_signal(number))
+        interrupt = signal.signal(signal.SIGINT, lambda *_: None)
+        try:
+            code = child.wait()
+            return code if code >= 0 else 128 - code
+        finally:
+            signal.signal(signal.SIGTERM, before)
+            signal.signal(signal.SIGINT, interrupt)
+
+
 @contextlib.contextmanager
-def _flight(kind: str, argv: list[str]) -> Generator[Recording]:
-    """Begin a flight of the warm worker, and give it its records at the end."""
+def _flight(kind: str, argv: list[str], *, fresh: bool = False) -> Generator[Recording]:
+    """Record one command, including an unprofiled fresh process."""
     client.python()  # a command outside the workload's environment is not a flight
     flight = Recording.create(
-        kind, argv, level=client.record_level(), disk_mb=client.RECORD_DISK_MB
+        kind,
+        argv,
+        level=0 if fresh else client.record_level(),
+        disk_mb=0 if fresh else client.RECORD_DISK_MB,
     )
     try:
         yield flight
     finally:
-        if folder := client.recorder().get("folder"):
+        if not fresh and (folder := client.recorder().get("folder")):
             try:
                 hand_over(Path(folder), flight=flight.path)
             except LookupError as error:
