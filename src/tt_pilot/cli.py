@@ -45,16 +45,11 @@ FLIGHT_HELP = "number, latest, or the path of a copied flight"
 
 def _statement(db: duckdb.DuckDBPyConnection | journal.Connection, query: str) -> str:
     """Complete a query without SELECT, which names a view or a macro."""
-    first = re.match(r"\w+", query)
-    if first and first[0].upper() not in {
-        "SELECT",
-        "FROM",
-        "WITH",
-        "DESCRIBE",
-        "SUMMARIZE",
-        "SHOW",
-        "COPY",
-    }:
+    try:
+        db.extract_statements(query)
+    except duckdb.ParserException:
+        if not re.match(r"\w+", query):
+            return query
         macros = db.execute(
             "SELECT function_name FROM duckdb_functions() WHERE NOT internal"
         ).fetchall()

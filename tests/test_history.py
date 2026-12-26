@@ -123,3 +123,11 @@ def test_batch_and_relation_keep_the_returned_rows():
             ("[[1]]",),
             ("[[2]]",),
         ]
+
+
+def test_sql_and_view_shorthand():
+    with duckdb.connect() as db:
+        db.execute("create view numbers as select 1 as n")
+        assert cli.fetch(db, "numbers where n=1") == [{"n": 1}]
+        assert cli.fetch(db, "values (1)") == [{"col0": 1}]
+        assert cli.fetch(db, "explain select 1")[0]["explain_key"] == "physical_plan"
