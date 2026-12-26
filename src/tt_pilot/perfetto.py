@@ -100,7 +100,10 @@ def export(
         [start, end],
     ).fetchone()
     view = start - zero, end - zero
-    if slowest and from_s is None and to_s is None:
+    if from_s is not None or to_s is not None:
+        # Selecting a moment recenters the viewer even when the caller requested a window.
+        slowest = None
+    if slowest:
         # The whole flight opens at its slowest moment, with half its length on each side.
         margin = (slowest[1] - slowest[0]) // 2
         view = slowest[0] - margin - zero, slowest[1] + margin - zero

@@ -13,6 +13,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 import urllib.request
@@ -149,8 +150,9 @@ class Handler(BaseHTTPRequestHandler):
             )
             home = f"http://{self.headers.get('Host', '')}"
             file, exported = perfetto.trace(flight, begin, end, home)
+            label = (flight.note or "").strip() or flight.short_title
             answer = {
-                "title": f"{flight.path.name} {flight.short_title}",
+                "title": f"{flight.path.name} {textwrap.shorten(label, width=64, placeholder='...')}",
                 "address": perfetto.address(exported),
                 "trace": f"/{flight.path.name}/{file.name}",
             }

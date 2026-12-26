@@ -267,11 +267,11 @@ def test_slices_are_cut_at_the_ends_of_the_part(served: Connection, tmp_path: Pa
 
 
 def test_only_a_saved_file_starts_at_its_part(served: Connection, tmp_path: Path) -> None:
-    for link, at, dur in (("", 4 * MS, 15.5 * MS), ("http://here/1", 0, None)):
+    for link, at, dur in (("", 4 * MS, 15.5 * MS), ("http://here/1", 0, 19.5 * MS)):
         events = load(served, tmp_path, from_s=0.004, to_s=0.0195, link=link)
         [flight] = [e for e in events if "name" in e and e["track"] == "flight"]
         assert flight["at"] == at
-        assert flight["dur"] == (dur or flight["dur"])
+        assert flight["dur"] == dur
 
 
 def test_save_writes_a_page_that_opens_the_tables(served: Connection, tmp_path: Path) -> None:
@@ -437,9 +437,24 @@ def test_serves_flights_and_nothing_else(served: Connection, address: str) -> No
     assert b"<title>" in get("/1")
     timeline = json.loads(get("/1/timeline?from=0.001&to=0.02"))
     assert timeline["title"] == "1 record test"
+    assert "&ts=" not in timeline["address"]
     assert "&visStart=1000000&visEnd=20000000" in timeline["address"]
     assert get(timeline["trace"]).startswith(b"\x28\xb5\x2f\xfd")  # zstd
     assert json.loads(get("/1/timeline?from=0.001&to=0.02")) == timeline
     for path in ("/2", "/1/run.json", "/1/trace-0.pftrace.zst", "/../1", "/1/timeline?from=x"):
         with pytest.raises(urllib.error.HTTPError, match="404"):
             get(path)
+
+
+def test_flight_label_uses_note_and_keeps_command(process: Process, tmp_path: Path) -> None:
+    process.event("process", 5 * MS, 5 * MS, (123, 100, 0, 0))
+    flight = collect(process)
+    flight.note = "PPO R500"
+    flight.command = ["train", "/a/long/path/model.safetensors"]
+    flight.save()
+    with open_evidence(flight) as db:
+        events = load(db, tmp_path, from_s=0.004, to_s=0.006, link="http://here/1")
+    [label] = [e for e in events if e["track"] == "flight"]
+    assert label["name"] == flight.note
+    assert label["args"]["command"] == "record train /a/long/path/model.safetensors"
+    assert label["at"] + label["dur"] == 6 * MS

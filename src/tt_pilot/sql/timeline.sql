@@ -307,11 +307,13 @@ drawn AS (
   SELECT 'track' AS kind, id AS track, owner AS name, NULL::BIGINT AS at_ns, NULL::BIGINT AS dur_ns, NULL::DOUBLE AS value, NULL::BIGINT AS arrow, {parent: if(owner = 'flight', NULL, 1), rank: id}::JSON AS args FROM groups
   -- The main thread has the number of its process.
   UNION ALL SELECT 'track', id, if(track = replace(owner, 'host process', 'thread'), 'main thread', track), NULL, NULL, NULL, NULL, {parent: parent, rank: id, unit: unit, help: track_help(track)}::JSON FROM tracks
-  -- Perfetto starts its axis at the first event, so this slice makes its times those of the flight, whatever the part.
-  -- A saved file has no link and nobody tells Perfetto where to look, so there the slice is as long as the part.
-  UNION ALL SELECT 'slice', id, concat_ws(' ', kind, array_to_string(command, ' ')), if(link = '', from_ns, started_ns), if(link = '', to_ns - from_ns, greatest(coalesce(ended_ns, 0), to_ns) - started_ns), NULL, NULL,
-    if(overview, {note: note, overview: 'The ops are left out. Click a slice of engine steps or replays and its link open_this_part to see them.'}::JSON, {note: note}::JSON)
-    FROM run JOIN groups ON owner = 'flight'
+  -- A linked part keeps the flight origin. End it at the cut or Perfetto extends the last counter value past the data.
+  UNION ALL SELECT 'slice', id, if(length(label) > 64, left(label, 61) || '...', label),
+    if(link = '', from_ns, started_ns), to_ns - if(link = '', from_ns, started_ns), NULL, NULL,
+    if(overview, {command: line, note: note, overview: 'The ops are left out. Click a slice of engine steps or replays and its link open_this_part to see them.'}::JSON,
+      {command: line, note: note}::JSON)
+    FROM (SELECT started_ns, note, concat_ws(' ', kind, array_to_string(command, ' ')) AS line,
+      coalesce(nullif(trim(note), ''), line) AS label FROM run) JOIN groups ON owner = 'flight'
   UNION ALL SELECT 'slice', id, name, start_ns, end_ns - start_ns, NULL, NULL, if(overview AND link <> '' AND track IN ('engine steps', 'replays'),
       json_merge_patch(detail, json_object('open_this_part', format('{}?from={:.4f}&to={:.4f}', link, greatest(0, (start_ns - started_ns) / 1e9 - 0.005), (end_ns - started_ns) / 1e9 + 0.005))), detail)
     FROM shown JOIN tracks USING (owner, track), run
