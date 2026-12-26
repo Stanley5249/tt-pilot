@@ -6,6 +6,7 @@ import json
 import os
 import re
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -17,6 +18,7 @@ from typing import Any
 import duckdb
 
 from tt_pilot import client, hang, perfetto, server
+from tt_pilot import history as journal
 from tt_pilot.compare import Comparison
 from tt_pilot.compare import __doc__ as compare_help
 from tt_pilot.decide import NOISE_PERCENT, Least
@@ -41,7 +43,7 @@ FLIGHT_HELP = "number, latest, or the path of a copied flight"
 # -- output ------------------------------------------------------------------------------------
 
 
-def _statement(db: duckdb.DuckDBPyConnection, query: str) -> str:
+def _statement(db: duckdb.DuckDBPyConnection | journal.Connection, query: str) -> str:
     """Complete a query without SELECT, which names a view or a macro."""
     first = re.match(r"\w+", query)
     if first and first[0].upper() not in {
@@ -50,6 +52,7 @@ def _statement(db: duckdb.DuckDBPyConnection, query: str) -> str:
         "WITH",
         "DESCRIBE",
         "SUMMARIZE",
+        "SHOW",
         "COPY",
     }:
         macros = db.execute(
@@ -59,12 +62,12 @@ def _statement(db: duckdb.DuckDBPyConnection, query: str) -> str:
     return query
 
 
-def fetch(db: duckdb.DuckDBPyConnection, query: str) -> Rows:
+def fetch(db: duckdb.DuckDBPyConnection | journal.Connection, query: str) -> Rows:
     """Run a query and return plain rows. A query without SELECT names a view or a macro."""
     return rows_from(db.execute(_statement(db, query)))
 
 
-def columns(db: duckdb.DuckDBPyConnection, query: str) -> Rows:
+def columns(db: duckdb.DuckDBPyConnection | journal.Connection, query: str) -> Rows:
     """Say what each column of a query means, without running it."""
     meanings = dict(db.execute("SELECT name, meaning FROM columns").fetchall())
     described = db.execute(f"DESCRIBE {_statement(db, query)}").fetchall()
@@ -199,6 +202,7 @@ def _compare(args: argparse.Namespace) -> int:
         artifact = comparison.save(flight.path, argv, rounds)
         flight.exit_code = int(any(t.error for t in (comparison.base, *comparison.tried)))
         rows, flight.result = comparison.results()
+        journal.measurements(comparison, rows)
     client.say(f"benchmark reports in {artifact}")
     seconds = time.monotonic() - comparison.started
     beside = {
@@ -316,7 +320,19 @@ def _attach(folder: Path, args: argparse.Namespace) -> int:
 
 
 def _query(args: argparse.Namespace) -> int:
-    query = sys.stdin.read().strip() if args.query == "-" else args.query
+    raw = sys.stdin.read() if args.query == "-" else args.query
+    query = raw.strip() if raw else ""
+    if args.flight == "history":
+        with journal.open_history() as db:
+            statement = (
+                query
+                or "SELECT id, started, kind, flight, sql, row_count, error FROM history ORDER BY id DESC"
+            )
+            if args.columns:
+                statement = "DESCRIBE " + _statement(db, query or "history")
+            show(fetch(db, statement), args)
+        return 0
+    journal.request(raw)
     db = open_recording(args.flight)
     if args.columns:
         show(columns(db, query or "columns"), args)
@@ -560,7 +576,7 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915, one place for the wh
     sub.set_defaults(action=_log)
 
     sub = commands.add_parser("query", parents=[output], description="Ask one flight with SQL.")
-    sub.add_argument("flight", help=FLIGHT_HELP)
+    sub.add_argument("flight", help=FLIGHT_HELP + ", or history")
     sub.add_argument(
         "query",
         nargs="?",
@@ -610,10 +626,22 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915, one place for the wh
 def main(argv: list[str] | None = None) -> int:
     """Run one command."""
     args = _parser().parse_args(argv)
+    if args.action == _query and args.flight == "history":
+        return _dispatch(args)
+    with journal.command(
+        sys.argv[1:] if argv is None else argv, getattr(args, "tree", None)
+    ) as info:
+        code = _dispatch(args)
+        info["exit_code"] = code
+        return code
+
+
+def _dispatch(args: argparse.Namespace) -> int:
     try:
         return args.action(args)
     except BrokenPipeError:
         return 0
-    except (LookupError, EditError, OSError, duckdb.Error) as error:
+    except (LookupError, EditError, OSError, duckdb.Error, sqlite3.Error) as error:
+        journal.failure(error)
         print(f"tt-pilot: {error}", file=sys.stderr)
         return 2

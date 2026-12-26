@@ -5,7 +5,7 @@ import statistics
 from collections.abc import Collection, Mapping
 from typing import Any
 
-import duckdb
+from tt_pilot.history import Connection
 
 FEWEST_BASES = 2  # runs of the base, so that the table shows how much they differ
 
@@ -24,7 +24,7 @@ WHERE c.trace = busiest($1, NULL) AND c.call NOT IN (SELECT call FROM trace_ops(
   AND NOT EXISTS (FROM chosen WHERE complete)"""
 
 
-def _measure(runs: list[duckdb.DuckDBPyConnection], chip: int, by: str) -> Side:
+def _measure(runs: list[Connection], chip: int, by: str) -> Side:
     side: Side = [dict(db.execute(MEASURE, [chip, by]).fetchall()) for db in runs]
     if any(row["replay"] is None for row in side):
         raise LookupError("no timed replays on this chip")
@@ -32,8 +32,8 @@ def _measure(runs: list[duckdb.DuckDBPyConnection], chip: int, by: str) -> Side:
 
 
 def compare(
-    base: list[duckdb.DuckDBPyConnection],
-    new: list[duckdb.DuckDBPyConnection],
+    base: list[Connection],
+    new: list[Connection],
     *,
     chip: int = 0,
     by: str = "op",
@@ -107,7 +107,7 @@ type Replays = dict[int, dict[str, float]]
 
 
 def by_command(
-    db: duckdb.DuckDBPyConnection,
+    db: Connection,
     base_rounds: Mapping[str, Collection[int]],
     base: str = "base",
 ) -> tuple[list[dict[str, Any]], list[str]]:

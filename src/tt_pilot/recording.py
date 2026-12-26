@@ -157,6 +157,9 @@ class Recording:
 
                 compact(self)
             self.save()
+        from tt_pilot.history import finished
+
+        finished(self)
 
     def accessed(self) -> None:
         """Renew retention on analysis, including cache hits. Leave external copies alone."""

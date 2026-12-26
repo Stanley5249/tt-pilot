@@ -9,13 +9,13 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-import duckdb
 import pytest
 from conftest import Op, Process, ask, collect, rows
 from perfetto.trace_processor import TraceProcessor
 
 from tt_pilot import cli, perfetto, server
 from tt_pilot.evidence import open_evidence
+from tt_pilot.history import Connection
 
 MS = 1_000_000
 type Event = dict[str, Any]
@@ -48,7 +48,7 @@ HIDDEN = {
 
 
 @pytest.fixture
-def served(process: Process) -> duckdb.DuckDBPyConnection:
+def served(process: Process) -> Connection:
     """Record one request that takes two engine steps, an op outside traces and a register read."""
     process.open_chip()
     process.open_chip(chip=1)
@@ -94,13 +94,13 @@ def read(file: Path) -> list[Event]:
         return [*by_id.values(), *ask(f"SELECT ts AS at, value, {place.format('counter')}")]
 
 
-def load(db: duckdb.DuckDBPyConnection, folder: Path, **options: Any) -> list[Event]:
+def load(db: Connection, folder: Path, **options: Any) -> list[Event]:
     file = folder / "trace.pftrace.zst"
     perfetto.export(db, file, **options)
     return read(file)
 
 
-def test_every_table_with_times_is_shown_or_has_a_reason(served: duckdb.DuckDBPyConnection) -> None:
+def test_every_table_with_times_is_shown_or_has_a_reason(served: Connection) -> None:
     timed = rows(
         served,
         """SELECT DISTINCT table_name FROM information_schema.columns
@@ -109,7 +109,7 @@ def test_every_table_with_times_is_shown_or_has_a_reason(served: duckdb.DuckDBPy
     assert {name for (name,) in timed} == SHOWN | HIDDEN.keys()
 
 
-def test_shows_every_row(served: duckdb.DuckDBPyConnection, tmp_path: Path) -> None:
+def test_shows_every_row(served: Connection, tmp_path: Path) -> None:
     events = load(served, tmp_path)
     slices = Counter(e["track"].split()[0] for e in events if "name" in e)
     [(host, ops, steps, unread, cores, requests)] = rows(
@@ -132,7 +132,7 @@ def test_shows_every_row(served: duckdb.DuckDBPyConnection, tmp_path: Path) -> N
     assert [(sum("value" in e for e in events),)] == values
 
 
-def test_a_request_shows_what_it_waited_for(served: duckdb.DuckDBPyConnection) -> None:
+def test_a_request_shows_what_it_waited_for(served: Connection) -> None:
     ms = f"round((start_ns - {10 * MS}) / 1e3, 1), round((end_ns - {10 * MS}) / 1e3, 1)"
     assert rows(
         served, f"SELECT engine_step, waiting_for, {ms} FROM request_waits ORDER BY start_ns"
@@ -182,7 +182,7 @@ def test_a_step_with_other_prompts_shows_both_parts(process: Process) -> None:
     assert rows(db, errors) == [(True,)]  # the ends of a part come from a chip
 
 
-def test_an_engine_step_tells_how_busy_the_chips_were(served: duckdb.DuckDBPyConnection) -> None:
+def test_an_engine_step_tells_how_busy_the_chips_were(served: Connection) -> None:
     busy = "SELECT (detail->>'chip_busy_pct')::DOUBLE FROM timeline WHERE track = 'engine steps'"
     assert rows(served, busy) == [(94.7,)] * 2  # two ops of 900 ns, 100 ns apart
 
@@ -210,7 +210,7 @@ def test_a_request_that_lost_its_place_shows_it(process: Process) -> None:
     ]
 
 
-def test_times_match_the_recording(served: duckdb.DuckDBPyConnection, tmp_path: Path) -> None:
+def test_times_match_the_recording(served: Connection, tmp_path: Path) -> None:
     events = load(served, tmp_path)
     shown = sorted(
         (e["owner"], e["track"], e["name"], e["at"], e["dur"]) for e in events if "name" in e
@@ -229,7 +229,7 @@ def test_times_match_the_recording(served: duckdb.DuckDBPyConnection, tmp_path: 
 
 
 def test_arrows_lead_from_the_schedule_to_the_chip_and_the_token(
-    served: duckdb.DuckDBPyConnection, tmp_path: Path
+    served: Connection, tmp_path: Path
 ) -> None:
     arrows = [(start, end) for start in load(served, tmp_path) for end in start.get("to", ())]
     assert Counter((start["name"], end["owner"], end["track"]) for start, end in arrows) == {
@@ -251,15 +251,13 @@ def test_arrows_lead_from_the_schedule_to_the_chip_and_the_token(
             assert end["name"] in {"prefill", "decode"}
 
 
-def test_window_leaves_out_the_rest(served: duckdb.DuckDBPyConnection, tmp_path: Path) -> None:
+def test_window_leaves_out_the_rest(served: Connection, tmp_path: Path) -> None:
     events = load(served, tmp_path, from_s=0.0195, to_s=0.0205)
     replays = [e for e in events if e.get("name", "").startswith("replay of")]
     assert {e["args"]["replay"] for e in replays} == {2}
 
 
-def test_slices_are_cut_at_the_ends_of_the_part(
-    served: duckdb.DuckDBPyConnection, tmp_path: Path
-) -> None:
+def test_slices_are_cut_at_the_ends_of_the_part(served: Connection, tmp_path: Path) -> None:
     events = load(served, tmp_path, from_s=0.004, to_s=0.0195)
     parts = [e for e in events if "name" in e and e["track"] != "flight"]
     assert min(e["at"] for e in parts) == 4 * MS
@@ -268,9 +266,7 @@ def test_slices_are_cut_at_the_ends_of_the_part(
     assert request["args"]["ttft_ms"] == 8.0  # from all of the request
 
 
-def test_only_a_saved_file_starts_at_its_part(
-    served: duckdb.DuckDBPyConnection, tmp_path: Path
-) -> None:
+def test_only_a_saved_file_starts_at_its_part(served: Connection, tmp_path: Path) -> None:
     for link, at, dur in (("", 4 * MS, 15.5 * MS), ("http://here/1", 0, None)):
         events = load(served, tmp_path, from_s=0.004, to_s=0.0195, link=link)
         [flight] = [e for e in events if "name" in e and e["track"] == "flight"]
@@ -278,9 +274,7 @@ def test_only_a_saved_file_starts_at_its_part(
         assert flight["dur"] == (dur or flight["dur"])
 
 
-def test_save_writes_a_page_that_opens_the_tables(
-    served: duckdb.DuckDBPyConnection, tmp_path: Path
-) -> None:
+def test_save_writes_a_page_that_opens_the_tables(served: Connection, tmp_path: Path) -> None:
     served.close()
     file = tmp_path / "part.pftrace.zst"
     part = ["--from", "0.004", "--to", "0.0195"]
@@ -361,7 +355,7 @@ def test_a_part_with_too_many_ops_becomes_an_overview(
     assert [value for _, value in rows(db, f"{use} ORDER BY start_ns")] == [100, 100, 0, 0] * 2
 
 
-def tabs(db: duckdb.DuckDBPyConnection, folder: Path) -> dict[str, list[dict[str, Any]]]:
+def tabs(db: Connection, folder: Path) -> dict[str, list[dict[str, Any]]]:
     """Run the query of every tab in Perfetto's own engine."""
     file = folder / "trace.pftrace.zst"
     names = perfetto.export(db, file, from_s=0, to_s=1).tables
@@ -373,7 +367,7 @@ def tabs(db: duckdb.DuckDBPyConnection, folder: Path) -> dict[str, list[dict[str
 
 
 def test_every_tab_has_rows(
-    served: duckdb.DuckDBPyConnection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    served: Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     shown = tabs(served, tmp_path)
     monkeypatch.setattr(perfetto, "MOST", 1)
@@ -397,9 +391,7 @@ def test_the_ops_tab_keeps_programs_of_one_name_apart(process: Process, tmp_path
     assert ops == [("Matmul", "out 2", 30, 75, 10), ("Matmul", "out 1", 10, 25, 50)]
 
 
-def test_a_flight_opens_at_its_slowest_moment(
-    served: duckdb.DuckDBPyConnection, tmp_path: Path
-) -> None:
+def test_a_flight_opens_at_its_slowest_moment(served: Connection, tmp_path: Path) -> None:
     slowest = "SELECT what, at_s, ms, usual_ms FROM moments LIMIT 2"
     assert rows(served, slowest) == [("wait for step", 0.01, 10.0, 8.5), ("queue", 0.002, 1.0, 1.0)]
     file = tmp_path / "trace.pftrace.zst"
@@ -431,7 +423,7 @@ def address() -> Iterator[str]:
         running.shutdown()
 
 
-def test_serves_flights_and_nothing_else(served: duckdb.DuckDBPyConnection, address: str) -> None:
+def test_serves_flights_and_nothing_else(served: Connection, address: str) -> None:
     served.close()
 
     def get(path: str) -> bytes:

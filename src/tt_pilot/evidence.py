@@ -13,6 +13,7 @@ from typing import Any
 
 import duckdb
 
+from tt_pilot.history import Connection
 from tt_pilot.recording import Recording, locked
 
 # Each file uses what the files before it created.
@@ -35,18 +36,18 @@ NO_READINGS = f"""CREATE VIEW register_rows AS SELECT 0::UINTEGER AS pid, 0::UIN
 """
 
 
-def rows_from(cursor: duckdb.DuckDBPyConnection) -> list[dict[str, Any]]:
+def rows_from(cursor: duckdb.DuckDBPyConnection | Connection) -> list[dict[str, Any]]:
     """Return the result with each value under its column name."""
     names = [column[0] for column in cursor.description or ()]
     return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
 
 
-def open_recording(name: str = "latest") -> duckdb.DuckDBPyConnection:
+def open_recording(name: str = "latest") -> Connection:
     """Open a flight by number, path or ``latest``."""
     return open_evidence(Recording.find(name))
 
 
-def open_evidence(recording: Recording) -> duckdb.DuckDBPyConnection:
+def open_evidence(recording: Recording) -> Connection:
     """Open what ``recording`` holds, or holds so far."""
     with locked(recording.path):
         db = open_locked(recording)
@@ -54,7 +55,12 @@ def open_evidence(recording: Recording) -> duckdb.DuckDBPyConnection:
         return db
 
 
-def open_locked(recording: Recording) -> duckdb.DuckDBPyConnection:
+def open_locked(recording: Recording) -> Connection:
+    """Track SQL submitted against the locked flight."""
+    return Connection(_open(recording), recording)
+
+
+def _open(recording: Recording) -> duckdb.DuckDBPyConnection:
     """Open the database while the caller owns the flight directory lock."""
     name = f"flight {recording.path.name}"
     if not (recording.path / "records").is_dir():

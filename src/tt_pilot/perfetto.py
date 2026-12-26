@@ -9,10 +9,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from urllib.parse import quote
 
-import duckdb
-
 from tt_pilot.evidence import SQL as EVIDENCE
 from tt_pilot.evidence import open_locked
+from tt_pilot.history import Connection
 from tt_pilot.recording import Recording, locked
 
 UI = "https://ui.perfetto.dev"
@@ -72,7 +71,7 @@ def trace(
 
 
 def export(
-    db: duckdb.DuckDBPyConnection,
+    db: Connection,
     file: Path,
     *,
     from_s: float | None = None,

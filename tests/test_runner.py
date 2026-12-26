@@ -18,6 +18,7 @@ import pytest
 from tt_pilot import cli, client, deadline, decide, hang, kernels
 from tt_pilot.compare import Case, Comparison
 from tt_pilot.cores import leave_step_core, step_core
+from tt_pilot.history import open_history
 from tt_pilot.interpreter import Interpreter
 from tt_pilot.variants import EditError, Variant, grid, make, snapshot
 
@@ -372,6 +373,12 @@ def test_compare_prints_what_it_could_not_compare(
     adaptive = json.loads(Path(json.loads(capsys.readouterr().out)["artifact"]).read_text())
     assert (adaptive["max_rounds"], adaptive["noise_percent"]) == (4, 0.2)
     assert adaptive["stopped"] == {"depth = 4": "threshold reached"}
+    with open_history() as db:
+        row = db.execute(
+            "select base_ms, change_ms, valid, faster_than_noise, result(id) from comparisons where margin_ms is not null"
+        ).fetchall()
+        assert [r[:4] for r in row] == [(3, 1, True, False)]
+        assert json.loads(row[0][-1]) == adaptive
     assert cli.main([*argv, "--rounds", "2", "--", "bench.py"]) == 0
     assert "could not be compared:\n  depth = 4, trace 1 on chip 0: why" in capsys.readouterr().out
     assert asked == [{"depth = 4": range(1, 3)}] * 2 + [{"depth = 4": range(1, 4)}]

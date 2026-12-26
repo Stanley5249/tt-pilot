@@ -6,13 +6,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import duckdb
 import numpy as np
 import pytest
 
 from tt_pilot import server
 from tt_pilot.collect import DATA_OFFSET, HEADER, Collector
 from tt_pilot.evidence import open_evidence
+from tt_pilot.history import Connection
 from tt_pilot.recording import Recording
 
 PID = 4242
@@ -249,5 +249,5 @@ def ask(process: Process, query: str) -> list[tuple[object, ...]]:
         db.close()
 
 
-def rows(db: duckdb.DuckDBPyConnection, query: str) -> list[tuple[object, ...]]:
+def rows(db: Connection, query: str) -> list[tuple[object, ...]]:
     return db.execute(query).fetchall()
