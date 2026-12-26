@@ -57,6 +57,7 @@ def test_another_collector_finishes_what_a_dead_one_began(process: Process) -> N
             Collector(recording, process.path.parent).poll()
     assert recording.status == "running"
     Collector(Recording.find(), process.path.parent).finish(exit_code=None)
+    assert len(Recording.find().files("events")) == 1
     db = open_evidence(Recording.find())
     assert rows(db, "SELECT start_ns FROM events WHERE name = 'e' ORDER BY ALL") == [
         (i + 1,) for i in range(10)
@@ -521,3 +522,19 @@ def test_fresh_run_has_a_flight_without_a_worker(code: int, tmp_path: Path):
     assert flight.command[:3] == ["--tree", str(tmp_path), "--fresh"]
     assert flight.ended_ns
     assert not (flight.path / "records").exists()
+
+
+def test_compaction_keeps_streams_separate(process: Process):
+    other = Process(process.path.parent / "77")
+    for writer in (process, other):
+        writer.capacity = 2
+        for i in range(6):
+            writer.event("tick", i + 1)
+    flight = collect(process)
+    assert sorted(p.name for p in flight.files("events")) == sorted(
+        [f"{pid}-000000000000.parquet" for pid in (77, PID)]
+    )
+    assert rows(
+        open_evidence(flight),
+        "SELECT pid,count(*) FROM events WHERE name='tick' GROUP BY pid ORDER BY pid",
+    ) == sorted([(PID, 6), (77, 6)])

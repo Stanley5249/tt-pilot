@@ -148,6 +148,8 @@ Each bracket represents one row. The two `records` files belong to the same stre
 
 The default 256 MiB budget controls how many recent files of core records each process keeps while the collector catches up. Events, clocks and other streams have separate limits. More shared memory cannot recover records already overwritten on a chip.
 
+At completion, the collector merges contiguous Parquet files per process in the six smaller streams. A gap keeps its original row numbers so `health` can count lost rows. Core records keep their file boundaries.
+
 The collector reads the column descriptions and copies each finished file to Parquet with the process ID. It leaves interpretation to the SQL files. Readers can open finished files during a run, and a replacement collector can recover files left after a crash. At the disk limit the collector removes the oldest core records first, then host events. A retained time window may miss earlier phases of the workload.
 
 See [why capture uses separate files](decisions.md#keep-live-recordings-in-parts) for the single-file alternatives.

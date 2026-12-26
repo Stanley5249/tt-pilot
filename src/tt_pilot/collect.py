@@ -6,12 +6,14 @@ id, and collection needs no event decoder. The file's name holds the number of i
 loss. Nothing is kept between two polls, so another collector can finish what a dead one began.
 """
 
+import ctypes
 import json
 import mmap
 import os
 import resource
 import shutil
 import struct
+import tempfile
 import time
 from pathlib import Path
 
@@ -19,6 +21,7 @@ import duckdb
 import numpy as np
 import numpy.typing as npt
 
+from tt_pilot.client import say
 from tt_pilot.recording import Recording
 
 HEADER = struct.Struct("<8s4Q")
@@ -189,3 +192,66 @@ COPY (SELECT {pid}::UINTEGER AS pid, * FROM stream) TO '{temporary}'
                 cpu_ns = (int(stat[11]) + int(stat[12])) * 1_000_000_000 // os.sysconf("SC_CLK_TCK")
                 values = [pid, int(stat[21]) * mmap.PAGESIZE, cpu_ns, free]
                 log.write(json.dumps({"name": "process", "start_ns": now, "args": values}) + "\n")
+
+
+# first minus the preceding row count changes at every gap. Empty files anchor
+# the start of a stream even when its first data file has been evicted.
+_RUNS = """
+WITH files AS (
+ SELECT file_name, num_rows, replace(parse_filename(file_name,true),'empty-','') AS stem,
+   split_part(stem,'-',1) AS pid, split_part(stem,'-',2)::BIGINT AS first
+ FROM parquet_file_metadata(?)
+), parts AS (
+ SELECT *, first - sum(num_rows) OVER (PARTITION BY pid ORDER BY first,num_rows
+    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) + num_rows AS gap
+ FROM files)
+SELECT list(file_name ORDER BY num_rows = 0, first), sum(num_rows)
+FROM parts GROUP BY pid, gap
+"""
+
+
+def compact(flight: Recording) -> None:
+    """Publish one replacement directory per small stream, leaving raw core records alone."""
+    try:
+        with duckdb.connect(config={"threads": 2}) as db:
+            _merge_streams(db, flight)
+    except (duckdb.Error, OSError) as error:
+        say(f"stream compaction failed, keeping the original files: {error}")
+
+
+def _merge_streams(db: duckdb.DuckDBPyConnection, flight: Recording) -> None:
+    for stream in ("telemetry", "clocks", "events", "readings", "captures", "replays"):
+        if stream == "events" and flight.dropped.get(stream):
+            continue
+        folder = flight.path / stream
+        files = list(folder.glob("*.parquet"))
+        if len(files) <= 1:
+            continue
+        with tempfile.TemporaryDirectory(dir=flight.path) as temp:
+            target = Path(temp) / stream
+            target.mkdir()
+            for file in folder.iterdir():
+                if file.suffix != ".parquet":
+                    (target / file.name).hardlink_to(file)
+            for paths, count in db.execute(_RUNS, [[str(p) for p in files]]).fetchall():
+                first = Path(paths[0])
+                out = target / first.name
+                if not count or len(paths) == 1:
+                    out.hardlink_to(first)
+                else:
+                    db.execute(
+                        "COPY (FROM read_parquet(?)) TO ? (FORMAT parquet, COMPRESSION zstd, PARQUET_VERSION V2, ROW_GROUP_SIZE 65536)",
+                        [paths, str(out)],
+                    )
+            if flight.disk_mb and sum(p.stat().st_size for p in target.glob("*.parquet")) > sum(
+                p.stat().st_size for p in files
+            ):
+                continue
+            # Linux RENAME_EXCHANGE keeps the old or new set intact even on a crash.
+            libc = ctypes.CDLL(None, use_errno=True)
+            # Both paths are absolute, so the directory descriptors are ignored.
+            exchange = 2
+            if libc.renameat2(
+                -1, os.fsencode(target.absolute()), -1, os.fsencode(folder.absolute()), exchange
+            ):
+                raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()))
