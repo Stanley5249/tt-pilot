@@ -304,7 +304,10 @@ def ask(
             if browser:
                 _confine(db, query, flights)
             begin = time.perf_counter()
-            cursor = db.execute(query)
+            try:
+                cursor = db.execute(query)
+            except duckdb.CatalogException as error:
+                raise _missing(db, error) from None
             described = cursor.description or []
             rows = cursor.fetchall() if limit is None else cursor.fetchmany(limit + 1)
             answer = {
@@ -322,6 +325,15 @@ def ask(
         answer["ms"] = round((time.perf_counter() - begin) * 1e3, 1)
         who = {"agent": "Browser", "session": ""} if browser else {}
         history.remember(about, command="query", sql=query, **answer, **who)
+
+
+def _missing(db: duckdb.DuckDBPyConnection, error: duckdb.Error) -> Exception:
+    """Name the tables that exist, because DuckDB suggests one of its own choice."""
+    if not (found := re.match(r"Catalog Error: Table with name (\S+) does not exist", str(error))):
+        return error
+    views = db.execute("SELECT view_name FROM duckdb_views() WHERE temporary AND NOT internal")
+    names = sorted({*ABOUT, *SERVING, *(name for (name,) in views.fetchall())})
+    return LookupError(f"no table {found[1]}, but {', '.join(names)}")
 
 
 def _confine(db: duckdb.DuckDBPyConnection, query: str, flights: list[Flight]) -> None:

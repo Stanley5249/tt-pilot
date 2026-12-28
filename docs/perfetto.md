@@ -69,13 +69,13 @@ Check the [clock uncertainty](architecture.md#host-and-device-clocks) before you
 
 `Tensix cores in use`, `FPU use`, `SFPU use`, `NoC read` and `NoC write` come from the records of the ops, so every recording has them. 100% use means that all cores of the chip ran an op for the whole time.
 
-DRAM and Ethernet traffic, power, current and temperature need [registers](usage.md#is-the-clock-slow) in the recording. `NoC read` also counts what a core reads from other cores, so it can be higher than `dram read`.
+DRAM and Ethernet traffic, power, current and temperature need [registers](usage.md#read-chip-registers) in the recording. `NoC read` also counts what a core reads from other cores, so it can be higher than `dram read`.
 
 A counter shares the time with the op above it. That alone does not prove that the op caused it.
 
 ## Host or chip?
 
-On the track `replays`, the slice `wait for host` fills the time from the end of a replay until the host sent the next one. No op can win that time back, so look at the host process below it. First check the track `missing records` and the table [`coverage`](usage.md#is-anything-missing), because lost records can look like idle time.
+On the track `replays`, the slice `wait for host` fills the time from the end of a replay until the host sent the next one. No op can win that time back, so look at the host process below it. First check the track `missing records` and the table [`coverage`](usage.md#check-for-missing-records), because lost records can look like idle time.
 
 `op.build` on the host means that TTNN compiled a program. Check whether it also happens in a later part. If users of a server meet it, add those shapes to its warm-up.
 

@@ -29,7 +29,7 @@ When the `python` on your `PATH` has TTNN, `run python bench.py`, `run bench.py`
 
 Use `--cold` for a script that starts processes of its own on the card, such as a server. Every other command starts cold too. A cold run closes the worker first. The worker closes the card after 15 minutes without work, and `tt-pilot stop` closes it now.
 
-## Look at a flight
+## Inspect a flight
 
 ```sh
 tt-pilot ls --project tt-models     # the newest flights
@@ -42,6 +42,8 @@ tt-pilot serve                      # all of it in a browser, until Ctrl-C
 If the checkout differed from its commit, the flight keeps the difference of the tracked files as `source_diff`.
 
 In the browser, a row with a time has a link to that time in Perfetto. Tables shows the columns with their meanings and runs SQL. The address holds the query, the chart and the selected row, so you can send it or go back to it.
+
+### Folders of flights
 
 Flights stay in `~/.local/state/tt-pilot/flights` until you delete them. They hold paths, output, request texts, source changes and answers of queries. Of the environment, only variables such as `TT_*` and `VLLM_*` are kept, without names that contain KEY, TOKEN, SECRET or PASSWORD. Read a [folder](architecture.md#flight-files) before you share it.
 
@@ -156,13 +158,13 @@ tt-pilot gives no verdict. When a mean hides a few slow steps, read the lists `m
 
 There is no limit on the disk space unless you set one. `--disk-mb` discards the oldest records above it, and `coverage` counts them. If the recorder leaves too little DRAM for a KV cache, use a shorter maximum sequence length.
 
-## Questions about the hardware
+## Study the hardware
 
-### Is anything missing?
+### Check for missing records
 
 `coverage` says for each chip what was lost, how exact the clock is and how much time recording took. `unread` lists the times without records. Unknown values are NULL and never zero. Busy replays lose more records, so take durations from `replays` and ops from `trace_ops`.
 
-### Which op takes the time?
+### Rank the ops
 
 ```sql
 SELECT label, sum(own_us) AS own_us, sum(idle_before_us) AS idle_us, sum(fpu_share * own_us) / sum(own_us) AS fpu_share
@@ -175,7 +177,7 @@ Compare the shares. Engines can work in the same cycle, and the unpacker looks b
 
 If `idle_before_us` grows after a small edit, the kernels may no longer fit beside each other in the kernel ring in L1. `trace.launch` in `events` has the bytes that the dispatcher sends for each op. Try a smaller `worker_l1_size` to leave more room.
 
-### Did the chip wait for the host?
+### Find waits for the host
 
 ```sql
 SELECT chip, trace, count(*) AS replays, avg(ns) / 1e6 AS ms, avg(wait_for_host_ns) / 1e6 AS wait_ms, max(period_ns) / 1e6 AS slowest_ms
@@ -184,13 +186,13 @@ FROM replays GROUP BY ALL ORDER BY 1, 2
 
 The next replay can queue while this one runs, so do not add `queued_ns`. To compare times between chips, or with the host, add the [clock errors](architecture.md#host-and-device-clocks) of both. If two events are closer than that, their order is unknown.
 
-### Why was a request slow?
+### Follow a slow request
 
 A server that writes [request events](#host-events) fills `requests`, `request_waits`, `tokens`, `engine_steps` and `step_work`. Sort `requests` by `ttft_ms`, then read the `request_waits` of the slowest one. A step serves several requests, so count its time once.
 
 The time to first token starts when the scheduler gets the request. Measure the latency of a client at the client.
 
-### Is the clock slow?
+### Read chip registers
 
 ```sh
 TT_METAL_FLIGHT_RECORDER_READ=firmware=100,dram=100,eth=100 tt-pilot run bench.py    # intervals in ms

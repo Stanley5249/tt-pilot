@@ -466,3 +466,9 @@ def test_the_order_of_kernels_changes_no_label(process: Process) -> None:
     assert ask(process, "SELECT DISTINCT label, stems FROM programs") == [
         ("generic:a_compute+b_compute", ["a_compute", "a_reader", "b_compute"])
     ]
+
+
+def test_a_wrong_table_names_the_right_ones(process: Process) -> None:
+    workload(process, step(1, 10_000, 500))
+    with pytest.raises(LookupError, match=r"no table health, but .*coverage.*ops.*requests"):
+        ask_flight([collect(process)], "health")
