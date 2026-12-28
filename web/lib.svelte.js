@@ -51,7 +51,9 @@ export function follow(event) {
 }
 
 export function link(names, tab = "", query = {}) {
-  const text = new URLSearchParams(Object.entries(query).filter(([, value]) => value)).toString();
+  const text = new URLSearchParams(
+    Object.entries(query).filter(([, value]) => value != null && value !== ""),
+  ).toString();
   return `/${names}${tab && `/${tab}`}${text && `?${text}`}`;
 }
 

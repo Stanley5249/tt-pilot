@@ -1,8 +1,8 @@
 <script module>
   // One row per trace and chip, and the traces that took the most time first. Ops outside traces have no replays.
-  const TRACES = `SELECT trace, chip, replays, replays * ms AS total_ms, ms, longest_ms, host_wait_ms
+  const TRACES = `SELECT trace, chip, replays, total_ms, ms, longest_ms, host_wait_ms, all_waits_ms
 FROM (SELECT chip, trace, sum(own_us + idle_before_us) / 1e3 AS ms FROM trace_ops GROUP BY ALL)
-LEFT JOIN (SELECT chip, trace, count(*) AS replays, max(ns) / 1e6 AS longest_ms, avg(wait_for_host_ns) / 1e6 AS host_wait_ms
+LEFT JOIN (SELECT chip, trace, count(*) AS replays, sum(ns) / 1e6 AS total_ms, max(ns) / 1e6 AS longest_ms, avg(wait_for_host_ns) / 1e6 AS host_wait_ms, sum(wait_for_host_ns) / 1e6 AS all_waits_ms
   FROM replays GROUP BY ALL) USING (chip, trace)
 ORDER BY total_ms DESC NULLS LAST, chip, trace`;
   const ops = ({ chip, trace }) => `SELECT label, count(*) AS ops, sum(own_us) AS own_us, sum(idle_before_us) AS idle_before_us, any_value(cores) AS cores,
@@ -56,7 +56,7 @@ GROUP BY label ORDER BY sum(own_us) DESC NULLS LAST`;
   const right = { cellClass: "number right", headerClass: "ag-right-aligned-header" };
 
   /** Draw the time of a row, and after it the time that the chip waited, against the longest row. */
-  const parts = (row) => (row.total_ms === undefined ? [row.own_us, row.idle_before_us] : [row.total_ms, row.replays * row.host_wait_ms]);
+  const parts = (row) => (row.total_ms === undefined ? [row.own_us, row.idle_before_us] : [row.total_ms, row.all_waits_ms]);
   function barCell({ data, context }) {
     const cell = document.createElement("span");
     cell.className = "share";
