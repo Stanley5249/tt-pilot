@@ -1,8 +1,6 @@
 # tt-pilot
 
-Share one Tenstorrent card between people and coding agents, and find out why a workload on it is slow.
-
-Everything that runs on the card is a **flight**. A flight has a number, waits for its turn, and keeps what it did: the command, its output, your measurements and what the chips recorded. The command line and the browser ask flights the same questions in SQL.
+Share one Tenstorrent card between people and coding agents. Each `run` creates a flight. The flight waits for the card and keeps the command, output, workload measurements and device recording together. The CLI and web interface query the same data.
 
 ## Install
 
@@ -14,37 +12,29 @@ uv tool install --python 3.12 git+https://github.com/Stanley5249/tt-pilot
 
 Python scripts run in the environment of your workload, so prefix the command with `pixi run` or `uv run`. To see what the chips do, use a TTNN with the flight recorder, such as [TT-Metal v0.83.0-conda.5](https://github.com/Stanley5249/tt-metal/releases/tag/v0.83.0-conda.5). Everything else works with any TTNN, and saved flights need neither TTNN nor a card.
 
-## First flight
+## Run and inspect a benchmark
+
+Run your benchmark in its project environment. Replace `184` with the flight number printed by `run`. Other jobs can change which flight `latest` selects.
 
 ```sh
-pixi run tt-pilot run bench.py    # on the warm card: the next run reuses the mesh and the weights
-tt-pilot show latest              # where it came from, what it found, what is wrong with it
-tt-pilot query latest costs       # which op takes the most time
-tt-pilot serve latest             # the same in a browser, with a timeline
-tt-pilot stop                     # close the warm card
+pixi run tt-pilot run bench.py
+tt-pilot query 184 health     # check recording coverage
+tt-pilot serve 184            # choose Timeline for Perfetto, then Ctrl-C to stop serving
+tt-pilot query 184 queries    # review saved queries and results
+tt-pilot stop                 # stop the idle warm worker
 ```
 
-`run` takes any other command too, such as `python bench.py`, a training binary or `tt-smi -r`. If the card is busy, the command waits for its turn. `tt-pilot status` shows who has the card.
+`run` takes any other command too, such as `python bench.py`, a training binary or a server. If the card is busy, the command waits for its turn. `tt-pilot status` shows who has the card.
 
-## Did my edit help?
+## Investigate a change
 
-```sh
-pixi run tt-pilot compare --rounds 2 --edit same \
-    --edit 'depth 4' 'prefetch_reader.cpp:DEPTH = 2;=>DEPTH = 4;' -- bench.py
-```
+[Compare edits](docs/usage.md#compare-edits) against repeated runs of unchanged code. Check outputs and run variation before attributing a speedup to an edit.
 
-tt-pilot runs copies of your sources between runs of the unchanged code. The result has the change of a step, the spread of the unchanged runs, whether the outputs are the same, and which device programs account for the change. The variant `same` has no edit, so it shows how much equal code varies.
+[Write your own measurements](docs/usage.md#add-your-own-measurements) to `$TT_PILOT_FLIGHT/tables/`. Join them to recorded work in SQL. Use [History](docs/usage.md#review-query-history) to see what an agent queried and what it received.
 
-## Your own measurements
+## Documentation
 
-A command finds the folder of its flight in `$TT_PILOT_FLIGHT`. What it writes to `tables/loss.parquet` there becomes the table `loss`, beside ours. `tt-pilot add 42 rounds/` does the same with files that exist already. SQL joins them through the columns that both have.
-
-## Next
-
-- [Usage](docs/usage.md) has a section for each task.
-- [The timeline](docs/perfetto.md) explains the tracks and arrows in Perfetto.
-- [Architecture](docs/architecture.md) and [decisions](docs/decisions.md) say how it works and why.
-- [Contributing](CONTRIBUTING.md) covers tests and queries.
+[Usage](docs/usage.md) | [Perfetto](docs/perfetto.md) | [Architecture](docs/architecture.md) | [Design decisions](docs/decisions.md) | [Contributing](CONTRIBUTING.md)
 
 ## License
 

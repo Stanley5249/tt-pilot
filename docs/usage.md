@@ -1,10 +1,10 @@
-# Usage
+# Using tt-pilot
 
-`tt-pilot COMMAND --help` explains the options. N stands for the number of a flight, `latest`, or the folder of a copied flight.
+`tt-pilot COMMAND --help` explains the options. Use a flight number for N, such as 184 in these examples. You can also pass a copied flight's folder or `latest`, which can change when another agent submits work.
 
 ## Share the card
 
-Every `run` and `compare` waits for its turn in the order of submission.
+Commands that open the card queue in submission order. Comparing saved flights needs no card.
 
 ```sh
 tt-pilot status                     # who has the card, and who waits
@@ -17,17 +17,17 @@ tt-pilot reset                      # resets a hung card between two flights
 
 In a script with several steps, put `tt-pilot run` before each step, so that others can run in between. A script that runs as one flight keeps the card until it ends, and `tt-pilot` commands inside it share that turn.
 
-`stop` asks the process that has the card open to close it. It sends SIGTERM if that process handles SIGTERM, as vLLM does. Otherwise it sends SIGINT, because SIGTERM ends Python before it can close the card. A second `stop` sends SIGTERM to the whole command.
+`stop N` asks the process that has the card open to close it. It sends SIGTERM if that process handles SIGTERM, as vLLM does. Otherwise it sends SIGINT, because SIGTERM ends Python before it can close the card. A second `stop N` sends SIGTERM to the whole command.
 
 The queue belongs to your account on this machine. A program that was started without tt-pilot has no turn. Flights wait until it closes the card, and `status` lists it as `no turn`. A direct `tt-smi -r` can break a running flight.
 
 `-d` needs a systemd user session. It copies your environment to the service.
 
-### The warm card
+### Reuse the warm worker
 
-A `.py` file, `-m MODULE` and `-c CODE` run in one worker that keeps the mesh open and the weights loaded. Use `ttnn.open_mesh_device`, and save an edit before the next `run`. A program that needs its own process runs as `tt-pilot run python bench.py`. Any such program closes the warm card first. `tt-pilot stop` without a number closes it too.
+A `.py` file, `-m MODULE` or `-c CODE` runs in the warm worker. Scripts that use `ttnn.open_mesh_device` can reuse the mesh and weights. To start a separate process, use `tt-pilot run python bench.py`. This stops the warm worker first. Use `tt-pilot stop` without a number to stop an idle worker.
 
-## Look back at a flight
+## Inspect a flight
 
 ```sh
 tt-pilot ls --project tt-models     # the newest flights
@@ -36,21 +36,21 @@ tt-pilot note 184 "reads wait for DRAM bank 3"
 tt-pilot serve 184                  # the same in a browser, until Ctrl-C
 ```
 
-`show` and the first page of the browser have the same summary: how long a token or a replay takes, the longest wait, where the time goes, what each variant changed, and why the flight failed. The browser has more views:
+For a recording, open [Timeline](perfetto.md) to inspect the hardware. In Data, select a row for full precision and related rows. Use the arrow keys to move between results.
 
-- `output` is what the command printed.
-- `data` lists the tables of the flight and takes SQL. Choose a row to read every digit, and to go on to other tables with the same replay, request or time. The arrow keys go through the rows. The mouse over a column shows its meaning.
-- `compare` shows what changed since another recorded flight.
-- `details` has the directory, the commit and the environment.
-- `timeline` opens [Perfetto](perfetto.md).
+### Review query history
 
-In a chart of variants, a point is the mean, its line goes from the fastest to the slowest run, and the band is the range of the base. A change inside that range is grey. The estimated saving is `over_least_us`, the time above the math or the reads of an op. The replay times are of the busiest trace, with the median and the slowest of every group when there are more than 240.
+Search History by SQL, agent or error. Expand an entry to inspect the saved result. Use All history to return to the flight behind each query. This query finds results that hit a row limit.
 
-The address holds the view and the SQL, so Back and bookmarks work.
+```sh
+tt-pilot query all 'SELECT flight, "by", sql, row_count FROM queries WHERE more'
+```
 
-A flight remembers the questions that people and agents asked it, with the start of each answer. `show`, the browser and `tt-pilot query N queries` list them, so the next reader can follow the investigation.
+History saves queries submitted through `tt-pilot query N` and the web SQL form, with the returned rows or error. It skips queries that reference `queries` itself. Automatic page queries, queries against `all` and direct DuckDB calls leave no entry. Check the command, revision and output alongside History.
 
-Flights are folders in `~/.local/state/tt-pilot/flights`. Device records go after three days in which nobody opened the flight. The command, the output, the notes, the questions and your own tables stay. To keep the records too, copy the [folder](architecture.md#the-folder-of-a-flight) and use its path as N. It can hold request texts, paths and environment variables, so read it before you share it.
+### Folders of flights
+
+Flights stay in `~/.local/state/tt-pilot/flights`. Review request text, paths, environment and query results before sharing [flight files](architecture.md#flight-files).
 
 ## Compare edits
 
@@ -83,13 +83,13 @@ The first run of the base only warms the worker. The base then runs before and a
 
 tt-pilot gives no verdict. Every sample, edit and log stays in the flight, in the tables `steps`, `variants` and `trials` and behind `tt-pilot logs N --trial T`.
 
-### Which programs changed
+### Identify which device programs changed
 
-`program_changes` splits the change of a replay into device programs, with the idle time before each. It needs the flight recorder. Compare both chips, and do not add them, because they work at the same time. If `clock_pct` falls while the cycles stay, [check power and clock](#read-the-registers-of-the-chips). `health` names variants that it had to leave out because they replayed other traces than the base.
+`program_changes` splits the change of a replay into device programs, with the idle time before each. It needs the flight recorder. Compare both chips, and do not add them, because they work at the same time. If `clock_pct` falls while the cycles stay, [check power and clock](#read-chip-registers). `health` names variants that it had to leave out because they replayed other traces than the base.
 
 Put a [span](#name-parts-of-a-model) named `tt-pilot.phase` around submissions to keep prefill and decode apart.
 
-### Compare two flights
+### Compare existing flights
 
 ```sh
 tt-pilot compare 41,43 42,44 --chip 1 --by label
@@ -99,24 +99,24 @@ No two runs of a server take the same steps. Give several starts per side, and t
 
 ## Record
 
-`run` records scripts on the warm card. For other commands, ask for it.
+The warm worker requests recording when TTNN supports it. For other commands, choose a recording level explicitly.
 
 ```sh
 tt-pilot run --record 1 vllm serve MODEL
 ```
 
-You can query the flight while it runs. Level 1 keeps every op on every core. Level 2 adds waits and [marks](#look-inside-a-kernel) inside kernels, and its instructions can [change the timing](decisions.md#instrument-waits-on-request). `--record 0` measures without the recorder. Keep the level equal between runs that you compare. The [overhead](decisions.md#record-commands-when-ttnn-supports-it) depends on the model.
+You can query the flight while it runs. Level 1 keeps every op on every core. Level 2 adds waits and [marks](#look-inside-a-kernel) inside kernels, and its instructions can [change the timing](decisions.md#make-kernel-wait-timing-optional). `--record 0` measures without the recorder. Keep the level equal between runs that you compare. The [overhead](decisions.md#record-commands-when-ttnn-supports-it) depends on the model.
 
-The newest 4 GB of records stay. If the recorder leaves too little DRAM for a KV cache, use a shorter maximum sequence length.
+Records have no default disk cap. Set `--disk-mb` to discard older records during capture. If the recorder leaves too little DRAM for a KV cache, use a shorter maximum sequence length.
 
-## Query
+## Query flight data
 
 ```sh
-tt-pilot query latest                              # every question that a flight can answer
-tt-pilot query latest health                       # a table, a view or a macro by its name
-tt-pilot query latest "costs(per := 'label')" -n 10
-tt-pilot query latest costs --columns              # what each column means
-tt-pilot query latest "help WHERE name = 'limits'" # how to read an answer
+tt-pilot query 184                                 # every question that a flight can answer
+tt-pilot query 184 health                          # a table, a view or a macro by its name
+tt-pilot query 184 "costs(per := 'label')" -n 10
+tt-pilot query 184 costs --columns                 # what each column means
+tt-pilot query 184 "help WHERE name = 'limits'"    # how to read an answer
 tt-pilot query all "SELECT flight, seconds, note FROM flights WHERE project = 'shuai'"
 ```
 
@@ -142,24 +142,24 @@ SQL
 - To join by time, write `time.monotonic_ns()` to columns such as `start_ns` and `end_ns`. To join by work, use `replay`, `engine_step`, `request` or a [host event](#host-events).
 - The browser relates rows through equal column names, also between two tables of your own.
 
-### Check for missing work
+### Check for missing records
 
 `health` says what is missing, how exact the clock is and what recording cost. Unknown values are NULL and never zero. Busy replays lose more core records, so use all timed replays for durations and `costs()` for ops. `coverage` counts the losses per chip, and `unread` lists the times without records.
 
 ### Find a slow replay
 
 ```sh
-tt-pilot query latest "slow_replays()"
-tt-pilot query latest traces
+tt-pilot query 184 "slow_replays()"
+tt-pilot query 184 traces
 ```
 
-See whether the delay was inside the replay, in ops after it, or between two submissions. The next replay can queue while this one runs, so do not add the queue time. To compare times between chips, or with the host, add the [clock errors](architecture.md#aligning-the-clocks) of both events. If they are closer than that, their order is unknown.
+See whether the delay was inside the replay, in ops after it, or between two submissions. The next replay can queue while this one runs, so do not add the queue time. To compare times between chips, or with the host, add the [clock errors](architecture.md#host-and-device-clocks) of both events. If they are closer than that, their order is unknown.
 
-### What limits an op
+### Find what limits an op
 
 ```sh
-tt-pilot query latest "limits(per := 'label')"
-tt-pilot query latest "trace_ops() ORDER BY idle_before_us DESC"
+tt-pilot query 184 "limits(per := 'label')"
+tt-pilot query 184 "trace_ops() ORDER BY idle_before_us DESC"
 ```
 
 Check the measured shares behind `limited_by`. Engines can work in the same cycle, and the unpacker can appear busy while waiting for registers. A missing wait at level 1 tells you nothing about its length. Even at level 2, rounding can turn a short wait into zero. Compare the last core to finish with the others using `op_cores` and the call number.
@@ -174,19 +174,19 @@ For a server that writes [request events](#host-events), start with `requests` a
 
 The time to first token starts when the scheduler gets the request. Measure the latency of a client at the client. `startup` splits a slow start into its parts.
 
-### Read the registers of the chips
+### Read chip registers
 
 ```sh
 TT_METAL_FLIGHT_RECORDER_READ=firmware=100,dram=100,eth=100 tt-pilot run bench.py    # intervals in ms
-tt-pilot query latest conditions
-tt-pilot query latest traffic
+tt-pilot query 184 conditions
+tt-pilot query 184 traffic
 ```
 
-See whether the power stays at its limit while the clock falls. A cool N300 can still [reach its power limit](decisions.md#trust-the-cycle-counter-for-the-clock). A reading covers a whole interval and cannot assign bytes to one op. [Shorter intervals](decisions.md#read-registers-from-the-host) slow the benchmark down.
+See whether the power stays at its limit while the clock falls. A cool N300 can still [reach its power limit](decisions.md#measure-clock-speed-with-the-cycle-counter). A reading covers a whole interval and cannot assign bytes to one op. [Shorter intervals](decisions.md#read-registers-from-the-host) slow the benchmark down.
 
 ## When the card hangs
 
-With dispatch timeouts in TTNN, a wait without progress for some seconds ends the program. The flight is then `hung`, and `show` says which kernels waited where. Its folder `hang` has the report and the raw output of tt-triage. `TT_PILOT_HANG` sets the seconds for the warm card, and `TT_METAL_OPERATION_TIMEOUT_SECONDS` for other commands. The first report may download the packages of tt-triage.
+With dispatch timeouts in TTNN, a wait without progress for some seconds ends the program. The flight is then `hung`, and `show` says which kernels waited where. Its folder `hang` has the report and the raw output of tt-triage. `TT_PILOT_HANG` sets the seconds for the warm worker, and `TT_METAL_OPERATION_TIMEOUT_SECONDS` for other commands. The first report may download the packages of tt-triage.
 
 `tt-pilot hang` writes such a report for a program that is still stuck. Use it only when you are ready to end that program, because [some checks halt cores](https://github.com/tenstorrent/tt-metal/blob/v0.83.0/tools/triage/tt-triage.md#scripts-that-change-device-state).
 
@@ -206,7 +206,7 @@ One op can hide a whole pipeline, such as a program that reads weights, multipli
 FLIGHT_POINT(1);  // keeps the time since the op began
 ```
 
-The kernels of a core share the ten numbers, so give each place its own. `tt-pilot query latest "marks(per := 'scope')"` prints the least, the mean and the most of the cores that set each mark. At level 1 the marks compile to nothing. Remove them before building with TTNN versions that lack the recorder macros. Marks hold sums and last moments. For the order of events inside a kernel, use TT-Metal's marker profiler with Tracy.
+The kernels of a core share the ten numbers, so give each place its own. `tt-pilot query 184 "marks(per := 'scope')"` prints the least, the mean and the most of the cores that set each mark. At level 1 the marks compile to nothing. Remove them before building with TTNN versions that lack the recorder macros. Marks hold sums and last moments. For the order of events inside a kernel, use TT-Metal's marker profiler with Tracy.
 
 ### Name parts of a model
 

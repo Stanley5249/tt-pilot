@@ -1,34 +1,22 @@
-# Timeline in Perfetto
+# Inspect a recording in Perfetto
 
-Run `tt-pilot serve N` and choose **Timeline**. It opens at the slowest moment of the flight. **Open this moment in the timeline** beside a row opens a short part around that row. The address has the part in seconds of the flight, as in `/42/timeline?from=31.4&to=32.6`.
+Run `tt-pilot serve N` and choose **Timeline**. To inspect a shorter interval, select a row with a timestamp in Data and follow its **timeline** link. In `/42/timeline?from=31.4&to=32.6`, both times are seconds since flight 42 started.
 
 Perfetto is bundled and works offline. If your browser runs on another machine, forward the port first, such as with `ssh -L 9002:127.0.0.1:9002 HOST`.
 
-To share a part, send the newest `trace-*.pftrace.zst` in the folder of the flight, which opens in the public [Perfetto viewer](https://ui.perfetto.dev). It holds names and paths of the workload, so read it first.
+To share a trace interval, send the newest `trace-*.pftrace.zst` in the folder of the flight, which opens in the public [Perfetto viewer](https://ui.perfetto.dev). It holds names and paths of the workload, so read it first.
 
-## Overview and parts
+## Overview and detail views
 
-Short parts show individual core slices. Near the [detail limit](../src/tt_pilot/perfetto.py), Perfetto needed about half a minute and 4 GB of memory in our tests.
+Short intervals show individual core slices. Near the [detail limit](../src/tt_pilot/perfetto.py), Perfetto needed about half a minute and 4 GB of memory in our tests.
 
-A longer part becomes an overview. It keeps the requests, engine steps, replays, layers and host events, but replaces the ops with the mean use of each core. The page tells you when this happens. To see the ops of one step, click it in `engine steps` or `replays` and then its link `open_this_part`. The time axis counts seconds from the start of the flight. SQL timestamps such as `ops.start_ns` use the host monotonic clock, so subtract `flight.started_ns` first.
+A longer interval becomes an overview. It keeps the requests, engine steps, replays, layers and host events, but replaces the ops with the mean use of each core. The page tells you when this happens. To see the ops of one step, click it in `engine steps` or `replays` and then its link `open_this_part`. The time axis counts seconds from the start of the flight. SQL timestamps such as `ops.start_ns` use the host monotonic clock, so subtract `flight.started_ns` first.
 
 A whole flight opens at its slowest moment, which is the longest single wait of a request. Without requests it is the longest replay of a trace, up to the start of the next one. Perfetto selects that moment, so its arrows show, and pins the request to the top. `tt-pilot query 42 moments` lists the longest one for each reason, with the usual length.
 
 ## Tracks
 
-`flight` shows the command, from its start to its end. It holds these groups:
-
-| Group | Tracks |
-| --- | --- |
-| `engine PID` | engine steps, one track per request in the order of arrival, and the scheduler's counters |
-| `host process PID` | [host events](usage.md#host-events) and calls of ops, `main thread` first, with the memory and CPU use of the process |
-| `chip N` | replays, ops inside their layers, background ops, missing records, and counters |
-| `chip N Tensix cores` | one track per core: its ops, or its use in an overview |
-| `host` | free memory, and what tt-pilot itself takes |
-
-A PID tells two processes apart. The number of a chip is the one that TTNN uses, and `core 3,5` is the core in column 3 and row 5. Point at the name of a track and click its `?` to read what it shows.
-
-Click the arrow beside a group to open or close it. Zoom with Ctrl and the mouse wheel or with `W` and `S`, and move with `A` and `D`. Click a slice to see its details, and press `F` to zoom to it. A narrow slice shows only the first letters of its name, so zoom in to read it.
+Expand the engine for requests and steps, the host process for calls, and each chip for replays, ops and counters. Tensix tracks use column,row coordinates. Select a slice and press `F` to zoom. Use `W` and `S` to zoom and `A` and `D` to pan.
 
 ## Follow a request
 
@@ -51,31 +39,19 @@ One step serves all running requests, so the same step appears on several reques
 
 The engine sends the next step before it reads the token of the last one. The chips can therefore work on the next step during `wait for read`. That step shows on the request only from the moment of the read, but its full length is on `engine steps`.
 
-## Tables
+## Trace statistics
 
-The tabs at the bottom are statistics of what the page shows. In `Requests` and `Longest waits`, click the `id` of a row to jump to its slice.
-
-| Tab | Question |
-| --- | --- |
-| Requests | Which request was slow, and in what: TTFT, TPOT, or one long wait between two tokens? |
-| Longest waits | What were the 100 longest single waits? |
-| Waits | What did all requests together wait for? |
-| Engine steps | How long do steps with and without a prefill chunk take, and did the chips work or wait during them? |
-| Host | What did the host spend its time on? `own_ms` leaves out the events inside an event. |
-| Layers | Which layer takes the most time on the chip? `median_idle_before_us` is the idle time of the chip before its ops, for one run of the layer. |
-| Replays | How long does a replay of a trace take on the chip, and how long after it does the host submit the next replay? |
-| Ops | Which op with which output shape takes the most time, on how many cores, and [what limits it](usage.md#what-limits-an-op)? |
-| Tensix cores | Which cores are busy, and which are idle? |
+Click an ID in Requests or Longest waits to jump to the slice. Use Engine steps to count shared work once. Compare Host with Replays, then inspect Layers, Ops and Tensix cores. Host `own_ms` excludes nested events.
 
 `share_pct` in Layers and Ops is a share of the time that ops own. An op that runs beside another one owns only the time by which it moved the end. `fpu_pct` and `sfpu_pct` are shares of the time in which the cores ran an op.
 
-The tables describe the part that you opened, but TTFT, TPOT and `longest_token_wait_ms` always describe the whole request. The time between two tokens can hold several waits, such as `wait for step`, `decode` and `wait for read`, so `longest_token_wait_ms` can be longer than any row of `Longest waits`. A layer needs [scopes](usage.md#name-parts-of-a-model) in the model.
+The tables describe the selected interval, but TTFT, TPOT and `longest_token_wait_ms` always describe the whole request. The time between two tokens can hold several waits, such as `wait for step`, `decode` and `wait for read`, so `longest_token_wait_ms` can be longer than any row of `Longest waits`. A layer needs [scopes](usage.md#name-parts-of-a-model) in the model.
 
 The box at the top runs SQL on the same data. Empty it, type `:`, and then the query.
 
 ## Follow an op to its cores
 
-The `ops` track of a chip has two rows. The upper one shows layers and the lower one shows ops, which are often too short to see until you zoom in. Click an op. Its details name the tensors, the kernels, the number of cores and [what limited it](usage.md#what-limits-an-op). `own_us` is how far the op moved the end of the replay, and `idle_before_us` is the idle time before it. `core_cycles` adds up the cycles of all its cores, so it is not how long the op took. An arrow leads to the core that finished last. That core decided when the op ended, so compare it with the other cores of the op.
+The `ops` track of a chip has two rows. The upper one shows layers and the lower one shows ops, which are often too short to see until you zoom in. Click an op. Its details name the tensors, the kernels, the number of cores and [what limited it](usage.md#find-what-limits-an-op). `own_us` is how far the op moved the end of the replay, and `idle_before_us` is the idle time before it. `core_cycles` adds up the cycles of all its cores, so it is not how long the op took. An arrow leads to the core that finished last. That core decided when the op ended, so compare it with the other cores of the op.
 
 The details of a core slice are in cycles of the chip clock, which is about 1000 cycles per microsecond on Wormhole:
 
@@ -93,39 +69,28 @@ The recorder knows how long each kernel ran but not when, so these numbers have 
 
 ## Arrows
 
-An arrow connects related events. Check the [clock alignment](architecture.md#aligning-the-clocks) before inferring their order. Click a slice to see its arrows. Perfetto does not show their names, but the view `arrows` of `query` has them.
-
-| Arrow       | From                                  | To                                     |
-| ----------- | ------------------------------------- | -------------------------------------- |
-| `schedule`  | `scheduler.schedule`                  | `model.execute` of the step it made    |
-| `submit`    | `trace.submit` inside `model.execute` | the replay on each chip                |
-| `send`      | the call of an op outside a trace     | the op on each chip                    |
-| `token`     | `model.execute`                       | the requests in the step               |
-| `read`      | `wait for read`                       | the `runner.read_tokens` that ended it |
-| `last core` | an op                                 | the core that finished it              |
+Select a slice to follow scheduling to execution, submissions to chip replays, calls to ops, steps to requests, reads to waiting tokens, or an op to its last core. Query `arrows` for names. Check [clock uncertainty](architecture.md#host-and-device-clocks) before inferring order.
 
 ## Counters
 
 `Tensix cores in use`, `FPU use`, `SFPU use`, `NoC read` and `NoC write` come from the records of the ops, so every recording has them. 100% use means that all cores of the chip ran an op for the whole time.
 
-DRAM and Ethernet traffic, power, current and temperature need [registers](usage.md#read-the-registers-of-the-chips) in the recording. `NoC read` also counts what a core reads from other cores, so it can be higher than `dram read`.
+DRAM and Ethernet traffic, power, current and temperature need [registers](usage.md#read-chip-registers) in the recording. `NoC read` also counts what a core reads from other cores, so it can be higher than `dram read`.
 
 A counter shares the time with the op above it. That alone does not prove that the op caused it.
 
-## Is it the chip or the host?
+## Distinguish host delays from chip work
 
 A long `prefill` or `decode` only says that the step had not ended. `chip_busy_pct` in `Engine steps` is the share of the step in which the chips ran ops. The details of a single step have it too.
 
 - Near 100, the chips limit the step. Continue with `Layers` and `Ops`.
-- Much lower, check [recording loss](usage.md#check-for-missing-work) before looking for a host delay. On the track `replays`, this time is named `wait for host`. Continue with `Host` and the `host process` track.
+- Much lower, check [recording loss](usage.md#check-for-missing-records) before looking for a host delay. On the track `replays`, this time is named `wait for host`. Continue with `Host` and the `host process` track.
 
-A common case is `op.build` at the top of `Host`. Check whether the server has seen these shapes before. A build event alone cannot prove a cache miss. Open a later part and check that its steps have no `op.build`. If users see it, add the shapes to the warm-up of the server.
+A common case is `op.build` at the top of `Host`. Check whether the server has seen these shapes before. A build event alone cannot prove a cache miss. Open a later interval and check that its steps have no `op.build`. If users see it, add the shapes to the warm-up of the server.
 
-## Examples
+## Diagnose delays in real flights
 
-These come from real flights.
-
-### A token that came late
+### A delayed token read
 
 Four people chat with a model, and one of them sees the text stop for a quarter of a second.
 
@@ -134,7 +99,7 @@ Four people chat with a model, and one of them sees the text stop for a quarter 
 3. `model.execute` fills the time before it. Its `engine_step` is one higher, so the engine was sending the next step. That step holds a prefill chunk, and its ops are not in a trace, so the host sends them one by one.
 4. The token waited for the host to send the prefill of somebody else. A faster chip would not have helped.
 
-### A cached prompt that was computed again
+### Repeated prefill for a cached prompt
 
 A user sends the same long prompt twice. The second answer still takes 18 s to start.
 
@@ -142,23 +107,23 @@ A user sends the same long prompt twice. The second answer still takes 18 s to s
 2. Click the step in `engine steps`. Its `prefill_tokens` is 64, but its `ops` is 245,090. A normal step has about 1,000.
 3. The cache worked for the scheduler, but the model computed the whole prompt again.
 
-### A step that the host slows down
+### Host delay between replays
 
 A benchmark runs one trace again and again, and `Ops` shows nothing unusual.
 
 1. `Replays` has the median time that the chip waited for the host: 2.9 ms for each step of 50 ms, and 12.3 ms in the worst case.
 2. On the track `replays`, `wait for host` fills that time. No op can win it back, so look at what the script does between two steps.
 
-### A step that is slower than its math
+### Dispatch gaps between ops
 
 1. Two versions of a model have the same `total_ms` in `Ops`, but `Replays` shows 0.90 ms and 0.94 ms.
 2. In `Layers`, `median_idle_before_us` of a layer grows from 2.7 to 6.3, and `mean_us` stays the same. The chip waits before the ops start.
 3. `tt-pilot query 42 "trace_ops() ORDER BY idle_before_us DESC"` lists what the dispatcher had to send in that time. Here it was a kernel of 32 KB, which did not fit beside the others and was sent in every step.
 
-## What to trust
+## Check timing and trace coverage
 
 - Check `clock_error_us` in the slice details for uncertainty when placing device events on the host clock. Perfetto points an arrow to the slice that starts later, so an arrow inside this error can point backwards.
-- Slices are cut at the ends of the part. Their details still describe all of them.
+- The selected interval clips slices at its boundaries. Slice details still describe the full events.
 - Perfetto draws a counter flat until its next value. A track named `missing ...` marks the times without values or records, so look there before you trust a flat line or an idle chip.
 - Run `tt-pilot query 42 health` to see whether the flight lost data.
 
