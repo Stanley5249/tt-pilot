@@ -20,6 +20,8 @@ class Variant:
 
 def grid(edit: str, values: list[str]) -> list[Variant]:
     """One variant per value, which takes the place of `{}` in the edit."""
+    if not values:
+        raise EditError("--grid needs at least one value after the edit")
     if "{}" not in edit:
         raise EditError(f"{edit!r} has no {{}} for the values")
     new = edit.partition("=>")[2]

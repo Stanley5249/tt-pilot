@@ -17,7 +17,7 @@ import statistics
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Self
@@ -119,33 +119,40 @@ class Comparison:
         limit: float | None = None,
         trim_percent: int = 0,
         *,
+        variants: Sequence[Variant] = (),
         tolerance: float = 0.0,
     ) -> None:
-        """root: the base checkout. least: the smallest change that matters.
+        """Copy the sources of the base and of every variant, so that an edit that does not fit fails before any run.
 
+        root: the base checkout. least: the smallest change that matters.
         limit: seconds that a run may take. Without it, the base's run decides.
         tolerance: see `Case.against`.
         """
+        names = ["base", *(v.name for v in variants)]
+        if not all(names) or len(set(names)) < len(names):
+            raise EditError(f"every variant needs a name of its own, and not base: {names[1:]}")
         self.tolerance = tolerance
         self.trim_percent = trim_percent
         self.run, self.least = run, least
-        self.folder = Path(tempfile.mkdtemp(prefix="tt-pilot-"))
-        self.base = Tried("base", snapshot(root, self.folder / "0"), "")
         self.tried: list[Tried] = []
-        self.started = time.monotonic()
         self.history: list[dict[str, Any]] = []
         self.fixed, self.limit = limit, limit or FIRST_LIMIT
+        self.folder = Path(tempfile.mkdtemp(prefix="tt-pilot-"))
+        try:
+            self.base = Tried("base", snapshot(root, self.folder / "0"), "")
+            for index, variant in enumerate(variants, 1):
+                folder = self.folder / str(index)
+                self.tried.append(
+                    Tried(variant.name, folder, make(variant, self.base.folder, folder))
+                )
+        except BaseException:
+            self.close()
+            raise
 
-    def go(self, variants: list[Variant], rounds: int) -> None:
+    def go(self, rounds: int) -> None:
         """Run the base before and after the variants of every round."""
-        names = ["base", *(v.name for v in variants)]
-        if len(set(names)) < len(names):
-            raise EditError(f"every variant needs a name of its own, and not base: {names[1:]}")
-        for index, variant in enumerate(variants, 1):
-            folder = self.folder / str(index)
-            diff = make(variant, self.base.folder, folder)
-            self.tried.append(Tried(variant.name, folder, diff))
         # The first run compiles and loads. On Qwen4, its steps then took 1% longer too.
+        self.started = time.monotonic()
         self._measure(self.base)
         self.base.cases.clear()
         if not self.base.error:

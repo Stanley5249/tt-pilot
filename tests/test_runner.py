@@ -8,6 +8,7 @@ import shlex
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -110,10 +111,11 @@ def test_the_difference_leaves_out_what_the_copy_leaves_out(checkout: Path, tmp_
 
 
 def test_variants_and_diffs_share_the_original_base(checkout: Path):
-    comparison = Comparison(checkout, fake_run, decide.Least("off"))
+    variants = [Variant("deeper", ("m.hpp:depth = 3=>depth = 4",))]
+    comparison = Comparison(checkout, fake_run, decide.Least("off"), variants=variants)
     try:
         (checkout / "src/p/m.hpp").write_text("depth = 6;\n")
-        comparison.go([Variant("deeper", ("m.hpp:depth = 3=>depth = 4",))], 1)
+        comparison.go(1)
         [tried] = comparison.tried
         assert "-depth = 3;" in tried.diff
         assert comparison.changes(tried)["x"].ms == 1
@@ -243,17 +245,15 @@ def fake_run(env: dict[str, str], log: Path, limit: float) -> client.Ran:
 
 def test_a_comparison_reports_every_variant(checkout: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.chdir(checkout)
-    comparison = Comparison(checkout, fake_run, least=decide.Least("0.3%"))
-    comparison.go(
-        [
-            *grid("m.hpp:depth = 3=>depth = {}", ["4", "2", "bad"]),
-            Variant("output", ("m.hpp:wide = 3=>wide = 4",)),
-            Variant("nothing"),
-            Variant("half", ("m.hpp:wide = 3=>wide = 5",)),
-            Variant("short", ("m.hpp:wide = 3=>wide = 9",)),
-        ],
-        rounds=4,
-    )
+    variants = [
+        *grid("m.hpp:depth = 3=>depth = {}", ["4", "2", "bad"]),
+        Variant("output", ("m.hpp:wide = 3=>wide = 4",)),
+        Variant("nothing"),
+        Variant("half", ("m.hpp:wide = 3=>wide = 5",)),
+        Variant("short", ("m.hpp:wide = 3=>wide = 9",)),
+    ]
+    comparison = Comparison(checkout, fake_run, least=decide.Least("0.3%"), variants=variants)
+    comparison.go(rounds=4)
     table, summary = comparison.results()
     assert all("verdict" not in row for row in table)
     half = [row for row in table if row["variant"] == "half"]
@@ -315,8 +315,9 @@ def test_a_variant_is_compared_with_the_base_runs_around_it(checkout: Path):
         Path(env["TT_PILOT_REPORT"]).write_text(json.dumps(row) + "\n")
         return client.Ran(0)
 
-    comparison = Comparison(checkout, drift, least=decide.Least("0.3%"))
-    comparison.go([Variant("early"), Variant("late")], rounds=4)
+    variants = [Variant("early"), Variant("late")]
+    comparison = Comparison(checkout, drift, least=decide.Least("0.3%"), variants=variants)
+    comparison.go(rounds=4)
     early, late = comparison.tried
     assert (early.rounds, late.rounds) == (1, 4)
     assert comparison.changes(early)[""].ms == pytest.approx(2)
@@ -392,7 +393,7 @@ def test_compare_shows_worker_diagnostics(checkout: Path, capsys: pytest.Capture
         return client.Ran(70, "a program hung\nCB 5 full")
 
     comparison = Comparison(checkout, died, decide.Least("off"))
-    comparison.go([], 1)
+    comparison.go(1)
     assert "CB 5 full" in capsys.readouterr().err
     comparison.close()
 
@@ -403,17 +404,37 @@ def test_a_benchmark_without_a_report_says_so(checkout: Path):
         return client.Ran(0)
 
     comparison = Comparison(checkout, silent, least=decide.Least("0.3%"))
-    comparison.go([], rounds=1)
+    comparison.go(rounds=1)
     assert "TT_PILOT_REPORT" in comparison.base.error
     comparison.close()
 
 
 def test_every_variant_needs_a_name_of_its_own(checkout: Path):
-    for names in (["a", "a"], ["base"]):
-        comparison = Comparison(checkout, fake_run, least=decide.Least("0.3%"))
+    for names in (["a", "a"], ["base"], [""]):
+        variants = [Variant(name) for name in names]
         with pytest.raises(EditError, match="name of its own"):
-            comparison.go([Variant(name) for name in names], rounds=1)
-        comparison.close()
+            Comparison(checkout, fake_run, least=decide.Least("0.3%"), variants=variants)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--try", "x", "m.hpp:absent=>new"],
+        ["--grid", "m.hpp:3=>{}"],
+        [],
+    ],
+)
+def test_bad_comparison_setup_leaves_no_flight_or_copies(
+    checkout: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: list[str]
+):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+    if not options:
+        monkeypatch.setenv("TT_PILOT_RECORD", "invalid")
+    argv = ["compare", "--tree", str(checkout), *options, "--", "b.py"]
+    assert cli.main(argv) == 2
+    assert not flights()  # so it did not wait for the card first
+    assert not any((tmp_path / "tmp").iterdir())
 
 
 # -- the interpreter -------------------------------------------------------------------
@@ -724,7 +745,7 @@ def test_invalid_steps_keep_original_report(checkout: Path, data: str):
         return client.Ran(0)
 
     comparison = Comparison(checkout, run, decide.Least("off"))
-    comparison.go([], 1)
+    comparison.go(1)
     assert comparison.base.error
     assert comparison.history[0]["report_jsonl"] == data
     comparison.close()
@@ -736,8 +757,10 @@ def test_trimmed_change_uses_the_measured_base(checkout: Path):
         Path(env["TT_PILOT_REPORT"]).write_text(json.dumps({"ms": times}))
         return client.Ran(0)
 
-    comparison = Comparison(checkout, run, decide.Least("off"), trim_percent=5)
-    comparison.go([Variant("fast")], 1)
+    comparison = Comparison(
+        checkout, run, decide.Least("off"), trim_percent=5, variants=[Variant("fast")]
+    )
+    comparison.go(1)
     assert comparison.results()[1] == "fast -1 ms (-10.0%) [unchecked]"
     comparison.close()
 

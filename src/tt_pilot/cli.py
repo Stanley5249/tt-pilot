@@ -191,14 +191,24 @@ def _compare(args: argparse.Namespace) -> int:
         least,
         args.timeout,
         args.trim_percent,
+        variants=variants,
         tolerance=args.tolerance,
     )
-    with _flight("compare", argv) as flight, Path(os.devnull).open("rb") as stdin:
-        comparison.go(variants, rounds)
-        artifact = comparison.save(flight.path, argv, rounds)
-        flight.exit_code = int(any(t.error for t in (comparison.base, *comparison.tried)))
-        rows, flight.result = comparison.results()
-        journal.measurements(comparison, rows)
+    failed = False
+    try:
+        with _flight("compare", argv) as flight, Path(os.devnull).open("rb") as stdin:
+            failed = True
+            comparison.go(rounds)
+            artifact = comparison.save(flight.path, argv, rounds)
+            failed = any(t.error for t in (comparison.base, *comparison.tried))
+            flight.exit_code = int(failed)
+            rows, flight.result = comparison.results()
+            journal.measurements(comparison, rows)
+    finally:
+        if failed:
+            client.say(f"logs are in {comparison.folder}")
+        else:
+            comparison.close()
     client.say(f"benchmark reports in {artifact}")
     seconds = time.monotonic() - comparison.started
     beside = {
@@ -233,10 +243,6 @@ def _compare(args: argparse.Namespace) -> int:
         client.say(note)
     if comparison.base.error:
         client.say(f"the base failed, {comparison.base.error}")
-    elif flight.exit_code:
-        client.say(f"logs are in {comparison.folder}")
-    else:
-        comparison.close()
     return flight.exit_code
 
 
