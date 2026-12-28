@@ -286,7 +286,7 @@ def flights(base: list[Flight], new: list[Flight], *, chip: int, by: str) -> lis
             [us for found in side if (us := found.get(name, 0.0)) is not None] for side in sides
         ]
         before, after = (statistics.fmean(side) if side else None for side in times)
-        change = None if before is None or after is None else after - before
+        change = None if before is None or after is None else round(after - before, 6)
         spread = max((max(side) - min(side) for side in times if len(side) > 1), default=None)
         percent = 100 * change / before if before and change is not None else None
         rows.append(

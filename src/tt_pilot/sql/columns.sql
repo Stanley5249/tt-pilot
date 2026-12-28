@@ -30,7 +30,7 @@ INSERT INTO columns (name, meaning) VALUES
   ('phase', 'Part that the workload named with a `tt-pilot.phase` event, or `recording` for all of it.'),
   ('what', 'What the row adds up or found: the group of ops that `per` asked for, or the wait of a moment.'),
   ('reason', 'Why the row''s time has no records or values.'),
-  ('label', 'Name of the op. A generic op takes the name of its compute kernel.'),
+  ('label', 'Name of the op. A generic op takes the names of its compute kernels.'),
   ('scope', 'Named scopes around the call of the op, outermost first. A replay has those of its capture.'),
   ('name', 'Name of the event, step or op.'),
   ('owner', 'The chip, process or engine that the track belongs to.'),

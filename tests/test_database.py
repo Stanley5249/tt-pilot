@@ -907,3 +907,27 @@ def test_a_hang_is_a_table_with_a_row_per_core() -> None:
         (0, "1-2", "reader", "reader.cpp:12", "cb_wait_front(0, 9);"),
         (1, "3-4", "reader", "reader.cpp:12", "cb_wait_front(0, 9);"),
     ]
+
+
+def test_the_summary_of_a_comparison_starts_with_its_largest_change(process: Process) -> None:
+    programs(process, "Small", "Large", trace=0)
+    for variant, number, small, large in [
+        ("base", 1, 5000, 9000), ("v", 0, 5100, 12_000), ("base", 2, 5000, 9000),
+    ]:  # fmt: skip
+        run_command(process, variant, number, decode=[(0, {1: small, 2: large}, True)] * 3)
+    changed = summary(variants(process))["program_changes"]
+    assert [row["program"] for row in changed] == ["replay", "Large", "Small"]
+
+
+def test_the_order_of_kernels_changes_no_label(process: Process) -> None:
+    """TT-Metal lists the kernels of a program in another order in each process."""
+    files = ["b_compute.cpp", "a_reader.cpp", "a_compute.cpp"]
+    for program, names in enumerate((files, files[::-1]), start=1):
+        kernels = [[f"kernels/{name}", "DM"] for name in names]
+        process.define(
+            kind="op", program=program, name="GenericOpDeviceOperation", cores=1, inputs="", outputs="", attributes="", kernels=kernels,
+        )  # fmt: skip
+    process.open_chip()
+    assert ask(process, "SELECT DISTINCT label, stems FROM programs") == [
+        ("generic:a_compute+b_compute", ["a_compute", "a_reader", "b_compute"])
+    ]

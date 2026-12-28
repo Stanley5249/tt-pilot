@@ -45,13 +45,14 @@ A session is one opening of all chips by one process.';
 
 CREATE TABLE programs AS
 SELECT pid, program, regexp_replace(name, '(DeviceOperation|Operation)$', '') AS op, inputs, outputs, cores,
-  list_transform(kernels, lambda k: k[1]) AS kernels,
+  -- TT-Metal lists the kernels in another order in each process.
+  list_sort(list_transform(kernels, lambda k: k[1])) AS kernels,
   array_to_string(list_sort(list_distinct(list_filter(list_transform(kernels, lambda k: k[2]),
     lambda f: f NOT IN ('DM', 'COMPUTE')))), ',') AS fidelity, attributes,
-  list_transform(list_filter(kernels, lambda k: k[1] LIKE '%/%'), lambda k: parse_filename(k[1], true)) AS stems,
-  -- A generic op takes the name of its compute kernel.
+  list_sort(list_distinct(list_transform(list_filter(kernels, lambda k: k[1] LIKE '%/%'), lambda k: parse_filename(k[1], true)))) AS stems,
+  -- A generic op takes the names of its compute kernels.
   CASE WHEN op NOT ILIKE 'generic%' THEN op ELSE 'generic:' || coalesce(
-    list_filter(stems, lambda s: s LIKE '%compute%')[1],
+    nullif(array_to_string(list_filter(stems, lambda s: s LIKE '%compute%'), '+'), ''),
     list_filter(stems, lambda s: s NOT LIKE '%reader%' AND s NOT LIKE '%writer%')[1], stems[1], 'inline') END AS label
 FROM definitions WHERE kind = 'op';
 COMMENT ON TABLE programs IS

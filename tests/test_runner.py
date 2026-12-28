@@ -172,6 +172,19 @@ def test_a_thread_that_stays_needs_a_new_process(interpreter: Interpreter, tmp_p
 # -- the warm worker and deadlines --------------------------------------------------------------
 
 
+def test_stop_frees_the_records_of_the_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spool = tmp_path / "tt-pilot-worker-1"
+    monkeypatch.setattr(warm, "about", lambda: {"spool": str(spool)})
+    monkeypatch.setattr(warm, "connect", lambda: None)
+    for name, stays in (("another flight", True), ("", False)):
+        spool.mkdir(exist_ok=True)
+        monkeypatch.setattr(warm, "holder", lambda name=name: name)
+        warm.stop()
+        assert spool.exists() == stays
+
+
 def test_a_question_leaves_before_the_answers_are_read():
     mine, worker = socket.socketpair()
     with mine, worker:

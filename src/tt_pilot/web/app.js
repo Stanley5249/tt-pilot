@@ -277,6 +277,7 @@ async function summary() {
     ...[...Map.groupBy(found.changes ?? [], (row) => row.case)].map(([name, rows]) =>
       variants(name, rows),
     ),
+    found.program_changes && replays(found.program_changes),
     found["failed trials"] &&
       section(
         "Runs that failed",
@@ -377,6 +378,34 @@ function variants(name, rows) {
   );
 }
 
+/** The replay that each variant changed most. The chip's own clock leaves out the noise of the host. */
+function replays(changes) {
+  const most = Map.groupBy(
+    changes.filter((row) => row.program === "replay"),
+    (row) => row.variant,
+  );
+  const rows = [...most.values()].map(([row]) => row);
+  const spread = Math.max(...rows.map((row) => row.base_spread_us)) / 1e3;
+  const line = (row) => ({
+    name: row.variant,
+    ms: row.change_us / 1e3,
+    pct: (100 * row.change_us) / row.base_us,
+    more: `chip ${row.chip}`,
+    title: "The programs that changed",
+    href: asks(`FROM program_changes WHERE variant = ${quoted(row.variant)}`),
+  });
+  return (
+    rows.length > 0 &&
+    section(
+      "On the card, one replay changes by",
+      changeBars(rows.map(line), spread, [
+        `Runs of the same base are ${duration(spread)} apart.`,
+        "var(--bar)",
+      ]),
+    )
+  );
+}
+
 async function output({ trial }) {
   const text = await get(`/api/${open.name}/output${trial ? `?trial=${trial}` : ""}`);
   if (!text)
@@ -442,8 +471,11 @@ async function compare({ base, by = "label", chip = "0" }) {
   }
   const [whole, ...changed] = rows;
   const slower = whole.change_us > 0;
-  const more = (row) =>
-    row.change_us == null ? "unknown" : row.base_us === 0 ? "new" : row.new_us === 0 ? "gone" : "";
+  const more = (row) => {
+    if (row.change_us == null) return "unknown";
+    if (row.base_us === row.new_us) return "";
+    return row.base_us === 0 ? "new" : row.new_us === 0 ? "gone" : "";
+  };
   const line = (row) => ({
     name: row.name,
     ms: (row.change_us ?? 0) / 1000,

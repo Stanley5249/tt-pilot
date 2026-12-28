@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from tt_pilot import hang
-from tt_pilot.card import LATE, run_folder, say, users
+from tt_pilot.card import LATE, holder, run_folder, say, users
 from tt_pilot.deadline import GRACE
 from tt_pilot.flight import FLIGHT
 from tt_pilot.process import Process
@@ -154,13 +154,16 @@ def status() -> Any:
 
 
 def stop() -> None:
-    """End the worker after the commands that wait for it."""
+    """End the worker after the commands that wait for it, and free the memory of its records."""
     status()
     if client := connect():
         with client:
             next(ask({"do": "stop"}, client), None)
     while resident():
         time.sleep(0.05)
+    # Another flight that got the card meanwhile may still collect them.
+    if (spool := about().get("spool")) and holder() in ("", os.environ.get(FLIGHT, "")):
+        shutil.rmtree(spool, ignore_errors=True)
 
 
 def reset() -> None:
@@ -216,8 +219,6 @@ def worker(level: int) -> tuple[socket.socket, str]:
         say(f"{reason}, so reset it")
         reset()
         (folder / "open").unlink()
-    if last.get("spool"):
-        shutil.rmtree(last["spool"], ignore_errors=True)
     spool = Path(tempfile.mkdtemp(prefix="tt-pilot-worker-", dir="/dev/shm"))
     with (folder / "log").open("a") as log:
         child = subprocess.Popen(  # noqa: S603
