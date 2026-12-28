@@ -446,25 +446,14 @@ def test_a_question_collects_what_a_killed_tt_pilot_left() -> None:
 # -- the folder of a flight ------------------------------------------------------------------------
 
 
-def test_old_records_go_and_the_story_stays(process: Process) -> None:
+def test_new_flights_keep_old_recordings(process: Process) -> None:
     old = collect(process)
-    open_flight(old).close()
-    old.revise(note="slow reads", moments=[{"what": "wait"}])
-    live, opened = new_flight(), new_flight()
-    (live.path / "records").mkdir()
-    (opened.path / "records").mkdir()
-    opened.finish(0)
-    for flight in (old, live, opened):
-        os.utime(flight.path, (0, 0))
-    main(["ls"])  # a look at the list keeps nothing
-    open_flight(opened).close()
-    assert new_flight().number == 4
-    assert [Flight.load(f.path).recorded for f in (old, live, opened)] == [False, True, True]
-    assert not list(old.path.glob("cache-*"))
-    found = Flight.find("1")
-    assert (found.expired, found.note, found.state) == (True, "slow reads", "done")
-    assert rows(open_flight(found), "SELECT count(*) FROM replays") == [(0,)]
-    assert Flight.find("1").moments == [{"what": "wait"}]
+    with open_flight(old) as db:
+        before = rows(db, "SELECT count(*) FROM replays")
+    os.utime(old.path, (0, 0))
+    new_flight()
+    assert Flight.find("1").recorded
+    assert rows(open_flight(old), "SELECT count(*) FROM replays") == before
 
 
 def test_a_question_keeps_a_note_that_came_meanwhile() -> None:

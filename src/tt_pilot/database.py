@@ -43,9 +43,20 @@ READERS = {
     ".csv": "read_csv({}, union_by_name = true, filename = true)",
 }
 COMPARED = ("variants", "trials", "report")  # files of a comparison, which compare.sql reads
-KEPT_ROWS = 100  # of an answer in queries.jsonl
-ASKED = """read_ndjson({}, filename = true, ignore_errors = true, columns = {{asked_realtime_ns: 'BIGINT', "by": 'VARCHAR', sql: 'VARCHAR',
-  ms: 'DOUBLE', row_count: 'BIGINT', more: 'BOOLEAN', error: 'VARCHAR', columns: 'VARCHAR[]', rows: 'JSON'}})"""
+QUERY_FIELDS = {
+    "asked_realtime_ns": "BIGINT",
+    "by": "VARCHAR",
+    "sql": "VARCHAR",
+    "ms": "DOUBLE",
+    "row_count": "BIGINT",
+    "more": "BOOLEAN",
+    "error": "VARCHAR",
+    "columns": "VARCHAR[]",
+    "types": "VARCHAR[]",
+    "rows": "JSON",
+    "command_id": "VARCHAR",
+    "parameters": "JSON",
+}
 # Which file made each table, for a reader who wants them in groups.
 TOPIC = {
     name: topic
@@ -132,8 +143,6 @@ def open_flight(name: str | Flight = "latest") -> duckdb.DuckDBPyConnection:
     with locked(flight.path):
         recover(flight)
         db = open_locked(flight)
-        if not flight.expired:
-            os.utime(flight.path)  # it is in use, so its records stay
     _queries(db, [flight.path])
     tables = _workload([flight.path])
     known = {row[0] for row in db.execute("SELECT name FROM help").fetchall()}
@@ -203,12 +212,20 @@ def _workload(flights: Iterable[Path]) -> dict[str, list[Path]]:
 def _queries(
     db: duckdb.DuckDBPyConnection, flights: list[Path], extra: str = "* EXCLUDE (filename)"
 ) -> None:
-    paths = [file for path in flights if (file := path / "queries.jsonl").exists()]
+    paths = [
+        file
+        for path in flights
+        for file in (path / "queries.jsonl", path / "imported.jsonl")
+        if file.exists()
+    ]
+    if paths:
+        source = f"read_ndjson({_quoted(paths)}, filename=true, columns={QUERY_FIELDS}, maximum_object_size=268435456)"
+    else:
+        empty = ", ".join(f'NULL::{kind} AS "{name}"' for name, kind in QUERY_FIELDS.items())
+        source = f"(SELECT NULL::VARCHAR AS filename, {empty} WHERE false)"
+    db.execute(f"CREATE TEMP VIEW queries AS SELECT {extra} FROM {source}")
     db.execute(
-        f"CREATE TEMP VIEW queries AS SELECT {extra} FROM {ASKED.format(_quoted(paths or [Path(os.devnull)]))}"
-    )
-    db.execute(
-        "COMMENT ON VIEW queries IS 'What did people and agents ask?\nrows has the start of each answer.'"
+        "COMMENT ON VIEW queries IS 'What did people and agents ask?\nrows holds the returned rows. more means the result was limited.'"
     )
 
 
@@ -374,11 +391,14 @@ def ask(
             raise
         finally:
             answer["ms"] = round((time.perf_counter() - begin) * 1e3, 1)
-            if flight and keep and query.strip():
+            if (
+                flight
+                and keep
+                and query.strip()
+                and not re.search(r"\bqueries\b", sql, re.IGNORECASE)
+            ):
                 rows = answer.get("rows", [])
-                flight.remember(
-                    query.strip(), **answer | {"row_count": len(rows), "rows": rows[:KEPT_ROWS]}
-                )
+                flight.remember(query.strip(), **answer, row_count=len(rows))
         known = meanings(db, sql)
         return answer | {"sql": sql, "meanings": [known.get(name) for name in answer["columns"]]}
 

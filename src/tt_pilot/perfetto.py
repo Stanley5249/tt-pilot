@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import os
 import re
 import tempfile
 import threading
@@ -67,7 +66,6 @@ def trace(
                 metadata.write_text(json.dumps(asdict(exported)), newline="\n")
                 output.replace(file)
                 metadata.replace(about)
-        os.utime(flight.path)
         return file, Exported(**json.loads(about.read_text()))
 
 

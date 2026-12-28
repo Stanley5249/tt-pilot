@@ -845,6 +845,12 @@ def test_a_flight_remembers_its_questions(process: Process) -> None:
     ask_flight(flight, "SELECT 2", keep=False)
     asked = ask_flight(flight, "SELECT sql, row_count, error IS NULL FROM queries", keep=False)
     assert asked["rows"] == [("SELECT 1 AS x", 1, True), ("SELECT nothing", 0, False)]
+    ask_flight(flight, "FROM range(301)", limit=300)
+    answer = ask_flight(
+        flight, "SELECT json_array_length(rows), more, types FROM queries WHERE row_count=300"
+    )
+    assert answer["rows"] == [(300, True, ["BIGINT"])]
+    assert ask_flight(flight, "SELECT count(*) FROM queries")["rows"] == [(3,)]
 
 
 @pytest.mark.parametrize(

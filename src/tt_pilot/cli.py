@@ -26,7 +26,6 @@ from tt_pilot.process import Process
 
 ADOPT = "TT_PILOT_ADOPT"
 """The number of the flight that a detached process carries out."""
-DISK_MB = 4096  # five minutes of a busy server
 ROWS = 50
 START_SECONDS = 20
 RENAMED = {
@@ -94,7 +93,7 @@ def _new_flight(args: argparse.Namespace, level: int) -> Flight:
             at = typed.index(option)
             del typed[at : at + words]
     return Flight.create(
-        [*typed, *args.argv], note=args.note, level=level, disk_mb=DISK_MB if level else 0
+        [*typed, *args.argv], note=args.note, level=level, disk_mb=args.disk_mb if level else 0
     )
 
 
@@ -513,6 +512,14 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915
         (
             ["--note"],
             {"default": "", "metavar": "TEXT", "help": "what you changed, and what you expect"},
+        ),
+        (
+            ["--disk-mb"],
+            {
+                "type": _count,
+                "default": 0,
+                "help": "discard the oldest records above this many MiB (default: unlimited)",
+            },
         ),
         (
             ["--record"],

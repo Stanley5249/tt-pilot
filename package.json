@@ -1,0 +1,14 @@
+{
+  "name": "tt-pilot-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "7.4.0",
+    "svelte": "5.63.0",
+    "vite": "8.4.6"
+  }
+}

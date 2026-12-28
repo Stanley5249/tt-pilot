@@ -80,6 +80,7 @@ header {
   gap: 2px 12px;
 }
 header input {
+  min-width: 0;
   flex: 1;
   font: 600 20px/1.4 inherit;
   font-size: 20px;
@@ -109,6 +110,11 @@ header code {
   color: var(--slower);
 }
 nav {
+  flex-wrap: wrap;
+  position: sticky;
+  top: -1px;
+  background: var(--page);
+  z-index: 10;
   display: flex;
   gap: 4px;
   margin: 16px 0;
@@ -251,24 +257,11 @@ button {
   background: color-mix(in srgb, var(--accent) 10%, transparent) !important;
   color: inherit;
 }
-aside.tabulator :is(.tabulator-cell, .tabulator-col-content) {
-  padding: 8px 14px;
-}
 .tabulator .tabulator-col[aria-sort="none"] .tabulator-col-sorter {
   display: none !important;
 }
 .tabulator .tabulator-col[aria-sort="none"] .tabulator-col-title {
   padding-right: 0 !important;
-}
-aside.tabulator {
-  background: var(--card) !important;
-  border-right: 1px solid var(--line);
-}
-aside.tabulator .tabulator-col .tabulator-col-title {
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--ink);
-  padding: 8px 4px;
 }
 .flight {
   display: grid;
@@ -305,4 +298,100 @@ aside.tabulator .tabulator-col .tabulator-col-title {
   .board {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+aside {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.tools {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  padding: 12px;
+  gap: 8px;
+  align-items: center;
+}
+.tools input {
+  grid-column: 1/-1;
+  min-width: 0;
+}
+.tools a,
+.question a {
+  color: var(--accent);
+}
+.list {
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+.flight {
+  white-space: nowrap;
+  padding: 7px 14px;
+  border-top: 1px solid var(--line);
+}
+.flight:hover,
+.flight[aria-current] {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.question {
+  margin-bottom: 8px;
+  padding: 10px 14px;
+}
+.question summary {
+  cursor: pointer;
+}
+.question summary code {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.question[open] summary code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.question a {
+  display: inline-block;
+  margin: 8px 16px 8px 0;
+}
+select,
+textarea {
+  min-width: 0;
+}
+@media (width < 800px) {
+  main {
+    padding: 12px;
+  }
+  nav {
+    margin: 8px 0;
+    top: -12px;
+    padding: 4px 0;
+  }
+  nav a {
+    padding: 4px 7px;
+  }
+  .rows {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rows .row {
+    width: 100%;
+  }
+  .card {
+    padding: 10px;
+  }
+  .tools {
+    padding: 6px 12px;
+    gap: 4px;
+  }
+  .flight {
+    padding: 4px 12px;
+  }
+}
+input[type="search"] {
+  min-width: 0;
+  flex: 1;
+  padding: 8px 12px;
+  background: var(--card);
+  color: inherit;
+  border: 1px solid var(--line);
+  border-radius: 8px;
 }

@@ -16,7 +16,6 @@ import json
 import os
 import pwd
 import shlex
-import shutil
 import subprocess
 import time
 from collections.abc import Generator
@@ -41,7 +40,6 @@ RECORDED = (
     "definitions",
 )
 SECRET = ("KEY", "TOKEN", "SECRET", "PASSWORD")
-IDLE_DAYS = 3  # after which the device records of a flight go
 
 
 def home() -> Path:
@@ -56,11 +54,11 @@ def home() -> Path:
 
 
 @contextlib.contextmanager
-def locked(path: Path, *, wait: bool = True) -> Generator[None]:
+def locked(path: Path) -> Generator[None]:
     """Hold a folder for one process and thread at a time, without a lock file."""
     fd = os.open(path, os.O_DIRECTORY)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        fcntl.flock(fd, fcntl.LOCK_EX)
         yield
     finally:
         os.close(fd)
@@ -181,7 +179,6 @@ class Flight:
         flights = home() / "flights"
         flights.mkdir(mode=0o700, parents=True, exist_ok=True)
         with locked(flights):
-            _expire()
             newest = next(iter(cls.folders()), Path("0"))
             path = flights / str(int(newest.name) + 1)
             (path / "tables").mkdir(parents=True)
@@ -274,7 +271,7 @@ class Flight:
         """Keep a question about the flight and its answer, so that the next reader can follow the investigation."""
         line = {"asked_realtime_ns": time.time_ns(), "by": caller(), "sql": sql} | answer
         with (
-            contextlib.suppress(OSError),
+            locked(self.path),
             (self.path / "queries.jsonl").open("a", newline="\n") as file,
         ):
             file.write(json.dumps(line, default=str) + "\n")
@@ -379,20 +376,3 @@ class Flight:
     def size(self) -> int:
         """Bytes of the device records."""
         return sum(f.stat().st_size for s in RECORDED for f in (self.path / s).glob("*"))
-
-
-def _expire() -> None:
-    """Remove the device records that nobody opened for some days. What the flight was and found stays."""
-    oldest = time.time() - IDLE_DAYS * 86400
-    for path in Flight.folders():
-        with contextlib.suppress(OSError, LookupError), locked(path, wait=False):
-            if path.stat().st_mtime > oldest:
-                continue
-            flight = Flight.load(path)
-            if flight.active or flight.expired:
-                continue
-            for folder in filter(None, (flight.spool, *(path / name for name in RECORDED))):
-                shutil.rmtree(folder, ignore_errors=True)
-            for file in [*path.glob("cache-*"), *path.glob("trace-*")]:
-                file.unlink()
-            flight.revise(expired=True)
