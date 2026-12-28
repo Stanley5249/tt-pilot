@@ -312,6 +312,19 @@ def test_a_number_reused_after_the_check_gets_no_signal(
     assert not ran
 
 
+@pytest.mark.parametrize(
+    ("command", "title"),
+    [
+        ("run --cold --record ops python /a/b.py --lr 1", "python .../b.py --lr 1 (--cold --record ops)"),
+        ("run -- python --version", "python --version"),
+        ("record --timeout 5 train", "train (--timeout 5)"),
+        ("compare 1 2", "compare 1 2"),
+    ],
+)  # fmt: skip
+def test_a_title_begins_with_what_ran(command: str, title: str) -> None:
+    assert Flight.create(command.split()).title == title
+
+
 def test_project_survives_a_removed_worktree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     repo, work = tmp_path / "model", tmp_path / "dev"
     git = shutil.which("git")

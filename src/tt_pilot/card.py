@@ -30,7 +30,7 @@ POLL_SECONDS = 0.3
 STOPPING = 10  # seconds after which `stop` says that a flight still cleans up
 LATE = 124  # the exit code of a command that its time limit ended, as for `timeout`
 DRIVER = Path("/proc/driver/tenstorrent")
-COLUMNS = ("flight", "state", "seconds", "project", "branch", "agent", "note", "command")
+COLUMNS = ("flight", "state", "seconds", "project", "branch", "agent", "note", "title")
 
 
 def say(text: str) -> None:
@@ -243,7 +243,7 @@ def status() -> list[dict[str, object]]:
         project = project_of(directory, repository_of(directory)) if directory else ""
         row: dict[str, object] = dict.fromkeys(COLUMNS, "")
         row |= {"flight": None, "state": "no turn", "seconds": seconds}
-        rows.append(row | {"project": project, "command": f"pid {pid}: {command}"})
+        rows.append(row | {"project": project, "title": f"pid {pid}: {command}"})
     now = holder()
     folders = [Path(now)] if now else []
     for path in [*folders, *(home() / "flights" / str(n) for n in waiting())]:

@@ -1,5 +1,5 @@
 <script module>
-  import { brief, duration, moment } from "./lib.svelte.js";
+  import { duration, moment } from "./lib.svelte.js";
 
   /** Draw a state as text with a mark, so that color is not the only sign. */
   export function stateCell({ value }) {
@@ -18,14 +18,14 @@
   }
 
   /** The options of a command are quiet, but there, because runs may differ in nothing else. */
-  export function commandCell({ value }) {
+  export function titleCell({ value, data }) {
     const cell = document.createElement("span");
-    const [what, how] = brief(value ?? "");
+    const [what, ...how] = value.split(/(?= --[a-z]| \(--)/);
     const rest = document.createElement("span");
     rest.className = "quiet";
-    rest.textContent = how;
+    rest.textContent = how.join("");
     cell.append(what, rest);
-    cell.title = value ?? "";
+    cell.title = data.command;
     return cell;
   }
 
@@ -47,7 +47,7 @@
     { field: "seconds", headerName: "Duration", filter: "agNumberColumnFilter", cellClass: "number right", headerClass: "ag-right-aligned-header", valueFormatter: ({ value }) => duration(value) },
     { colId: "recording", headerName: "Recording", valueGetter: ({ data }) => data.recorded, cellRenderer: perfettoCell, filter: false },
     { field: "project", headerName: "Project", ...text },
-    { field: "command", headerName: "Command", ...text, cellClass: "code", minWidth: 280, flex: 2, suppressAutoSize: true, cellRenderer: commandCell },
+    { field: "title", headerName: "Command", ...text, cellClass: "code", minWidth: 280, flex: 2, suppressAutoSize: true, cellRenderer: titleCell },
     { field: "about", headerName: "Note or result", ...text, minWidth: 200, flex: 1, suppressAutoSize: true },
     { field: "agent", headerName: "Agent", ...text },
     { field: "branch", headerName: "Branch", ...text },

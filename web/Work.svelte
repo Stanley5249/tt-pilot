@@ -134,4 +134,6 @@ GROUP BY label ORDER BY sum(own_us) DESC NULLS LAST`;
       <Grid label="Work" plain {columns} {rows} {context} id="id" onopen={closer} />
     {/key}
   </section>
+{:else}
+  <p class="empty" role="status">Reading the recording</p>
 {/if}

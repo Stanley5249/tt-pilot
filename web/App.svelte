@@ -53,7 +53,7 @@
       {#if holder.flight}
         <a href="/{holder.flight}">{holder.flight}</a>
       {:else}
-        <span title={holder.command}>no turn</span>
+        <span title={holder.title}>no turn</span>
       {/if}
       {holder.project} <span class="number">{duration(holder.seconds)}</span>
       {#if waiting}<span class="quiet">{waiting} waiting</span>{/if}

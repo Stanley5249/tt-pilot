@@ -170,7 +170,7 @@ def open_flights(names: str | list[Flight] = "latest", sql: str = "") -> duckdb.
 
 
 def _flights(db: duckdb.DuckDBPyConnection, flights: list[Flight]) -> None:
-    kinds = "INTEGER VARCHAR TIMESTAMP DOUBLE VARCHAR VARCHAR VARCHAR BOOLEAN VARCHAR VARCHAR VARCHAR VARCHAR VARCHAR INTEGER VARCHAR INTEGER VARCHAR INTEGER VARCHAR BIGINT BIGINT JSON VARCHAR"
+    kinds = "INTEGER VARCHAR TIMESTAMP DOUBLE VARCHAR VARCHAR VARCHAR BOOLEAN VARCHAR VARCHAR VARCHAR VARCHAR VARCHAR VARCHAR INTEGER VARCHAR INTEGER VARCHAR INTEGER VARCHAR BIGINT BIGINT JSON VARCHAR"
     names = list(Flight(Path("0"), process=None).row())
     columns = ", ".join(f'"{n}" {k}' for n, k in zip(names, kinds.split(), strict=True))
     db.execute(f"CREATE TEMP TABLE every_flight ({columns})")

@@ -89,7 +89,7 @@ A model given only the schema mistook trace replays called `steps` for engine st
 
 Perfetto's native format keeps track order, names and units. A million core slices took about 1 GB in the browser, so [long recordings](perfetto.md#long-recordings) leave out the cores. Keep exports serialized because one can use 5 GB and the lock lives in one server process.
 
-Perfetto opens as itself in its own browser tab, without a frame or a bar of ours. `/N/perfetto` only redirects to the bundled copy with the address of the trace. What Perfetto should say, such as that the cores were left out, goes into the trace, so a saved file says it too.
+Perfetto opens as itself in its own browser tab, without a frame or a bar of ours. `/N/perfetto` only sends the browser to the bundled copy with the address of the trace. What Perfetto should say, such as that the cores were left out, goes into the trace, so a saved file says it too.
 
 An earlier trace also had eight tables of statistics inside Perfetto and an overview mode with other tracks. The tables repeated what SQL answers, so they are gone.
 

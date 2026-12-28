@@ -46,6 +46,7 @@ RECORDED = (
     "readings",
     "definitions",
 )
+VALUED = {"--timeout", "--record", "--disk-mb", "--tree"}  # options of ours with a value
 OURS = {FLIGHT, TURN, "TT_PILOT_REPORT"}  # `parent` says it better
 SECRET = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 
@@ -351,8 +352,15 @@ class Flight:
 
     @property
     def title(self) -> str:
-        """The command for a list, where the folder of a script far away would hide the rest."""
-        return shlex.join(f".../{Path(a).name}" if a.startswith("/") else a for a in self.command)
+        """What the command runs, for a list. Folders and our own options would hide it, so these come last."""
+        words = [*self.command]
+        ours: list[str] = []
+        if words[:1] in (["run"], ["record"]):  # flights before 0.4 have `record`
+            del words[0]
+            while words and words[0].startswith("-") and (word := words.pop(0)) != "--":
+                ours += [word, *([words.pop(0)] if word in VALUED and words else [])]
+        shown = shlex.join(f".../{Path(a).name}" if a.startswith("/") else a for a in words)
+        return f"{shown} ({shlex.join(ours)})" if ours else shown
 
     @property
     def seconds(self) -> float:
@@ -401,6 +409,7 @@ class Flight:
             "dirty": self.dirty,
             "agent": self.agent,
             "session": self.session,
+            "title": self.title,
             "command": shlex.join(self.command),
             "note": self.note,
             "result": self.result,

@@ -1,6 +1,7 @@
 """The timeline in Perfetto: nothing missing, times right, and arrows that connect."""
 
 import json
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -412,8 +413,8 @@ def test_serves_flights_and_nothing_else(served: Connection) -> None:
     assert "connect-src 'self'" in viewer.headers["content-security-policy"]
     # The address of a flight leads to Perfetto, which asks for the trace.
     for query, first, last in (("from=0.001&to=0.02", 1, 20), ("at=0.01-0.012", 8.5, 13.5)):
-        moved = client.get(f"/1/perfetto?{query}", follow_redirects=False).headers["location"]
-        page, _, options = moved.partition("#!/?")
+        moved = re.search(r"replace\((.*)\)", client.get(f"/1/perfetto?{query}").text)
+        page, _, options = json.loads(moved[1] if moved else "").partition("#!/?")
         opened = dict(parse_qsl(options))
         assert page == "/perfetto/"
         assert (opened["visStart"], opened["visEnd"]) == (str(int(first * MS)), str(int(last * MS)))
@@ -425,6 +426,7 @@ def test_serves_flights_and_nothing_else(served: Connection) -> None:
         "/api/3",
         "/api/1/perfetto/x?from=x",
         "/api/1/perfetto/x?from=2&to=1",
+        "/1/perfetto?from=2&to=1",
         "/api/1/query?sql=DROP VIEW ops",
         "/perfetto/..%2Fflight.json",
         "/assets/..%2F..%2Fserver.py",

@@ -1,5 +1,5 @@
 <script>
-  import { address, duration, get, link, brief } from "./lib.svelte.js";
+  import { address, duration, get, link } from "./lib.svelte.js";
   import Details from "./Details.svelte";
   import History from "./History.svelte";
   import Output from "./Output.svelte";
@@ -82,7 +82,7 @@
             <span class="state {row.state}">{row.state}</span>
             <span class="number">{duration(row.seconds)}</span>
             {#if row.note}<span>{row.note}</span>{/if}
-            <span class="code">{brief(row.command)[0]}</span>
+            <span class="code command">{row.title}</span>
           {/if}
           {#if i === 0}<span class="quiet">base</span>{/if}
         </li>
@@ -120,7 +120,7 @@
           <span class="number">{duration(flight.seconds)}</span>
           {#if flight.parent}<a href="/{flight.parent}">part of {flight.parent}</a>{/if}
           {#if flight.variant}<span>{flight.variant}, round {flight.round}</span>{/if}
-          <span class="code command" title={flight.command}>{brief(flight.command)[0]}</span>
+          <span class="code command" title={flight.command}>{flight.title}</span>
         </div>
         <input
           class="note"

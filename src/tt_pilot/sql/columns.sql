@@ -190,6 +190,7 @@ INSERT INTO meanings VALUES
   ('thread', 'Host thread that wrote the event or sent the op.'),
   ('throttle_c', 'Temperature at which the chip lowers its clock.'),
   ('throttler', 'Undecoded word of the firmware that is 0 while nothing throttles.'),
+  ('title', 'What the command runs, without folders, and with the options of tt-pilot at the end.'),
   ('tile', 'What the counter belongs to: a dram or an eth tile.'),
   ('time_ns', 'Host time at which the chip was opened.'),
   ('to_ns', 'End of the window or interval on the host clock.'),

@@ -17,7 +17,7 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
-from starlette.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
+from starlette.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
@@ -29,6 +29,17 @@ ROWS = 5000
 VERSION = f"tt-pilot {version('tt-pilot')}"
 OUTPUT_BYTES = 1_000_000
 WEB = Path(__file__).parent / "web"
+# Perfetto reads the colors when it starts, and would show a banner about cookies that this copy never sets.
+PERFETTO = """<!doctype html>
+<title>Perfetto</title>
+<script>
+  const settings = JSON.parse(localStorage.getItem("perfettoSettings") ?? "{}");
+  settings.theme = localStorage.getItem("theme") ?? "light";
+  localStorage.setItem("perfettoSettings", JSON.stringify(settings));
+  localStorage.setItem("cookieAck", "true");
+  location.replace($ADDRESS);
+</script>
+"""
 
 
 def serve(path: str, port: int) -> None:
@@ -155,10 +166,9 @@ def _output(request: Request) -> Response:
 
 
 def _timeline(request: Request) -> Response:
-    """Send a flight to Perfetto, which asks for the trace itself and shows its progress."""
-    return RedirectResponse(
-        perfetto.address(_one(request), request.query_params, str(request.base_url))
-    )
+    """Go to Perfetto, which asks for the trace itself and shows its progress."""
+    address = perfetto.address(_one(request), request.query_params, str(request.base_url))
+    return HTMLResponse(PERFETTO.replace("$ADDRESS", json.dumps(address)))
 
 
 def _trace(request: Request) -> Response:

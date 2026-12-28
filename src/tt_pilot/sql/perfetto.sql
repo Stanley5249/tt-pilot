@@ -121,7 +121,7 @@ drawn AS (
   -- The slice of the flight begins with the flight in every part, so that a time has the same place on the ruler. It ends
   -- at the cut, or Perfetto extends the last value of a counter past the data.
   UNION ALL SELECT 'slice', id, if(length(label) > 64, left(label, 61) || '...', label), started, to_ns - started, NULL, NULL, {command: line, note: note}::JSON
-    FROM (SELECT started_ns AS started, note, command AS line, coalesce(nullif(trim(note), ''), regexp_replace(line, '(^| )/\S*/', '\1.../', 'g')) AS label FROM flights) JOIN groups ON owner = 'flight'
+    FROM (SELECT started_ns AS started, note, command AS line, coalesce(nullif(trim(note), ''), title) AS label FROM flights) JOIN groups ON owner = 'flight'
   UNION ALL SELECT 'slice', id, name, start_ns, end_ns - start_ns, NULL, NULL, detail FROM shown JOIN tracks USING (owner, track)
   UNION ALL SELECT 'slice', id, replace(label, 'generic:', ''), start_ns, end_ns - start_ns, NULL, NULL,
     -- Without waits, millions of empty fields would double the size.

@@ -1,6 +1,6 @@
 <script>
   import { duration, go, moment } from "./lib.svelte.js";
-  import { commandCell, stateCell } from "./Flights.svelte";
+  import { titleCell, stateCell } from "./Flights.svelte";
   import Grid from "./Grid.svelte";
 
   /** Where a flight came from, what it wrote and what it started. */
@@ -30,7 +30,7 @@
     { field: "variant", headerName: "Variant", cellClass: "code" },
     { field: "round", headerName: "Round", cellClass: "number right", headerClass: "ag-right-aligned-header" },
     { field: "seconds", headerName: "Duration", cellClass: "number right", headerClass: "ag-right-aligned-header", valueFormatter: ({ value }) => duration(value) },
-    ...(compared ? [] : [{ field: "command", headerName: "Command", cellClass: "code", cellRenderer: commandCell }]),
+    ...(compared ? [] : [{ field: "title", headerName: "Command", cellClass: "code", cellRenderer: titleCell }]),
     { field: "result", headerName: "Result", flex: 1, minWidth: 240 },
   ]);
   const kind = (line) =>

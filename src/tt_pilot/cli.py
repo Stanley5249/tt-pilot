@@ -298,7 +298,7 @@ def _ls(args: argparse.Namespace) -> int:
         else:
             about = textwrap.shorten(row["note"] or row["result"], 60, placeholder=" ...")
             shown |= {"project": row["project"], "agent": row["agent"], "about": about}
-            shown["command"] = flight.title
+            shown["title"] = row["title"]
         rows.append(shown)
     _table(rows, args, more=len(flights) > len(rows))
     return 0

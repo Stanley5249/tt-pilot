@@ -1,7 +1,7 @@
 <script>
   import { FLIGHT } from "./Flights.svelte";
   import Grid from "./Grid.svelte";
-  import { address, get, go, link, moment, brief } from "./lib.svelte.js";
+  import { address, get, go, link, moment } from "./lib.svelte.js";
   import Result from "./Result.svelte";
 
   /** names: whose history. flights: rows of the page of all flights, which stand between the questions. */
@@ -48,7 +48,7 @@
         session: flight.session?.slice(0, 8),
         flight: flight.flight,
         action: "flight",
-        text: brief(flight.command).join(""),
+        text: flight.title,
         answer: [flight.state, flight.result].filter(Boolean).join(": "),
         failed: ["failed", "hung", "lost"].includes(flight.state),
       })),
