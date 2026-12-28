@@ -138,11 +138,11 @@
       {#if opened[""]}
         <div hidden={tab !== ""} class={full ? "fill" : "scroll"}>
           <Overview {names} {flight} {compared} {worked} active={active && tab === ""} />
-          {#if !full}<Details {names} {flight} {compared} />{/if}
+          {#if !full}<Details {flight} {compared} />{/if}
         </div>
       {/if}
       {#if opened.details && flight}
-        <div hidden={tab !== "details"} class="scroll"><Details {names} {flight} {compared} /></div>
+        <div hidden={tab !== "details"} class="scroll"><Details {flight} {compared} /></div>
       {/if}
       {#if opened.tables}
         <div hidden={tab !== "tables"}><Tables {names} active={tab === "tables"} /></div>

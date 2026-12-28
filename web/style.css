@@ -517,11 +517,6 @@ input.note:disabled {
   color: var(--ink);
   border-bottom-color: var(--accent);
 }
-.chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 16px;
-}
 .tail,
 .diff,
 .question {

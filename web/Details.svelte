@@ -1,15 +1,10 @@
 <script>
-  import { duration, get, go, link, moment } from "./lib.svelte.js";
+  import { duration, go, moment } from "./lib.svelte.js";
   import { commandCell, stateCell } from "./Flights.svelte";
   import Grid from "./Grid.svelte";
 
   /** Where a flight came from, what it wrote and what it started. */
-  let { names, flight, compared } = $props();
-  let tables = $state.raw([]);
-  $effect(() => {
-    get(`${names}/tables`).then((found) => (tables = found), () => {});
-  });
-
+  let { flight, compared } = $props();
   let facts = $derived(
     [
           ["Command", flight.command, "code"],
@@ -40,7 +35,6 @@
   ]);
   const kind = (line) =>
     /^(diff |@@)/.test(line) ? "place" : /^\+(?!\+\+)/.test(line) ? "added" : /^-(?!--)/.test(line) ? "removed" : "";
-  let mine = $derived(tables.filter((table) => table.source !== "tt-pilot" && !table.empty));
 </script>
 
 {#if flight.trials.length}
@@ -54,21 +48,6 @@
       onopen={(row) => go(`/${row.flight}`)}
     />
   </div>
-{/if}
-{#if mine.length}
-  <ul class="chips" aria-label="Tables of the workload">
-    {#each mine as table (table.name)}
-      <li>
-        <a
-          class="code"
-          href={link(names, "tables", { sql: `FROM ${table.name}` })}
-          title={table.about}
-        >
-          {table.name}
-        </a>
-      </li>
-    {/each}
-  </ul>
 {/if}
 <dl>
   {#each facts as [name, value, kind] (name)}
