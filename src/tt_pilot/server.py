@@ -9,7 +9,7 @@ import urllib.request
 import zipfile
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import duckdb
 import uvicorn
@@ -205,6 +205,7 @@ def _nothing(_: Request) -> Response:
 class _Assets(StaticFiles):
     """Files whose names stay the same in every version, so a browser has to ask whether they changed."""
 
+    @override
     def file_response(self, *args: Any, **kwargs: Any) -> Response:
         response = super().file_response(*args, **kwargs)
         response.headers["Cache-Control"] = "no-cache"
