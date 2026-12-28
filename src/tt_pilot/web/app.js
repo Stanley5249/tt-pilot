@@ -233,7 +233,7 @@ const flights = new Tabulator(document.querySelector("aside"), {
           el(
             "small",
             {},
-            [`${flight ?? ""}`, project, submitted && when, duration(seconds * 1000)]
+            [`${flight ?? ""}`, project, submitted && when, duration(seconds && seconds * 1000)]
               .filter(Boolean)
               .join(" · "),
           ),
@@ -321,7 +321,13 @@ function head(current) {
     get(`/api/${name}/note`, { method: "PUT", body: event.target.value }).then(refresh, (error) =>
       alert(error.message),
     );
-  const where = [name, about.project, about.branch, about.commit, `${about.seconds ?? 0} s`];
+  const where = [
+    name,
+    about.project,
+    about.branch,
+    about.commit,
+    duration(about.seconds && about.seconds * 1000),
+  ];
   return [
     el(
       "header",

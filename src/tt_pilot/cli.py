@@ -249,9 +249,9 @@ def _show(args: argparse.Namespace, flight: Flight | None = None) -> int:
         filter(None, [flight.branch, flight.commit, "with edits" if flight.dirty else ""])
     )
     code = f" with exit code {flight.exit_code}" if flight.exit_code else ""
-    print(
-        f"flight {flight.number}  {flight.state}{code}  {flight.seconds:.1f} s\n{shlex.join(flight.command)}"
-    )
+    seconds = flight.summary()["seconds"]
+    lasted = "" if seconds is None else f"  {seconds} s"
+    print(f"flight {flight.number}  {flight.state}{code}{lasted}\n{shlex.join(flight.command)}")
     print(
         f"in {flight.directory}{f' ({where})' if where else ''}{f' by {flight.by}' if flight.by else ''}"
     )

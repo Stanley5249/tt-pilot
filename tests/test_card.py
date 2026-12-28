@@ -376,3 +376,12 @@ def test_a_reset_asks_the_chips_and_not_tt_smi(desk: Desk, monkeypatch: pytest.M
     assert (Flight.find().command, Flight.find().state) == (["reset"], "done")
     assert desk.log.read_text().split() == ["-r", "-ls"]
     assert not left_open.exists()
+
+
+def test_nobody_knows_how_long_a_lost_flight_ran(capsys: pytest.CaptureFixture[str]):
+    flight = Flight.create(["lost"])
+    flight.start()
+    flight.process = None
+    flight.save()
+    assert main(["show"]) == 0
+    assert capsys.readouterr().out.startswith("flight 1  lost\n")
