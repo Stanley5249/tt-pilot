@@ -31,9 +31,9 @@
     }
   </style>
   <p id="state">Reading the flight. The first time takes up to a minute.</p>
-  <iframe></iframe>
+  <iframe title="Perfetto timeline"></iframe>
   <script>
-    const ui = "https://ui.perfetto.dev";
+    const ui = location.origin;
     const frame = document.querySelector("iframe");
     const state = document.querySelector("#state");
 
@@ -42,7 +42,8 @@
       return new Promise((resolve) => {
         const ping = setInterval(() => frame.contentWindow.postMessage("PING", ui), 100);
         addEventListener("message", function pong(event) {
-          if (event.source !== frame.contentWindow || event.data !== "PONG") return;
+          if (event.origin !== ui || event.source !== frame.contentWindow || event.data !== "PONG")
+            return;
           removeEventListener("message", pong);
           clearInterval(ping);
           resolve();

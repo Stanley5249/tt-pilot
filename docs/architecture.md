@@ -31,7 +31,8 @@ tt-pilot has its own environment, and the workload has another one with TTNN.
 
 | Process | Python | Packages |
 | --- | --- | --- |
-| Command line, collector and page server | tt-pilot's | duckdb and numpy |
+| Command line and collector | tt-pilot's | duckdb and numpy |
+| Page server | tt-pilot's | Starlette and Uvicorn, plus the query dependencies |
 | Worker, and the benchmark in it | The first `python` on `PATH` | The workload's |
 | tt-triage | tt-pilot's, through `uv run` | Those of the `requirements.txt` beside tt-triage |
 

@@ -15,6 +15,10 @@ pixi run env PYTHONPATH="$TT_PILOT/src:$TT_PILOT/.venv/lib/python3.12/site-packa
 
 To try a change on a workload, install the checkout with `uv tool install --python 3.12 --editable .`. The `tt-pilot` command then always runs its files.
 
+## Change the flight browser
+
+Run `bun install` and `bun run --bun playwright install chromium --only-shell` before the first `just check`. Follow the [UI guide](docs/ui.md) and rebuild with `just build` after frontend changes. Run `uv run tt-pilot serve` to check the pages. `just lint` includes Stylelint through Bun.
+
 ## Change a query
 
 Read the [architecture](docs/architecture.md) before changing collection, the worker or the views. Test a measurement with the [synthetic streams](tests/conftest.py). Use `uv run pytest tests/test_evidence.py` for recording queries and `uv run pytest tests/test_history.py` for saved results.

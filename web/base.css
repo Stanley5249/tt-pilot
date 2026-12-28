@@ -1,0 +1,169 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font:
+    var(--body)/1.5 system-ui,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+label,
+button,
+.primary-action {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+a {
+  color: var(--ink);
+  text-underline-offset: 3px;
+}
+a:hover {
+  text-decoration: underline;
+}
+:focus-visible {
+  outline: 2px solid var(--indicator);
+  outline-offset: 2px;
+}
+svg {
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+h1,
+h2,
+b,
+th,
+strong {
+  font-weight: 600;
+}
+h1 {
+  font-size: var(--title);
+  letter-spacing: -0.4px;
+  margin: 0;
+}
+h2 {
+  font-size: var(--section);
+  margin: var(--space-16) 0 var(--space-12);
+}
+p {
+  margin: var(--space-12) 0;
+  overflow-wrap: anywhere;
+}
+[data-error],
+[role="alert"] {
+  color: var(--bad);
+}
+[role="alert"],
+.description,
+pre {
+  white-space: pre-wrap;
+}
+code,
+pre {
+  font:
+    var(--small)/1.6 ui-monospace,
+    monospace;
+  overflow-wrap: anywhere;
+}
+pre,
+.warning {
+  padding: var(--space-8) var(--space-12);
+  background: var(--wash);
+  border-radius: var(--radius);
+}
+input,
+select,
+button,
+.primary-action {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  color: var(--ink);
+  height: var(--control);
+  font: inherit;
+  padding: 0 var(--space-12);
+  max-width: 100%;
+}
+button,
+.primary-action,
+select,
+summary {
+  cursor: pointer;
+}
+button,
+.primary-action,
+summary {
+  font-weight: 500;
+}
+button:disabled,
+button[aria-disabled="true"] {
+  color: var(--quiet);
+  background: var(--wash);
+  cursor: default;
+}
+input::placeholder {
+  color: var(--quiet);
+  opacity: 1;
+}
+input[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+button:enabled:not([aria-disabled="true"]):hover,
+tbody tr:hover {
+  background: var(--hover);
+}
+button:enabled:not([aria-disabled="true"]):active {
+  background: var(--wash);
+}
+.primary-action:hover {
+  background: var(--ink);
+  text-decoration: none;
+}
+.primary-action {
+  background: var(--action);
+  color: var(--paper);
+  border-color: var(--action);
+  text-decoration: none;
+}
+input[type="number"] {
+  width: 112px;
+}
+table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  text-align: left;
+}
+th,
+td {
+  padding: var(--space-8) var(--space-12);
+  vertical-align: top;
+  white-space: nowrap;
+}
+th {
+  font-size: var(--small);
+  background: var(--wash);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+td {
+  border-top: 1px solid var(--line);
+}
+dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--space-8) var(--space-16);
+}
+dd {
+  margin: 0;
+}
+dt {
+  max-width: 36vw;
+}
+summary {
+  padding: var(--space-4) 0;
+}

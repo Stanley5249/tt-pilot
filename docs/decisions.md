@@ -178,6 +178,8 @@ We gave a small model only the names in the schema and asked what one row was. I
 
 ## Show the timeline in Perfetto
 
+One Uvicorn process serves the local pages. Starlette runs synchronous handlers in its thread pool so DuckDB queries and trace exports leave the event loop free. Keep one process because the export lock lives in Python and one export can use 5 GB.
+
 The [flight page](perfetto.md) uses SQL to build the trace and a local page to open it in a frame. Direct file links failed behind a forwarded port. The page passes the trace to Perfetto and starts queries over the visible data.
 
 The browser offers named queries from DuckDB. Custom SQL stays in the CLI because it can read and write local files.

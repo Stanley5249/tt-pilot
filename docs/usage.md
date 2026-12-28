@@ -88,6 +88,8 @@ Each `run`, `compare` or `record` gets a flight number shared across projects. U
 
 Run `tt-pilot serve` and open the printed URL to browse flights. Use `tt-pilot serve latest` to open the newest flight. Choose **Open Perfetto** for the [timeline](perfetto.md). Ctrl+C stops the server.
 
+The overview shows the request that waited longest for its first token. Run `tt-pilot query latest first_token` to see the same measurements. Queue and prefill time repeat on each chip row. The top operation label covers work in the associated steps, which can also serve other requests. Without a timed first token, the overview shows `moments`. Choose **Queries** for the full catalog or **History** to inspect saved SQL and results.
+
 Under **Query**, choose a view or a macro with default arguments. The page shows up to 500 rows, column meanings and the command for the full result. Bars compare values in each column among the rows shown. Choose **Open** beside an interval to see it in Perfetto.
 
 Flights live under `$XDG_STATE_HOME/tt-pilot/flights` or `~/.local/state/tt-pilot/flights`. Starting another flight can remove older inactive flights under the [expiry rule](../src/tt_pilot/recording.py). To keep one, copy its [folder](architecture.md#layout-of-a-flight) and query it by path, for example `tt-pilot query ./saved-flight health`. Omit rebuildable `cache-*` and `trace-*` files. Review request IDs, paths and environment variables before sharing.
@@ -216,6 +218,10 @@ tt-pilot query history "SELECT result(max(id)) FROM comparisons"
 ```
 
 Run `tt-pilot query latest health` first to give the third example a result. History reads do not log themselves. Use the event ID with `result(id)`. A query event holds rows in column order. The last example retrieves the original reports, edits and warm-up for the latest comparison with measurements. The flight number and event ID count different things.
+
+Open [History](http://127.0.0.1:9002/history) while `tt-pilot serve` runs. Expand an invocation to inspect its request, SQL and errors. The page groups the latest 500 events, so the oldest group can be partial. Use `tt-pilot query history` for older events and saved results.
+
+`source` distinguishes CLI, Python and browser queries. For new CLI and Python activity, `agent` reports Codex when `CODEX_THREAD_ID` is set or Claude Code when `CLAUDECODE=1`. A child process can inherit these markers. Browser requests have no agent label, even when an agent started the server.
 
 Group events by `command_id`. One invocation can issue extra SQL to check for loss. Match later queries by flight path and `flight_started`. For a copy, verify the start time and original command. Git metadata describes the checkout at invocation, including `--tree`. The dirty flag excludes untracked files and cannot reconstruct edits.
 

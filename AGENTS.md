@@ -2,6 +2,8 @@
 
 Use the [tenstorrent skill](https://github.com/Stanley5249/tt-skills/blob/main/skills/tenstorrent/SKILL.md) for hardware access, recovery and device performance. Keep [workflows](docs/usage.md) usable without the skill. Review recordings and query history for private data before sharing.
 
+Follow the [UI guide](docs/ui.md) when changing the flight browser.
+
 Before changing the worker, collection or views, read the [architecture](docs/architecture.md) and state which constraints the change must preserve. Follow the [contribution guide](CONTRIBUTING.md#change-a-query) for SQL and synthetic tests.
 
 - Keep [worker imports](docs/architecture.md#which-python-runs-what) compatible with the workload's Python. Only `worker.py` and what it runs may import TTNN or PyTorch. Keep `hang.py` on the standard library.

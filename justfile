@@ -18,15 +18,22 @@ fmt: _oxfmt (_ruff "format") _just-fmt
 [group("verify")]
 fix: fmt (_ruff "check" "--fix")
 
-# Typecheck Python
+# Build the browser bundled with tt-pilot
+[group("web")]
+build:
+    bun run --bun vite build
+
+# Typecheck Python and Svelte
 [group("verify")]
 typecheck:
+    bun run --bun svelte-check --fail-on-warnings
     uv run pyrefly check --progress-bar=no --output-format=min-text
 
 # Lint Python, TOML against its schemas, and the CI workflows
 [group("verify")]
 [parallel]
-lint: (_ruff "check" "--output-format=concise") _actionlint (_zizmor "--offline" ".github/workflows")
+lint: (_ruff "check" "--output-format=concise") _actionlint (_zizmor "--offline" ".github/workflows") _stylelint
+    bun run --bun eslint web --max-warnings 0
     tombi --quiet lint
 
 # Run the unit tests, which need no device
@@ -34,10 +41,15 @@ lint: (_ruff "check" "--output-format=concise") _actionlint (_zizmor "--offline"
 test:
     uv run pytest --quiet --numprocesses 6
 
-# Check formatting, types, and lint without changing files
+# Check browser layout with synthetic data in headless Chromium
+[group("verify")]
+layout:
+    bun tests/layout.js
+
+# Check formatting, types, lint and browser layout without changing files
 [group("verify")]
 [parallel]
-check: (_oxfmt "--check") (_ruff "format" "--check") (_just-fmt "--check") typecheck lint
+check: (_oxfmt "--check") (_ruff "format" "--check") (_just-fmt "--check") typecheck lint layout
 
 # Run every source-preserving gate
 [group("verify")]
@@ -60,3 +72,6 @@ _zizmor *args:
 
 _just-fmt *args:
     just --fmt {{ args }}
+
+_stylelint:
+    bun run --bun stylelint web/*.css

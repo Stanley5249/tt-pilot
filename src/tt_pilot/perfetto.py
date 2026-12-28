@@ -142,7 +142,7 @@ def export(
     )
 
 
-def address(exported: Exported) -> str:
+def address(exported: Exported, ui: str = UI) -> str:
     """Return the page of Perfetto with the commands that open the tables and all groups but the cores."""
     commands = [
         {
@@ -165,7 +165,7 @@ def address(exported: Exported) -> str:
         if track != "replays":
             pin = {"id": "dev.perfetto.PinTracksByRegex", "args": [f"^{re.escape(track)}"]}
             commands.append(pin)
-    return f"{UI}/#!/?startupCommands={quote(json.dumps(commands), safe='')}&{options}"
+    return f"{ui}/#!/?startupCommands={quote(json.dumps(commands), safe='')}&{options}"
 
 
 def opener(exported: Exported) -> str:

@@ -1,5 +1,6 @@
 CREATE VIEW history AS
 SELECT id, meta->>'command_id' AS command_id, meta->>'kind' AS kind,
+       meta->>'source' AS source, meta->>'agent' AS agent,
        make_timestamp_ns((meta->>'started')::BIGINT) AS started,
        meta->>'project' AS project, meta->>'revision' AS revision, meta->>'cwd' AS cwd,
        (meta->>'dirty')::BOOLEAN AS dirty, meta->'argv' AS argv,

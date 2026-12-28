@@ -1,0 +1,38 @@
+.wrap {
+  margin-inline: auto;
+  max-width: 1560px;
+  padding: 0 var(--space-32);
+}
+
+#app:has(main.browser) {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100dvh;
+}
+main.browser {
+  width: 100%;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+.browser > header {
+  grid-row: 1;
+}
+.browser > [role="alert"] {
+  grid-row: 2;
+}
+.listing {
+  grid-row: 3;
+  min-height: 0;
+  margin-bottom: var(--space-12);
+}
+.history-note {
+  grid-row: 4;
+  margin-top: 0;
+}
+@media (max-width: 720px) {
+  .wrap {
+    padding: 0 var(--space-12);
+  }
+}

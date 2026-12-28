@@ -1,17 +1,14 @@
 """The timeline in Perfetto: nothing missing, times right, and arrows that connect."""
 
 import json
-import threading
-import urllib.error
-import urllib.request
 from collections import Counter
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 from conftest import Op, Process, ask, collect, rows
 from perfetto.trace_processor import TraceProcessor
+from starlette.testclient import TestClient
 
 from tt_pilot import cli, perfetto, server
 from tt_pilot.evidence import open_evidence
@@ -27,6 +24,9 @@ HIDDEN = {
     "commands": "command spans in events",
     "submissions": "trace submissions in events",
     "coverage": "a statistic, and `unread` has its time",
+    "eager_calls": "calls outside traces, grouped by model execution",
+    "first_token": "summary of the request, chip and op tracks",
+    "model_runs": "model.execute spans in events",
     "engine_steps": "joins scheduler.schedule and model.execute of events",
     "raw_events": "events and calls",
     "readings": "raw words of the counters",
@@ -433,16 +433,6 @@ def test_long_replays_are_the_moments_without_requests(process: Process) -> None
     ]
 
 
-@pytest.fixture
-def address() -> Iterator[str]:
-    with server.Server(port=0) as running:
-        threading.Thread(target=running.serve_forever, daemon=True).start()
-        host, port = running.server_address[:2]
-        assert host == "127.0.0.1"
-        yield f"http://127.0.0.1:{port}"
-        running.shutdown()
-
-
 def test_only_serve_starts_the_page(served: Connection, monkeypatch: pytest.MonkeyPatch) -> None:
     served.close()
     paths: list[str] = []
@@ -454,19 +444,44 @@ def test_only_serve_starts_the_page(served: Connection, monkeypatch: pytest.Monk
     assert paths == ["", "/1?from=0.1&to=0.2"]
 
 
-def test_serves_flights_and_nothing_else(served: Connection, address: str) -> None:
+def test_serves_flights_and_nothing_else(served: Connection) -> None:
     served.close()
 
-    def get(path: str) -> bytes:
-        with urllib.request.urlopen(address + path) as answer:  # noqa: S310
-            return answer.read()
+    client = TestClient(server.app)
 
+    def get(path: str) -> bytes:
+        response = client.get(path)
+        response.raise_for_status()
+        assert response.headers["cache-control"] == "no-store"
+        return response.content
+
+    for asset in ("/history", "/1?timeline"):
+        assert get(asset)
     [flight] = json.loads(get("/flights"))
     assert (flight["flight"], flight["command"], flight["status"]) == (1, "record test", "complete")
     assert flight["moments"][0]["what"] == "wait for step"
     assert b"<title>" in get("/")
     assert b"<title>" in get("/1")
+    viewer = client.get("/perfetto/")
+    assert b"frontend_bundle.js" in viewer.content
+    assert "connect-src 'self'" in viewer.headers["content-security-policy"]
+    assert client.get("/perfetto/..%2Frun.json").status_code == 404
     result = json.loads(get("/1/query?view=replays"))
+    events = json.loads(get("/activity"))
+    assert events[0]["request"] == "replays"
+    assert events[0]["source"] == "Browser"
+    assert events[0]["agent"] is None
+    assert json.loads(get("/activity")) == events
+    saved = json.loads(get(f"/activity/{events[0]['id']}"))
+    assert saved["rows"] == result["rows"]
+    assert saved["columns"] == result["columns"]
+    overview = json.loads(get("/1/query?view=overview"))
+    assert overview["view"] == "first_token"
+    chips = [dict(zip(overview["columns"], row, strict=True)) for row in overview["rows"]]
+    assert [(r["chip"], r["ttft_ms"], r["prefill_ms"]) for r in chips] == [
+        (0, 8.009, 7.009),
+        (1, 8.009, 7.009),
+    ]
     assert len(result["rows"]) == 4
     assert "next_queued_ns" in result["columns"]
     assert "limited_by" in json.loads(get("/1/query?view=limits"))["columns"]
@@ -478,6 +493,7 @@ def test_serves_flights_and_nothing_else(served: Connection, address: str) -> No
     assert "&visStart=4000000&visEnd=19500000" in page
     timeline = json.loads(get("/1/timeline?from=0.001&to=0.02"))
     assert timeline["title"] == "1 record test"
+    assert timeline["address"].startswith("/perfetto/#!/")
     assert "&ts=" not in timeline["address"]
     assert "&visStart=1000000&visEnd=20000000" in timeline["address"]
     assert get(timeline["trace"]).startswith(b"\x28\xb5\x2f\xfd")  # zstd
@@ -487,11 +503,10 @@ def test_serves_flights_and_nothing_else(served: Connection, address: str) -> No
         "/1/query?view=run.json",
         "/1/run.json",
         "/1/trace-0.pftrace.zst",
-        "/../1",
+        "/1/..%2Frun.json",
         "/1/timeline?from=x",
     ):
-        with pytest.raises(urllib.error.HTTPError, match="404"):
-            get(path)
+        assert client.get(path).status_code == 404
 
 
 def test_flight_label_uses_note_and_keeps_command(process: Process, tmp_path: Path) -> None:

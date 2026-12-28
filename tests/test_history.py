@@ -21,6 +21,7 @@ def test_history_keeps_input_and_failure_without_recording_itself(
 ):
     process.open_chip()
     flight = collect(process)
+    monkeypatch.setenv("CODEX_THREAD_ID", "example")
     raw = "  select i from range(100) t(i)\n"
     monkeypatch.setattr("sys.stdin", io.StringIO(raw))
     assert cli.main(["query", "latest", "-", "--rows", "1"]) == 0
@@ -43,6 +44,9 @@ def test_history_keeps_input_and_failure_without_recording_itself(
         )
         assert json.loads(capsys.readouterr().out) == [{"n": 3}]
     with open_history() as db:
+        assert db.execute(
+            "select distinct source, agent from history where kind='command'"
+        ).fetchall() == [("CLI", "Codex")]
         assert db.execute(
             "select request, flight, row_count, result(id)->99 from history where sql = ?",
             [raw.strip()],

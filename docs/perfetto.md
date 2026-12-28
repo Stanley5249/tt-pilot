@@ -7,9 +7,9 @@ tt-pilot serve latest                         # the latest flight
 tt-pilot serve 42 --from 31.4 --to 32.6       # the timeline for part of flight 42
 ```
 
-The page passes the trace to [Perfetto](https://ui.perfetto.dev) in your browser without uploading it. Keep `serve` running while opening links.
+The page opens the bundled Perfetto viewer locally. The viewer works offline. Keep `serve` running while opening links.
 
-To share a part, set the interval on the flight page, click **Prepare download** and download both files. Check the trace for private names and paths before sending it. The recipient opens the HTML file and drops the trace into Perfetto to see the [tables](#tables).
+To share a part, set the interval on the flight page, click **Prepare download** and download both files. Check the trace for private names and paths before sending it. The downloaded HTML uses the public [Perfetto viewer](https://ui.perfetto.dev) and needs internet access. The recipient opens the HTML file and drops the trace into Perfetto to see the [tables](#tables).
 
 If your browser runs on another machine, forward the port first. Any free local port works, such as `ssh -L 49002:127.0.0.1:9002 HOST` and then `http://127.0.0.1:49002`.
 

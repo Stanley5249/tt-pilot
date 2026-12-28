@@ -6,6 +6,8 @@
 -- `help` has a column without a meaning, or when no view needs a row.
 CREATE TABLE columns (name VARCHAR, meaning VARCHAR);
 INSERT INTO columns (name, meaning) VALUES
+  ('label_ms', 'Time attributed to recorded ops with this label on one chip, excluding overlap and gaps.'),
+  ('work_found', 'Every submitted replay and eager call in these steps was accounted for on this chip. Check health for other losses.'),
   -- Which row this is
   ('session', 'One opening of all chips by one process. A process that opens them again starts another.'),
   ('pid', 'Process that did the work.'),

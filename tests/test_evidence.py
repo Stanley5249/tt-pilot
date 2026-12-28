@@ -368,6 +368,9 @@ def test_a_slow_request_leads_to_its_schedule_replays_and_ops(process: Process) 
     columns = (
         "engine_step, wait_ms, running, chip, replay, complete, sent, ops, slow_op, slow_op_ms"
     )
+    assert rows(db, "SELECT request, chip, label, label_ms, work_found FROM first_token") == [
+        ("a", 0, "Prefill", 0.002, False)
+    ]
     slow = "(SELECT arg_max(request, ttft_ms) FROM requests)"
     assert rows(
         db,

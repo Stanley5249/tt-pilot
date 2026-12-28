@@ -58,18 +58,19 @@ Splits it into queue, prefill and decode time. tokens_per_s counts all three.';
 
 -- The links from an engine step to the chips. A replay and an op say by number what the host sent, and the host sent it
 -- inside the model.execute span of the same thread.
-CREATE TABLE step_work AS
-WITH ran AS (
-  SELECT pid, thread, a AS engine_step, start_ns, end_ns FROM events WHERE name = 'model.execute'),
-submitted AS (
-  SELECT s.pid, r.engine_step, s.a AS replay, s.start_ns AS submit_ns FROM (FROM events WHERE name = 'trace.submit') s
-  ASOF JOIN ran r ON r.pid = s.pid AND r.thread = s.thread AND r.start_ns <= s.start_ns WHERE s.start_ns <= r.end_ns),
-eager AS (
+CREATE VIEW model_runs AS
+  SELECT pid, thread, a AS engine_step, start_ns, end_ns FROM events WHERE name = 'model.execute';
+CREATE VIEW eager_calls AS
   SELECT c.pid, r.engine_step, c.call, c.start_ns AS submit_ns, count(*) OVER (PARTITION BY c.pid, r.engine_step) AS sent FROM (FROM calls WHERE trace IS NULL) c
-  ASOF JOIN ran r ON r.pid = c.pid AND r.thread = c.thread AND r.start_ns <= c.start_ns WHERE c.start_ns <= r.end_ns),
+  ASOF JOIN model_runs r ON r.pid = c.pid AND r.thread = c.thread AND r.start_ns <= c.start_ns WHERE c.start_ns <= r.end_ns;
+
+CREATE TABLE step_work AS
+WITH submitted AS (
+  SELECT s.pid, r.engine_step, s.a AS replay, s.start_ns AS submit_ns FROM (FROM events WHERE name = 'trace.submit') s
+  ASOF JOIN model_runs r ON r.pid = s.pid AND r.thread = s.thread AND r.start_ns <= s.start_ns WHERE s.start_ns <= r.end_ns),
 traced AS (
   SELECT session, chip, replay, count(*) AS ops, arg_max({label: label, call: call, ns: own_ns}, own_ns) AS slow
-  FROM ops WHERE trace IS NOT NULL AND EXISTS (FROM ran) GROUP BY ALL)
+  FROM ops WHERE trace IS NOT NULL AND EXISTS (FROM model_runs) GROUP BY ALL)
 SELECT r.pid, r.engine_step, s.session, s.chip, r.replay, s.trace, r.submit_ns, s.start_ns, s.end_ns, s.clock_error_ns, s.complete,
   coalesce(t.ops, 0) AS ops, t.slow.label AS slow_op, t.slow.call AS slow_call, t.slow.ns AS slow_op_ns
 FROM submitted r LEFT JOIN (FROM replays JOIN (SELECT DISTINCT pid, session FROM chips) USING (session)) s
@@ -79,7 +80,7 @@ UNION ALL BY NAME
 SELECT e.pid, e.engine_step, o.session, o.chip, min(e.submit_ns) AS submit_ns, min(o.start_ns) AS start_ns, max(o.end_ns) AS end_ns,
   if(count(o.clock_error_ns) = count(*), max(o.clock_error_ns), NULL) AS clock_error_ns, any_value(e.sent) AS sent, count(o.call) AS ops,
   arg_max(o.label, o.own_ns) AS slow_op, arg_max(o.call, o.own_ns) AS slow_call, max(o.own_ns) AS slow_op_ns
-FROM eager e LEFT JOIN ops o ON o.pid = e.pid AND o.call = e.call GROUP BY e.pid, e.engine_step, o.session, o.chip;
+FROM eager_calls e LEFT JOIN ops o ON o.pid = e.pid AND o.call = e.call GROUP BY e.pid, e.engine_step, o.session, o.chip;
 COMMENT ON TABLE step_work IS
 'What did each engine step send to each chip?
 One row per trace replay, and one with a NULL replay for all ops outside traces.
@@ -111,3 +112,44 @@ COMMENT ON VIEW request_steps IS
 One step can produce several tokens. Count wait_ms once per request and step, even when several chips or replays appear.
 A step also works for other requests. ops WHERE replay = REPLAY has all ops of a replay. For the slowest request:
 request_steps WHERE request = (SELECT arg_max(request, ttft_ms) FROM requests) ORDER BY wait_ms DESC NULLS LAST';
+
+-- Identify the request by process as well as name. A batched step belongs to every request in it.
+CREATE VIEW first_token AS
+WITH slow AS (
+  SELECT pid, request, arrived_ns AS start_ns, scheduled_ns, min(ready_ns) AS end_ns,
+    arg_min(engine_step, ready_ns) AS last_step
+  FROM request_life JOIN tokens USING (pid, request) WHERE arrived_ns IS NOT NULL AND ready_ns IS NOT NULL
+  GROUP BY pid, request, arrived_ns, scheduled_ns ORDER BY min(ready_ns) - arrived_ns DESC, pid, request LIMIT 1),
+steps AS (
+  SELECT DISTINCT t.pid, t.engine_step FROM slow s JOIN tokens t USING (pid, request) WHERE t.engine_step <= s.last_step),
+work AS (SELECT w.* FROM step_work w JOIN steps USING (pid, engine_step)),
+measured AS (
+  SELECT o.* FROM ops o JOIN work w USING (session, chip, replay) WHERE w.replay IS NOT NULL AND o.trace IS NOT NULL
+  UNION ALL
+  SELECT o.* FROM ops o JOIN eager_calls e USING (pid, call) JOIN steps USING (pid, engine_step) WHERE o.trace IS NULL),
+labels AS (
+  SELECT session, chip, label,
+    CASE WHEN bool_and(whole) AND count(own_ns) = count(*) THEN sum(own_ns) END AS attributed,
+    CASE WHEN bool_and(whole) AND count(fpu) = count(*) THEN sum(fpu) / nullif(sum(cycles), 0) END AS fpu_share,
+    CASE WHEN bool_and(whole) AND count(sfpu) = count(*) THEN sum(sfpu) / nullif(sum(cycles), 0) END AS sfpu_share
+  FROM measured GROUP BY session, chip, label
+  QUALIFY row_number() OVER (PARTITION BY session, chip ORDER BY attributed DESC NULLS LAST, label) = 1),
+rates AS (
+  SELECT session, chip, round(sum(last_cycle - cycle) * 1e3 / sum(ns), 1) AS mean_mhz
+  FROM clock, slow s WHERE clock.start_ns >= s.start_ns AND clock.start_ns + ns <= s.end_ns GROUP BY ALL),
+devices AS (
+  SELECT session, chip, min(start_ns) AS first_op, max(end_ns) AS last_op,
+    bool_and(if(replay IS NULL, ops = sent, complete IS TRUE)) AS accounted
+  FROM work WHERE chip IS NOT NULL GROUP BY ALL)
+SELECT s.request, round((s.end_ns - s.start_ns) / 1e6, 3) AS ttft_ms,
+  round((scheduled_ns - s.start_ns) / 1e6, 3) AS queue_ms, round((s.end_ns - scheduled_ns) / 1e6, 3) AS prefill_ms,
+  d.session, d.chip, mean_mhz, round((last_op - first_op) / 1e6, 3) AS chip_ms,
+  accounted AND NOT EXISTS (FROM work WHERE chip IS NULL) AS work_found,
+  label, round(attributed / 1e6, 3) AS label_ms, fpu_share, sfpu_share, s.start_ns, s.end_ns
+FROM slow s LEFT JOIN devices d ON true LEFT JOIN rates USING (session, chip) LEFT JOIN labels USING (session, chip)
+ORDER BY session, chip;
+COMMENT ON VIEW first_token IS
+'Where did the longest wait for a first token go?
+Host times repeat per chip. Steps may include other requests. chip_ms spans observed work including gaps.
+mean_mhz uses whole clock intervals during the wait. The label with the most attributed time uses recorded ops only.
+FPU and SFPU can overlap. Check health for missing records.';

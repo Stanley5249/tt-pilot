@@ -17,7 +17,7 @@ from typing import Any
 
 import duckdb
 
-from tt_pilot import client, hang, server
+from tt_pilot import client, hang
 from tt_pilot import history as journal
 from tt_pilot.compare import Comparison
 from tt_pilot.compare import __doc__ as compare_help
@@ -344,6 +344,8 @@ def _query(args: argparse.Namespace) -> int:
 
 
 def _serve(args: argparse.Namespace) -> int:
+    from tt_pilot import server
+
     path = ""
     if args.flight:
         flight = Recording.find(args.flight)

@@ -39,6 +39,10 @@ def _context(argv: list[str], tree: Path | None = None) -> dict[str, Any]:
         "duckdb_version": duckdb.__version__,
         "started": time.time_ns(),
     }
+    if os.environ.get("CODEX_THREAD_ID"):
+        info["agent"] = "Codex"
+    elif os.environ.get("CLAUDECODE") == "1":
+        info["agent"] = "Claude Code"
     with suppress(PackageNotFoundError):  # A source checkout can lack package metadata.
         info["pilot_version"] = version("tt-pilot")
     try:
@@ -99,13 +103,32 @@ def _save(event: dict[str, Any], result: object = None) -> int | None:
 @contextmanager
 def command(argv: list[str], tree: Path | None = None) -> Generator[dict[str, Any]]:
     """Group the queries and flights of one invocation."""
-    info = _context(argv, tree)
+    info = _context(argv, tree) | {"source": "CLI"}
     token = _current.set(info)
     try:
         yield info
     finally:
         _current.reset(token)
         _save(info | {"kind": "command", "finished": time.time_ns()})
+
+
+@contextmanager
+def browser(action: str, flight: Recording, view: str | None) -> Generator[None]:
+    """Group the SQL of an HTTP request independently of the server launcher."""
+    token = _current.set(
+        {
+            "source": "Browser",
+            "command_id": uuid4().hex,
+            "argv": [action],
+            "request": view,
+            "flight": str(flight.path.resolve()),
+            "flight_started": flight.started_realtime_ns,
+        }
+    )
+    try:
+        yield
+    finally:
+        _current.reset(token)
 
 
 def finished(flight: Recording) -> None:
@@ -181,7 +204,7 @@ class Connection:
         """Wrap a DuckDB connection, including one opened outside tt-pilot."""
         self.db = db
         self.recording = recording
-        self.info = (_current.get() or _context(sys.argv)).copy()
+        self.info = (_current.get() or (_context(sys.argv) | {"source": "Python"})).copy()
         if recording:
             self.info = self.info | {
                 "flight": str(recording.path.resolve()),
