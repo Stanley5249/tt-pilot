@@ -349,3 +349,11 @@ def test_a_flight_hears_that_the_one_before_it_was_killed(capsys: pytest.Capture
     assert "flight 1 before this one was killed" in capsys.readouterr().err
     assert main(["run", "true"]) == 0
     assert "was killed" not in capsys.readouterr().err
+
+
+def test_status_survives_a_ticket_without_a_folder():
+    ticket = card._open("7")
+    assert card._lock(ticket)
+    assert card.waiting() == [7]
+    assert card.status() == []
+    os.close(ticket)

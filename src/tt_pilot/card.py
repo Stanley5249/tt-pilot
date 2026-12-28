@@ -249,8 +249,9 @@ def status() -> list[dict[str, object]]:
     for path in [*folders, *(home() / "flights" / str(n) for n in waiting())]:
         if any(row["flight"] == int(path.name) for row in rows):
             continue  # it holds both locks for a moment
-        row = Flight.load(path).summary()
-        rows.append({k: v for k, v in row.items() if k not in {"submitted", "result"}})
+        with contextlib.suppress(LookupError):  # its folder is gone
+            row = Flight.load(path).summary()
+            rows.append({k: v for k, v in row.items() if k not in {"submitted", "result"}})
     return rows
 
 
