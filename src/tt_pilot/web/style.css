@@ -1,19 +1,42 @@
+/* Catppuccin: Latte, and Mocha in the dark. The charts read the same colors. */
 :root {
   color-scheme: light dark;
-  --page: light-dark(#f5f6f9, #0f1117);
-  --card: light-dark(#fff, #181b23);
-  --line: light-dark(#e6e8ee, #2a2d36);
-  --ink: light-dark(#1b2031, #e8eaf0);
-  --quiet: light-dark(#6b7387, #8d94a5);
-  --accent: #6366f1;
-  --slower: #ef4444;
-  --faster: #10b981;
+  --page: #e6e9ef;
+  --card: #eff1f5;
+  --line: #ccd0da;
+  --ink: #4c4f69;
+  --quiet: #5c5f77;
+  --accent: #8839ef;
+  --compute: #1e66f5;
+  --data: #fe640b;
+  --other: #8c8fa1;
+  --slower: #d20f39;
+  --faster: #40a02b;
+  --teal: #179299;
+  --pink: #ea76cb;
   font:
     13px/1.5 Inter,
     system-ui,
     sans-serif;
   color: var(--ink);
   background: var(--page);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #11111b;
+    --card: #1e1e2e;
+    --line: #313244;
+    --ink: #cdd6f4;
+    --quiet: #a6adc8;
+    --accent: #cba6f7;
+    --compute: #89b4fa;
+    --data: #fab387;
+    --other: #7f849c;
+    --slower: #f38ba8;
+    --faster: #a6e3a1;
+    --teal: #94e2d5;
+    --pink: #f5c2e7;
+  }
 }
 * {
   box-sizing: border-box;
@@ -184,7 +207,7 @@ aside input {
 }
 button {
   background: var(--accent);
-  color: #fff;
+  color: var(--card);
   font-weight: 600;
 }
 .rows {

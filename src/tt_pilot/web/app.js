@@ -47,8 +47,12 @@ function grid(place, rows, options = {}) {
   });
 }
 
-const dark = matchMedia("(prefers-color-scheme: dark)").matches;
-const INK = { compute: "#6366f1", data: "#f59e0b", other: "#94a3b8" };
+const theme = getComputedStyle(document.documentElement);
+const INK = Object.fromEntries(
+  "compute data other slower faster accent teal pink ink line"
+    .split(" ")
+    .map((name) => [name, theme.getPropertyValue(`--${name}`)]),
+);
 const inkOf = (limit) => INK[limit.split(":")[0]] ?? INK.other;
 
 function duration(ms, sign = "") {
@@ -88,8 +92,8 @@ function figure(place, label, value, more, href, tone = "") {
 function chart(place, traces, layout = {}) {
   const box = place.appendChild(el("div"));
   const axis = {
-    gridcolor: dark ? "#2a2d36" : "#eef0f4",
-    zerolinecolor: dark ? "#4b5060" : "#cbd0da",
+    gridcolor: INK.line,
+    zerolinecolor: INK.other,
     automargin: true,
   };
   Plotly.newPlot(
@@ -101,11 +105,11 @@ function chart(place, traces, layout = {}) {
       font: {
         family: "Inter, system-ui, sans-serif",
         size: 12,
-        color: dark ? "#c5c9d3" : "#475069",
+        color: INK.ink,
       },
       paper_bgcolor: "transparent",
       plot_bgcolor: "transparent",
-      colorway: ["#6366f1", "#f59e0b", "#10b981", "#ec4899", "#0ea5e9", "#84cc16"],
+      colorway: [INK.accent, INK.data, INK.teal, INK.pink, INK.compute, INK.faster],
       barcornerradius: 5,
       bargap: 0.35,
       showlegend: false,
@@ -197,7 +201,6 @@ function changes(place, rows, unit) {
 /** Whether a change is larger than the runs of the base are apart. */
 const toneOf = (change, spread, tones) =>
   Math.abs(change) <= spread ? tones.other : change > 0 ? tones.slower : tones.faster;
-Object.assign(INK, { slower: "#ef4444", faster: "#10b981" });
 
 // -- the flights ---------------------------------------------------------------------------------
 
