@@ -884,7 +884,7 @@ def test_the_summary_tells_the_busiest_trace_first(
     assert replay == {
         "measure": "replay", "of": "trace 0, chip 0", "n": 3, "median_ms": 0.004, "max_ms": 0.0041, "see": "traces",
     }  # fmt: skip
-    assert [(row["what"], row["us"]) for row in found["where a replay goes"]] == [
+    assert [(row["what"], row["us"]) for row in found["costs"]] == [
         ("Op1", 3.0),
         ("Op2", 1.1),
     ]

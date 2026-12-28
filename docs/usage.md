@@ -77,7 +77,7 @@ An edit is `FILE:OLD=>NEW`, a patch file or another checkout. FILE is the end of
 
 The first run of the base only warms the worker. The base then runs before and after each round.
 
-1. Read `failed trials` and `output` first. `same` covers only what the benchmark reported, and `unchecked` means that it reported nothing to compare. `output_error` in the table `changes` is the largest relative difference between two numbers of the outputs.
+1. Read `failures` and `output` first. `same` covers only what the benchmark reported, and `unchecked` means that it reported nothing to compare. `output_error` in the table `changes` is the largest relative difference between two numbers of the outputs.
 2. Compare `change_ms` with `base_spread_ms`, the distance between the fastest and the slowest run of the base, and with the variant `same`. More `--rounds` show more of the spread. The time of the host is noisy. `program_changes` has the time on the card, where runs of the same code differ much less.
 3. `median_change_ms` compares step by step. When it differs from `change_ms`, a few slow steps make the change. Look at them in `steps`.
 

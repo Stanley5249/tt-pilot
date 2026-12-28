@@ -268,9 +268,7 @@ def _show(args: argparse.Namespace, flight: Flight | None = None) -> int:
     for title, rows in questions.items():
         print(f"\n{title}")
         _table(rows, args)
-    print(
-        f"\nfiles in {flight.path}\nask with `tt-pilot query {flight.number}`, or `tt-pilot serve {flight.number}` for a browser"
-    )
+    print(f"\n{flight.path}")
     return 0
 
 
@@ -367,7 +365,7 @@ def _add(args: argparse.Namespace) -> int:
             raise LookupError(f"{path} is no folder or file of {', '.join(database.READERS)}")
         (flight.tables / target.name).symlink_to(target)
     with database.open_flight(flight) as db:
-        found = db.execute(database.SUMMARY["tables of the command"]).fetchall()
+        found = db.execute(database.SUMMARY["tables"]).fetchall()
     say(f"flight {flight.number} now has the tables {', '.join(name for (name,) in found)}")
     return 0
 

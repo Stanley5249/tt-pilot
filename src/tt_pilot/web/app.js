@@ -272,7 +272,7 @@ async function summary(work) {
   const found = await get(`/api/${open.name}/summary`);
   const problem = about.hang || (about.state !== "done" && about.result);
   if (problem) work.append(el("pre", { className: "bad" }, problem));
-  if (found["failed trials"]) grid(work, found["failed trials"]);
+  if (found["failures"]) grid(work, found["failures"]);
   if (found.facts) grid(work, found.facts).on("rowClick", (_, row) => go(asks(row.getData().see)));
   if (found.changes) {
     const steps = records(await query("FROM changes"));
@@ -287,7 +287,7 @@ async function summary(work) {
     );
     changes(work, replays, "us", "change of a replay on the chip, µs");
   }
-  const costs = found["where a replay goes"];
+  const costs = found["costs"];
   if (costs) {
     const kinds = Map.groupBy(costs, (row) => row.limited_by);
     const bars = [...kinds].map(([name, rows]) => ({

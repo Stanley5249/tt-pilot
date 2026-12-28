@@ -88,7 +88,7 @@ Programs and traces contain addresses that depend on earlier allocations. The wo
 
 Each variant runs on its own copy of the source tree. The first run of the base warms the worker, and further runs of the base surround each round. The order of the variants alternates, so a slow drift favors nobody. The benchmark defines the inputs, the timing and the outputs, and does not import tt-pilot.
 
-`changes` shows means, a change per step, and the fastest and slowest run of each side. tt-pilot does not trim samples, and it does not say whether a change is real. A variant that fails once does not run again, and its failed trials do not count.
+`changes` shows means, a change per step, and the fastest and slowest run of each side. tt-pilot does not trim samples, and it does not say whether a change is real. A variant that fails once does not run again, and its failures do not count.
 
 `program_changes` matches replays by phase, trace and position. It uses only replays that every run recorded in full. A variant that replayed other traces is left out, and `health` says so.
 
