@@ -18,6 +18,11 @@ PIDFD = hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal")
 SLACK_NS = 1_000_000_000  # file times come from a coarser clock than the start of a process
 
 
+def shell_code(code: int) -> int:
+    """Translate a subprocess return code to the exit status reported by a shell."""
+    return code if code >= 0 else 128 - code
+
+
 @cache
 def boot() -> str:
     """Return an ID of the time since this machine started. Numbers of processes and their ticks begin again after it."""

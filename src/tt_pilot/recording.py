@@ -19,7 +19,7 @@ from signal import SIGINT, SIGTERM
 from typing import Any, Self
 
 from tt_pilot import hang
-from tt_pilot.process import Process
+from tt_pilot.process import Process, shell_code
 
 SECRET = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 
@@ -36,7 +36,10 @@ def state() -> Path:
 
 def flights() -> list[Path]:
     """Return the folders of all flights, the newest last."""
-    return sorted((state() / "flights").glob("[0-9]*"), key=lambda path: int(path.name))
+    paths = (state() / "flights").glob("[0-9]*")
+    return sorted(
+        (p for p in paths if p.name.isdecimal() and p.is_dir()), key=lambda p: int(p.name)
+    )
 
 
 def repository_of(directory: str) -> str:
@@ -74,11 +77,11 @@ def expire() -> None:
     """Delete the flights that nobody opened for some days. The newest one stays, because the next number follows it."""
     oldest = time.time() - IDLE_DAYS * 86400
     for path in flights()[:-1]:
-        with contextlib.suppress(LookupError, OSError):  # another version may have written it
-            if Recording.load(path / "run.json").active:
-                continue
-        with contextlib.suppress(FileNotFoundError, BlockingIOError), locked(path, wait=False):
-            if path.stat().st_mtime < oldest:
+        with (
+            contextlib.suppress(FileNotFoundError, BlockingIOError, LookupError),
+            locked(path, wait=False),
+        ):
+            if path.stat().st_mtime < oldest and not Recording.load(path / "run.json").active:
                 shutil.rmtree(path, ignore_errors=True)
 
 
@@ -101,7 +104,7 @@ class Recording:
     started_ns: int = field(default_factory=time.monotonic_ns)
     ended_ns: int | None = None
     exit_code: int | None = None
-    """As a shell reports it: 128 and the number of the signal for a command that a signal ended."""
+    """Shell exit status, including 128 plus the signal number."""
     collector: Process | None = field(default_factory=Process.current)
     """The process that writes this folder. None until it starts. In run.json, it is `collector_pid` and `collector_started`."""
     collector_cpu_s: float = 0
@@ -155,7 +158,12 @@ class Recording:
     @classmethod
     def load(cls, file: Path) -> Self:
         """Read a run.json."""
-        content = json.loads(file.read_text())
+        try:
+            content = {**json.loads(file.read_text())}
+        except (ValueError, TypeError) as error:
+            raise LookupError(f"cannot read {file}: {error}") from error
+        if isinstance(code := content.get("exit_code"), int):
+            content["exit_code"] = shell_code(code)
         pid, started = content.pop("collector_pid", 0), content.pop("collector_started", "")
         collector = Process(pid, started) if pid and started else None
         try:

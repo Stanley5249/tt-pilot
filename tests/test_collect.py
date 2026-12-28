@@ -507,6 +507,25 @@ def test_flights_expire_but_their_numbers_go_on() -> None:
     assert new_flight().path.name == "5"
 
 
+def test_an_unreadable_flight_does_not_block_or_expire_with_the_others():
+    old = new_flight().path
+    (old / "run.json").write_text("{")
+    os.utime(old, (0, 0))
+    (old.parent / "2-backup").mkdir()
+    (old.parent / "3").touch()
+    assert new_flight().path.name == "2"
+    assert main(["log"]) == 0
+    assert main(["wait", "1"]) == 2
+    expire()
+    assert old.exists()
+
+
+def test_an_older_recording_of_a_signal_still_has_a_shell_exit_code():
+    new_flight().finish(-signal.SIGTERM)
+    assert Recording.find().status == "stopped"
+    assert main(["wait", "latest"]) == 128 + signal.SIGTERM
+
+
 def test_attach_refuses_a_running_collector(
     process: Process, capsys: pytest.CaptureFixture[str]
 ) -> None:

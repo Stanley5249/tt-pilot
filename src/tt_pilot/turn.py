@@ -17,7 +17,7 @@ from typing import Any, Self
 
 from tt_pilot import client
 from tt_pilot.client import HELD
-from tt_pilot.process import Process, age_ns, stat
+from tt_pilot.process import Process, age_ns, shell_code, stat
 from tt_pilot.recording import Recording, locked, project_of, repository_of
 
 POLL_SECONDS = 0.3
@@ -285,10 +285,9 @@ class Job:
         return self._over
 
     def code(self) -> int:
-        """Wait for the end and return the exit code as a shell does, which is 128 and the number of a signal that ended it."""
+        """Wait for the end and return the shell exit status."""
         self.ended(block=True)
-        code = self._started.wait()
-        return code if code >= 0 else 128 - code
+        return shell_code(self._started.wait())
 
     def ask(self) -> None:
         """Ask the command to end."""
