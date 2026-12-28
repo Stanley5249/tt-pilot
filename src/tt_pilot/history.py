@@ -62,7 +62,11 @@ def attach(db: duckdb.DuckDBPyConnection, flights: list[Flight], *, everything: 
     source = f"(SELECT NULL AS filename, {empty} WHERE false)"
     if files:
         paths = [str(file) for file in files]
-        source = f"read_ndjson({paths!r}, filename = true, columns = {FIELDS}, maximum_object_size = 1073741824)"
+        longest = 2**20  # DuckDB takes several times this size for each of its threads
+        for file in files:
+            with file.open("rb") as lines:
+                longest = max(longest, *map(len, lines), 0)
+        source = f"read_ndjson({paths!r}, filename = true, columns = {FIELDS}, maximum_object_size = {longest})"
     numbers = [flight.number for flight in flights]
     db.execute(f"""CREATE TEMP VIEW history AS
 SELECT coalesce(try_cast(regexp_extract(filename, '/flights/(\\d+)/[^/]*$', 1) AS INTEGER), if(len(flights) = 1, flights[1], NULL)) AS flight,
