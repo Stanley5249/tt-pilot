@@ -202,7 +202,7 @@ def _look_back(before: str) -> None:
         if last.state == "lost" or (last.exit_code or 0) > 128 + signal.SIGINT:
             say(
                 f"flight {last.number} before this one was killed. "
-                "If the card does not open now, reset it with `tt-pilot run tt-smi -r`"
+                "If the card does not open now, use `tt-pilot reset`"
             )
 
 

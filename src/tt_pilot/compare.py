@@ -25,7 +25,7 @@ from typing import Any
 from tt_pilot import database, warm
 from tt_pilot.card import LATE, say
 from tt_pilot.collect import Collector
-from tt_pilot.flight import Flight
+from tt_pilot.flight import Flight, reason
 
 REPORT = "TT_PILOT_REPORT"
 # A variant that takes much longer than the base hangs. It may compile every kernel and load the weights again.
@@ -243,7 +243,7 @@ def _trial(
     if done.code == LATE:
         error = f"no end after {limit:.0f} s, so it may hang"
     elif done.code:
-        error = f"exit code {done.code}: {done.problem or _reason(log)}"
+        error = f"exit code {done.code}: {done.problem or reason(log)}"
     try:
         return done, steps_of(Path(env[REPORT])), error
     except LookupError as problem:
@@ -300,17 +300,3 @@ def flights(base: list[Flight], new: list[Flight], *, chip: int, by: str) -> lis
             }
         )
     return sorted(rows, key=lambda row: (row["name"] != "replay", -abs(row["change_us"] or 0)))
-
-
-def _reason(log: Path) -> str:
-    """The line of a log that says why a run failed."""
-    lines = [x.strip() for x in log.read_text(errors="replace").splitlines() if x.strip()]
-    for i, line in enumerate(lines):
-        if "error:" in line:  # of the compiler
-            return line[:300]
-        if "| critical |" in line:  # of TTNN, before a hang can hide the exception
-            return line.split("|")[-1].strip()[:300]
-        if line == "info:" and lines[i + 1 :]:  # of TT_FATAL
-            return lines[i + 1][:300]
-    found = [x for x in lines if "Error" in x or x.startswith(("tt-pilot:", "Timeout ("))]
-    return (found or lines or ["no output"])[-1][:300]

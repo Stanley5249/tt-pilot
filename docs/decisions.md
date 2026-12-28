@@ -16,7 +16,7 @@ We replayed five steps of such a script at 1/20 of their length, with nine short
 
 [tt-device-mcp](https://github.com/tenstorrent/tt-device-mcp) also queues jobs and recovers the card. By default it ends a job after 300 s without output or disk access, and checks the card between jobs. Our training can stay quiet for longer, and some evaluations take 14 s. It also has no warm worker. Reconsider it for a machine with several users or cards.
 
-`run` once had a `--fresh` option. `run python bench.py` says the same and also covers binaries, servers and resets, so there is no separate command for a queue.
+`run` once had a `--fresh` option. `run python bench.py` says the same and also covers binaries and servers, so there is no separate command for a queue. `reset` is a command, because `tt-smi -r` looks for the chips too early and reported a failure after resets that worked.
 
 ## Measure a change against unchanged code
 
@@ -198,8 +198,8 @@ Projects measure what we cannot know, such as the loss or the games of a round. 
 
 ## Write the browser without a build step
 
-The Svelte app had 1,900 lines of source, a bundle in the repository, and tools of its own for types, styles and layout. The page now has one script that the browser loads as it is. It has no feature that needs a framework: a list, a table, a plot and a panel.
+The Svelte app had 1,900 lines of source, a bundle in the repository, and tools of its own for types, styles and layout. The page now has one script that the browser loads as it is. [Tabulator](https://tabulator.info) draws every table and [Plotly](https://plotly.com/javascript/) every chart. Our own versions of both needed more code, and could not zoom, resize a column or save a picture. The two libraries add 1.7 MB to the package.
 
 ## Open a flight with its answer
 
-The browser first opened with an SQL box and the names of thirty tables. That showed how tt-pilot stores a flight, and a reader could not find the result in it. Now the first page is a summary with a few numbers and one chart, and the tables are a view of their own, listed by the questions that they answer. The summary comes from [one function](../src/tt_pilot/database.py), which `show` prints too, and its first numbers are the view [`facts`](../src/tt_pilot/sql/summary.sql).
+The browser first opened with an SQL box and the names of thirty tables. That showed how tt-pilot stores a flight, and a reader could not find the result in it. A second version explained every number in a sentence, and the sentences hid the numbers. Now the first page is a table of a few measures and the charts, with the names that the SQL has, and the other tables are a view of their own. The summary comes from [one function](../src/tt_pilot/database.py), which `show` prints too, and its first numbers are the view [`facts`](../src/tt_pilot/sql/summary.sql).

@@ -23,8 +23,11 @@ To try a change on a workload, install the checkout with `uv tool install --pyth
 - The page asks what `tt-pilot query` can ask. Put a new measurement into SQL, and never compute it in the script.
 - The address holds the flight, the SQL and the row.
 - Show an unknown value as unknown, and a shortened number with every digit in the panel of its row.
-- Text from a flight goes through `h()`, which cannot create markup.
+- Name things as the SQL does, and add no sentences. Use the tables of Tabulator and the charts of Plotly as they come.
+- Text from a flight becomes a text node, so it cannot create markup. Tabulator needs a `formatter` for that.
 - Look at a wide and a narrow window, in light and dark, with a long command and with a flight without records.
+
+[web/vendor](src/tt_pilot/web/vendor) has the unmodified files of `plotly.js-basic-dist-min` 4.4.0 and `tabulator-tables` 6.7.1 from npm, without the links to source maps.
 
 To update Perfetto, replace [perfetto-ui.zip](src/tt_pilot/web/perfetto-ui.zip) with the unmodified [release archive](https://github.com/google/perfetto/releases) and update the [license](src/tt_pilot/web/perfetto-LICENSE) from the same tag. For v60.0 the SHA-256 is `394469790515812bf18f7aab2fa155dff529336e812a498d43257e13e9ed7469`. Keep the content security policy, because the upstream build loads analytics.
 

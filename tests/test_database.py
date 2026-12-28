@@ -881,15 +881,15 @@ def test_the_summary_tells_the_busiest_trace_first(
     workload(process, *(step(n, n * 10_000, 3000, 1000) for n in (1, 2, 3)))
     found = summary(collect(process))
     (replay, *_) = found["facts"]
-    assert (replay["fact"], replay["ms"], replay["read_more"]) == ("One replay", 0.004, "traces")
-    assert "3 replays" in replay["context"]
-    assert "starts every 0.01 ms" in replay["context"]
+    assert replay == {
+        "measure": "replay", "of": "trace 0, chip 0", "n": 3, "median_ms": 0.004, "max_ms": 0.0041, "see": "traces",
+    }  # fmt: skip
     assert [(row["what"], row["us"]) for row in found["where a replay goes"]] == [
         ("Op1", 3.0),
         ("Op2", 1.1),
     ]
     assert main(["show"]) == 0
-    assert "One replay" in capsys.readouterr().out
+    assert "trace 0, chip 0" in capsys.readouterr().out
     empty = Flight.create(["nothing"])
     empty.finish(0)
     assert "facts" not in summary(empty)

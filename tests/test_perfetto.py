@@ -452,14 +452,15 @@ def test_serves_flights_and_nothing_else(served: Connection) -> None:
     assert (about["title"], about["recorded"], about["started_ns"]) == ("test", True, 0)
     for page in ("/", "/1", "/all", "/1/timeline"):
         assert b"<title>" in get(page)
-    assert b"aside" in get("/static/style.css")
+    for file in ("style.css", "app.js", "vendor/plotly-basic.min.js", "vendor/tabulator.min.js"):
+        assert get(f"/static/{file}")
 
     # The page asks what the command line asks, and a question that somebody typed stays.
     result = get("/api/1/query?sql=replays&keep=1")
     assert len(result["rows"]) == 4
     assert result["meanings"][result["columns"].index("next_queued_ns")]
     get("/api/1/query?sql=health")
-    assert get("/api/1/summary")["facts"][0]["fact"] == "First token"
+    assert get("/api/1/summary")["facts"][0]["measure"] == "first token"
     assert [row[0] for row in get("/api/1/query?sql=SELECT sql FROM queries")["rows"]] == [
         "replays"
     ]

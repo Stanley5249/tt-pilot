@@ -265,10 +265,6 @@ def _show(args: argparse.Namespace, flight: Flight | None = None) -> int:
         print("Its device records expired. The rest stays.")
     if flight.state == "hung":
         print(f"\nwhere it hung\n{flight.hang}")
-    if facts := questions.pop("facts", []):
-        print()
-    for fact in facts:
-        print(f"{fact['fact']:<28}{fact['ms']:>10.3f} ms  {fact['context']}")
     for title, rows in questions.items():
         print(f"\n{title}")
         _table(rows, args)
@@ -341,6 +337,15 @@ def _stop(args: argparse.Namespace) -> int:
         raise LookupError(f"flight {Path(now).name} has the card. Name it to stop it")
     else:
         warm.stop()
+    return 0
+
+
+def _reset(args: argparse.Namespace) -> int:
+    flight = _new_flight(args, 0)
+    with _in_turn(flight):
+        warm.stop()
+        warm.reset()
+        flight.exit_code = 0
     return 0
 
 
@@ -428,6 +433,7 @@ Follow
   logs [N]            what it printed
   wait N              wait for its end, and exit with its exit code
   stop N              interrupt it, or take it out of the queue; without N, close the warm card
+  reset               reset a hung card, but not under the job of someone else
 
 Investigate
   query N [SQL]       ask one flight, or `all` of them; without SQL, list the questions
@@ -445,7 +451,6 @@ RUN = """Run a command when its turn on the card comes.
   tt-pilot run python bench.py       in a new process, like every command that is not a .py file
   tt-pilot run -d ./train job.toml   in the background; prints a number for logs, wait and stop
   tt-pilot run --record 1 vllm serve MODEL     record what the chips do
-  tt-pilot run tt-smi -r             reset the card, but not under the job of someone else
 
 The command finds a folder in $TT_PILOT_FLIGHT. What it writes to tables/NAME.parquet, .jsonl or .csv there becomes the
 table NAME of the flight. The card is its until it ends, so in a script with several steps, put `tt-pilot run` before each
@@ -628,6 +633,9 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915
         "Interrupt a flight so that it can close the card, or take it out of the queue. A second `stop` sends SIGTERM to the command.\nWithout a flight, close the warm card.",
     )
     sub.add_argument("flight", nargs="?", metavar="N", help="number or latest")
+    command(
+        "reset", _reset, "Reset the card when its turn comes, and check that all chips answer."
+    ).set_defaults(argv=[], note="", detach=False)
     sub = command(
         "note", _note, "Write down what you found. `ls`, `show` and the browser show it.", one
     )

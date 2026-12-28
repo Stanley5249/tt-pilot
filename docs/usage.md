@@ -12,7 +12,7 @@ tt-pilot run -d ./train job.toml    # prints a number, such as 184, and outlives
 tt-pilot logs 184 -f                # what it prints
 tt-pilot wait 184                   # exits with its exit code
 tt-pilot stop 184                   # interrupts it, or takes it out of the queue
-tt-pilot run tt-smi -r              # resets the card between two flights
+tt-pilot reset                      # resets a hung card between two flights
 ```
 
 In a script with several steps, put `tt-pilot run` before each step, so that others can run in between. A script that runs as one flight keeps the card until it ends, and `tt-pilot` commands inside it share that turn.
@@ -36,14 +36,17 @@ tt-pilot note 184 "reads wait for DRAM bank 3"
 tt-pilot serve 184                  # the same in a browser, until Ctrl-C
 ```
 
-`show` and the first page of the browser have the same summary: how long a token or a replay takes, the longest wait, where the time goes, what each variant changed, and what failed. Behind it, the browser has these views:
+`show` and the first page of the browser have the same summary: how long a token or a replay takes, the longest wait, where the time goes, what each variant changed, and why the flight failed. The browser has more views:
 
-- **Output** is what the command printed.
-- **Data** lists the questions that the flight can answer, and takes SQL. Choose a row to read every value with its meaning, and to go on to other tables with the same replay, request or time. The arrow keys go through the rows.
-- **Compare** shows what changed since another recorded flight.
-- **Timeline** opens [Perfetto](perfetto.md).
+- `output` is what the command printed.
+- `data` lists the tables of the flight and takes SQL. Choose a row to read every digit, and to go on to other tables with the same replay, request or time. The arrow keys go through the rows. The mouse over a column shows its meaning.
+- `compare` shows what changed since another recorded flight.
+- `details` has the directory, the commit and the environment.
+- `timeline` opens [Perfetto](perfetto.md).
 
-The address holds the view and the question, so Back and bookmarks work.
+In a chart of variants, a point is the mean and its bar goes from the fastest to the slowest run.
+
+The address holds the view and the SQL, so Back and bookmarks work.
 
 A flight remembers the questions that people and agents asked it, with the start of each answer. `show`, the browser and `tt-pilot query N queries` list them, so the next reader can follow the investigation.
 

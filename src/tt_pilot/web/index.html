@@ -6,31 +6,21 @@
     <title>tt-pilot</title>
     <link
       rel="icon"
-      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M1 9h3l2-6 4 11 2-5h3' fill='none' stroke='%237c68fa' stroke-width='2'/></svg>"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M1 9h3l2-6 4 11 2-5h3' fill='none' stroke='%23888' stroke-width='2'/></svg>"
+    />
+    <link rel="stylesheet" href="/static/vendor/tabulator_simple.min.css" />
+    <link
+      rel="stylesheet"
+      href="/static/vendor/tabulator_midnight.min.css"
+      media="(prefers-color-scheme: dark)"
     />
     <link rel="stylesheet" href="/static/style.css" />
+    <script defer src="/static/vendor/tabulator.min.js"></script>
+    <script defer src="/static/vendor/plotly-basic.min.js"></script>
     <script type="module" src="/static/app.js"></script>
   </head>
   <body>
-    <aside aria-label="Flights">
-      <header>
-        <div class="row">
-          <h1><a href="/">tt-pilot</a></h1>
-          <a class="push" href="/all">All flights</a>
-        </div>
-        <div class="card" id="card"></div>
-        <div class="row">
-          <input
-            id="search"
-            type="search"
-            placeholder="Search flights"
-            aria-label="Search flights"
-          />
-          <select id="project" aria-label="Project"></select>
-        </div>
-      </header>
-      <nav id="flights"></nav>
-    </aside>
-    <main tabindex="-1"></main>
+    <aside aria-label="Flights"></aside>
+    <main></main>
   </body>
 </html>

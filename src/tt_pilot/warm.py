@@ -172,6 +172,7 @@ def reset() -> None:
     for command in (["tt-smi", "-r"], *[["tt-smi", "-ls"]] * 5):
         done = subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603
         if done.returncode == 0:
+            (run_folder() / "open").unlink(missing_ok=True)
             return
         time.sleep(3)
     raise LookupError(
@@ -218,7 +219,6 @@ def worker(level: int) -> tuple[socket.socket, str]:
         reason = "the last worker did not close the card"
         say(f"{reason}, so reset it")
         reset()
-        (folder / "open").unlink()
     spool = Path(tempfile.mkdtemp(prefix="tt-pilot-worker-", dir="/dev/shm"))
     with (folder / "log").open("a") as log:
         child = subprocess.Popen(  # noqa: S603

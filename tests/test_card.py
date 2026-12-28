@@ -357,3 +357,22 @@ def test_status_survives_a_ticket_without_a_folder():
     assert card.waiting() == [7]
     assert card.status() == []
     os.close(ticket)
+
+
+def test_a_failed_flight_says_why(desk: Desk):
+    code = "import sys; print('RuntimeError: no memory'); print('bye'); sys.exit(3)"
+    desk.pilot("run", sys.executable, "-c", code).join()
+    assert Flight.find().result == "RuntimeError: no memory"
+
+
+def test_a_reset_asks_the_chips_and_not_tt_smi(desk: Desk, monkeypatch: pytest.MonkeyPatch):
+    program = desk.log.with_name("tt-smi")
+    program.write_text(f'#!/bin/sh\necho "$1" >> {desk.log}\n[ "$1" = -ls ]\n')
+    program.chmod(0o700)
+    monkeypatch.setenv("PATH", str(program.parent), prepend=os.pathsep)
+    left_open = card.run_folder() / "open"
+    left_open.touch()
+    desk.pilot("reset").join()
+    assert (Flight.find().command, Flight.find().state) == (["reset"], "done")
+    assert desk.log.read_text().split() == ["-r", "-ls"]
+    assert not left_open.exists()

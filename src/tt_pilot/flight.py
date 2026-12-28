@@ -100,6 +100,21 @@ def caller() -> str:
     return "Codex" if os.environ.get("CODEX_THREAD_ID") else ""
 
 
+def reason(log: Path) -> str:
+    """The line of a log that says why a run failed."""
+    lines = [x.strip() for x in log.read_text(errors="replace").splitlines() if x.strip()]
+    for i, line in enumerate(lines):
+        if "error:" in line:  # of the compiler
+            return line[:300]
+        if "| critical |" in line:  # of TTNN, before a hang can hide the exception
+            return line.split("|")[-1].strip()[:300]
+        if line == "info:" and lines[i + 1 :]:  # of TT_FATAL
+            return lines[i + 1][:300]
+    ours = ("tt-pilot:", "Timeout (")
+    found = [x for x in lines if ("Error" in x or x.startswith(ours)) and " of cleanup, " not in x]
+    return (found or lines or ["no output"])[-1][:300]
+
+
 @dataclass
 class Flight:
     """One flight. Every field but ``path`` is in its flight.json."""
@@ -242,6 +257,8 @@ class Flight:
     def finish(self, code: int) -> None:
         """Publish the end, after all files are complete."""
         self.ended_ns, self.exit_code = time.monotonic_ns(), code
+        if self.state == "failed" and not self.result and self.output.exists():
+            self.result = reason(self.output)
         with locked(self.path):
             self.save()
 

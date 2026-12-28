@@ -241,9 +241,10 @@ INSERT INTO columns (name, meaning) VALUES
   ('risc', 'Processor of the core.'),
   ('place', 'File and line in the source of the kernel, and the function that waits there.'),
   ('line', 'Text of that line.'),
-  ('fact', 'What the time is, for a reader who opens the flight for the first time.'),
-  ('context', 'What the number covers and what to compare it with.'),
-  ('read_more', 'The table with the rest.'),
+  ('measure', 'What was measured.'),
+  ('of', 'The part of the flight that it was measured on.'),
+  ('n', 'How many measurements there are.'),
+  ('see', 'The table with the rest.'),
   ('detail', 'More about the row, as JSON.'),
   -- Startup
   ('until', 'What ends the window: the command, the warmup, the first replay or the end.'),
