@@ -270,6 +270,8 @@ def _diff(args: argparse.Namespace) -> int:
 
 def _record(args: argparse.Namespace) -> int:
     if args.attach:
+        if args.command:
+            raise LookupError("choose either --attach or a command")
         return _attach(args.attach, args)
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
@@ -314,6 +316,8 @@ def _attach(folder: Path, args: argparse.Namespace) -> int:
         recording.save()
     else:
         (recording.path / "spool").symlink_to(spool)
+    turn.interruptible()
+    detach.announce(recording)
     attach(recording, spool)
     _report(recording)
     return 0
@@ -767,4 +771,5 @@ def _dispatch(args: argparse.Namespace) -> int:
     except (LookupError, EditError, OSError, duckdb.Error, sqlite3.Error) as error:
         journal.failure(error)
         print(f"tt-pilot: {error}", file=sys.stderr)
+        detach.refused(error)
         return 2

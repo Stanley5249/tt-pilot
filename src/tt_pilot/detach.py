@@ -13,7 +13,7 @@ from tt_pilot.client import HELD
 from tt_pilot.recording import Recording
 
 ANSWER = "TT_PILOT_DETACHED"
-"""Where the service writes the number of its flight."""
+"""Where the service writes the flight number or the reason it could not start."""
 OUTPUT = "output.log"
 START_SECONDS = 20
 
@@ -45,9 +45,12 @@ def submit(argv: list[str]) -> str:
         if time.monotonic() > end:
             raise LookupError(f"the service did not start, see {log}")
         time.sleep(0.05)
-    number = answer.read_text()
+    reply = answer.read_text()
     answer.unlink()
-    return number
+    if reply.startswith("error: "):
+        log.unlink(missing_ok=True)
+        raise LookupError(reply.removeprefix("error: "))
+    return reply
 
 
 def detached() -> bool:
@@ -65,6 +68,16 @@ def announce(flight: Recording) -> None:
         os.dup2(log.fileno(), 2)
     with contextlib.suppress(FileNotFoundError):
         answer.with_suffix(".log").unlink()
+    _reply(answer, flight.path.name)
+
+
+def refused(error: Exception) -> None:
+    """Wake the submitter if setup failed before announce took over the log."""
+    if name := os.environ.pop(ANSWER, ""):
+        _reply(Path(name), f"error: {error}")
+
+
+def _reply(answer: Path, message: str) -> None:
     temporary = answer.with_suffix(".tmp")
-    temporary.write_text(flight.path.name, newline="\n")
+    temporary.write_text(message, newline="\n")
     temporary.replace(answer)

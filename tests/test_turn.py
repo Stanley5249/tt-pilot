@@ -12,6 +12,7 @@ from multiprocessing.process import BaseProcess
 from pathlib import Path
 
 import pytest
+from conftest import Process
 
 from tt_pilot import client, turn
 from tt_pilot.cli import main
@@ -273,16 +274,17 @@ def test_a_script_in_a_turn_can_use_tt_pilot(desk: Desk):
     assert desk.lines() == ["a began", "a ended"]
 
 
-def systemd() -> bool:
-    return bool(shutil.which("systemd-run")) and Path(f"/run/user/{os.getuid()}/systemd").exists()
+@pytest.fixture
+def service(monkeypatch: pytest.MonkeyPatch):
+    if not shutil.which("systemd-run") or not Path(f"/run/user/{os.getuid()}/systemd").exists():
+        pytest.skip("needs a systemd user session")
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{os.getuid()}/bus")
 
 
-@pytest.mark.usefixtures("no_card")
-@pytest.mark.skipif(not systemd(), reason="needs a systemd user session")
+@pytest.mark.usefixtures("no_card", "service")
 def test_detached_flight_outlives_its_shell(
     monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ):
-    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{os.getuid()}/bus")
     code = "import os; print('from', os.environ['MARK'], flush=True); raise SystemExit(5)"
     monkeypatch.setenv("MARK", "me")
     assert main(["run", "-d", sys.executable, "-c", code]) == 0
@@ -290,3 +292,19 @@ def test_detached_flight_outlives_its_shell(
     assert main(["wait", number]) == 5
     assert main(["log", number]) == 0
     assert "from me\n" in capfd.readouterr().out
+
+
+@pytest.mark.usefixtures("no_card", "service")
+def test_detached_setup_error_reaches_the_shell(capfd: pytest.CaptureFixture[str]):
+    assert main(["run", "-d", "no-such-command-for-tt-pilot"]) == 2
+    assert "no command no-such-command-for-tt-pilot" in capfd.readouterr().err
+
+
+@pytest.mark.usefixtures("no_card", "service")
+def test_detached_attach_announces_its_flight(process: Process, capfd: pytest.CaptureFixture[str]):
+    spool = process.path.parent
+    process.path.rename(spool / "999999999")
+    assert main(["record", "-d", "--attach", str(spool)]) == 0
+    number = capfd.readouterr().out.strip()
+    assert number == Recording.find().path.name
+    until(lambda: Recording.find(number).status == "ended")

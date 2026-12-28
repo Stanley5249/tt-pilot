@@ -533,6 +533,8 @@ def test_attach_refuses_a_running_collector(
     (recording.path / "spool").symlink_to(process.path.parent)
     assert main(["record", "--attach", str(recording.path)]) != 0
     assert "running" in capsys.readouterr().err
+    assert main(["record", "--attach", str(recording.path), "--", "true"]) == 2
+    assert "either --attach or a command" in capsys.readouterr().err
 
 
 def test_record_leaves_a_live_writers_files(
