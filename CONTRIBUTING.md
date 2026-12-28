@@ -13,7 +13,7 @@ pixi run env PYTHONPATH="$TT_PILOT/src:$TT_PILOT/.venv/lib/python3.12/site-packa
     python -m pytest -c "$TT_PILOT/pyproject.toml" "$TT_PILOT/tests/test_runner.py"
 ```
 
-To try a change on a workload, install the checkout with `uv tool install --python 3.12 --editable .`. The `tt-pilot` command then always runs its files.
+To try a change from a separate worktree, run `uv sync` there. From the workload's directory, use `pixi run "$TT_PILOT/.venv/bin/tt-pilot" run python bench.py` with `TT_PILOT` set to the worktree's absolute path. This keeps the workload's Python and leaves the shared installation alone.
 
 ## Change the web interface
 

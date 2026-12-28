@@ -1,10 +1,10 @@
 # Using tt-pilot
 
-`tt-pilot COMMAND --help` explains the options. N is the number of a flight, the folder of a copied one, or `latest`, your own newest flight.
+`tt-pilot COMMAND --help` explains the options. N is the number of a flight, the folder of a copied one, or `latest`. It looks in your agent session first, then this repository, then the whole account. Use the flight number to stop a job.
 
 ## Share the card
 
-Commands that open the card queue in the order of submission. Reading flights needs no turn.
+Jobs take turns on the card in submission order. Reading flights needs no turn.
 
 ```sh
 tt-pilot status                     # who has the card, and who waits
