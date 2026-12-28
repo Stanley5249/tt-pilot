@@ -3,7 +3,7 @@
 from conftest import Op, Process, ask, collect, rows, workload
 from test_database import step
 
-from tt_pilot.database import open_flight
+from tt_pilot.database import open_flights
 
 MS = 1_000_000
 # fmt: off
@@ -35,7 +35,7 @@ def test_a_slipped_firmware_block_gives_no_values(process: Process) -> None:
     process.source(0, "firmware", FIRMWARE, 100 * MS)
     process.read_block(0, 20 * MS, [*SLIPPED[1:], SLIPPED[0]])
     process.read_block(0, 120 * MS, SLIPPED)
-    db = open_flight(collect(process))
+    db = open_flights([collect(process)])
     assert rows(
         db, "SELECT marker_at, aiclk_mhz, power_w, asic_c, core_mv FROM firmware ORDER BY before_ns"
     ) == [(0, 500, 11, 42.0625, 720), (1, None, None, None, None)]
@@ -43,7 +43,9 @@ def test_a_slipped_firmware_block_gives_no_values(process: Process) -> None:
     assert rows(db, "SELECT raw['ASIC_TEMPERATURE'] / 16 FROM firmware WHERE marker_at = 1") == [
         (45.0,)
     ]
-    assert rows(db, "SELECT readings, bad_readings, peak_w FROM conditions") == [(2, 1, 11)]
+    assert rows(db, "SELECT count(*), count(*) - count(power_w), max(power_w) FROM firmware") == [
+        (2, 1, 11)
+    ]
 
 
 def test_counters_wrap_once_but_never_guess(process: Process) -> None:
@@ -63,42 +65,13 @@ def test_counters_wrap_once_but_never_guess(process: Process) -> None:
     ]
 
 
-def test_traffic_counts_whole_replays_and_intervals(process: Process) -> None:
-    workload(process, *(step(n, n * 10 * MS, 5 * MS) for n in range(1, 12)))
-    for bank in (0, 1):
-        process.source(bank, "dram", ("read",), 20 * MS, noc=0, channel=0, bank=bank)
-        for at in range(0, 141, 20):
-            process.read_block(bank, at * MS, [at * 1000 * (bank + 1)])
-    # 32 and 64 bytes a microsecond, in steps of 10 ms
-    assert ask(
-        process,
-        "SELECT chip, direction, gb_per_s, mb_per_replay, busiest, unevenness, covered_ms, gaps FROM traffic",
-    ) == [(0, "read", 0.096, 0.96, 1, 1.333, 80, 0)]
-
-
-def test_health_names_slipped_blocks_and_late_reads(process: Process) -> None:
-    workload(process, step(1, 10 * MS, 500))
-    process.source(0, "firmware", FIRMWARE, 100 * MS)
-    process.read_block(0, 20 * MS, SLIPPED)
-    process.define(kind="reading", opening=0, chip=0, group="eth", period_ns=100 * MS)
-    process.source(1, "eth", ("sent",), 100 * MS, channel=8, queue=0)
-    for at in (0, 100, 600):
-        process.read_block(1, at * MS, [at])
-    assert ask(
-        process,
-        """SELECT "check", value, grade FROM health
-        WHERE "check" LIKE '%slipped%' OR "check" LIKE '%late_reads%' ORDER BY ALL""",
-    ) == [("chip0_late_reads_pct", 50, "note"), ("chip0_slipped_blocks", 1, "bad")]
-
-
 def test_a_recording_without_readings_still_opens(process: Process) -> None:
     workload(process, step(1, 10_000, 500))
     flight = collect(process)
     for file in flight.files("readings"):
         file.unlink()
-    db = open_flight(flight)
-    assert rows(db, "SELECT count(*) FROM traffic") == [(0,)]
-    assert rows(db, "SELECT readings FROM conditions") == [(0,)]
+    db = open_flights([flight])
+    assert rows(db, "SELECT count(*) FROM flows") == rows(db, "SELECT count(*) FROM firmware")
 
 
 def test_the_timeline_shows_what_nobody_read(process: Process) -> None:
@@ -114,42 +87,23 @@ def test_the_timeline_shows_what_nobody_read(process: Process) -> None:
         process.source(bank, "dram", ("read",), 20 * MS, noc=0, channel=0, bank=bank)
         for n, value in enumerate(values):
             process.read_block(bank, n * 20 * MS, [value])
-    process.event("scheduler.schedule", 40 * MS, 41 * MS, (2, 1, 500_000, 1))
-    db = open_flight(collect(process))
+    db = open_flights([collect(process)])
     assert rows(
         db,
         "SELECT counter, start_ns, end_ns, value, clock_error_ns FROM counters WHERE counter NOT LIKE '%memory' AND counter NOT LIKE '%cpu' AND counter NOT LIKE '%clock' ORDER BY ALL",
     ) == [
         ("chip 0 dram read", 50, 20 * MS + 50, 0.0032, 100),
         ("chip 0 dram read", 20 * MS + 50, 40 * MS + 50, None, 100),
-        ("engine 4242 kv cache", 41 * MS, 41 * MS, 50.0, 0),
-        ("engine 4242 running", 41 * MS, 41 * MS, 2.0, 0),
-        ("engine 4242 waiting", 41 * MS, 41 * MS, 1.0, 0),
     ]
     assert rows(
         db,
-        """SELECT chip, reason, start_ns, if(end_ns = (SELECT ended_ns FROM flight), 'end', end_ns::VARCHAR), clock_error_ns
+        """SELECT chip, reason, start_ns, if(end_ns = (SELECT ended_ns FROM flights), 'end', end_ns::VARCHAR), clock_error_ns
         FROM unread ORDER BY ALL""",
     ) == [
         (0, "first op records missing", 0, str(10 * MS), 1),
-        (0, "no rate of dram read", 20 * MS + 50, str(40 * MS + 50), 100),
         (0, "op records skipped", 10 * MS + 500, str(30 * MS), 1),
         (1, "chip stopped answering", 5 * MS, "end", 0),
     ]
-    assert rows(
-        db,
-        "SELECT owner, track, clock_error_ns FROM timeline WHERE name LIKE 'A%' AND owner LIKE 'chip%' ORDER BY start_ns",
-    ) == [
-        ("chip 0", "ops", 1),
-        ("chip 0", "ops", 1),
-        ("chip 0", "ops", None),
-    ]
-    assert rows(
-        db, "SELECT detail->>'engine_step' FROM timeline WHERE name = 'scheduler.schedule'"
-    ) == [("0",)]
-    shown = rows(db, f"SELECT kind, name FROM perfetto(0, {50 * MS})")
-    assert ("value", "dram read") in shown
-    assert shown.count(("slice", "chip stopped answering")) == 1
 
 
 def test_wrap_limit_includes_read_uncertainty(process: Process) -> None:
@@ -158,15 +112,3 @@ def test_wrap_limit_includes_read_uncertainty(process: Process) -> None:
     process.read_block(0, 0, [1])
     process.read_block(0, 4_000 * MS - 100, [2])
     assert ask(process, "SELECT bytes FROM flows") == [(None,)]
-
-
-def test_traffic_with_unknown_interval_does_not_report_partial_rates(process: Process) -> None:
-    workload(process)
-    for bank in (0, 1):
-        process.source(bank, "dram", ("read",), 2_000 * MS, noc=0, channel=0, bank=bank)
-        for at in [10, 110, 4110] if bank == 0 else [10, 2010, 4110]:
-            process.read_block(bank, at * MS, [at * 1000])
-    assert ask(
-        process,
-        "SELECT gb_per_s, busiest_gb_per_s, busiest, unevenness, gaps FROM traffic",
-    ) == [(None, None, None, None, 1)]

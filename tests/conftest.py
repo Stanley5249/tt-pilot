@@ -13,8 +13,8 @@ from duckdb import DuckDBPyConnection as Connection
 
 from tt_pilot import card
 from tt_pilot.collect import DATA_OFFSET, HEADER, Collector
-from tt_pilot.database import open_flight
-from tt_pilot.flight import FLIGHT, Flight
+from tt_pilot.database import open_flights
+from tt_pilot.flight import FLIGHT, TURN, Flight
 
 PID = 4242
 CHIP = "opening:1 chip:1"
@@ -199,7 +199,14 @@ def own_folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pwd, "getpwuid", account(tmp_path))
     monkeypatch.setattr(card, "DRIVER", tmp_path / "cards")
     monkeypatch.setattr("tt_pilot.collect.READ_SECONDS", 0)
-    for name in (FLIGHT, "TT_PILOT_REPORT", "CLAUDECODE", "CODEX_THREAD_ID"):
+    for name in (
+        FLIGHT,
+        TURN,
+        "TT_PILOT_REPORT",
+        "CLAUDECODE",
+        "CLAUDE_CODE_SESSION_ID",
+        "CODEX_THREAD_ID",
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -240,7 +247,7 @@ def empty_process(tmp_path: Path, folder: Path | None = None) -> Process:
 
 def new_flight(disk_mb: int = 0) -> Flight:
     """Begin a flight at host time 0, as the rows of a test do."""
-    flight = Flight.create(["test"], level=2, disk_mb=disk_mb)
+    flight = Flight.create(["test"], record="waits", disk_mb=disk_mb)
     flight.started_ns = 0
     flight.save()
     return flight
@@ -266,7 +273,7 @@ def workload(process: Process, *steps: Sequence[Op]) -> None:
 
 def ask(process: Process, query: str) -> list[tuple[object, ...]]:
     """Finish the recording and answer one query."""
-    db = open_flight(collect(process))
+    db = open_flights([collect(process)])
     try:
         return rows(db, query)
     finally:

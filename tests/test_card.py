@@ -221,10 +221,10 @@ while time.monotonic() < end:
 """
 
 
-@pytest.mark.parametrize("level", ["0", "1"])
-def test_only_a_second_stop_ends_a_command_that_ignores_the_first(desk: Desk, level: str):
+@pytest.mark.parametrize("record", ["off", "ops"])
+def test_only_a_second_stop_ends_a_command_that_ignores_the_first(desk: Desk, record: str):
     code = [sys.executable, "-c", STUBBORN, str(desk.cards), str(desk.log)]
-    running = desk.pilot("run", "--record", level, *code)
+    running = desk.pilot("run", "--record", record, *code)
     until(lambda: desk.lines() == ["began"])
     pilot = Flight.find().process
     assert pilot
@@ -276,6 +276,9 @@ def test_a_script_in_a_turn_can_use_tt_pilot(desk: Desk):
     outer = ["env", f"PYTHONPATH={path}", sys.executable, "-c", inner, *desk.job("a", 0)]
     assert end(desk.pilot("run", *outer)) == 0
     assert desk.lines() == ["a began", "a ended"]
+    # The inner command is a flight of its own, which shares the turn of the outer one.
+    assert (Flight.find("2").parent, Flight.find("2").state) == (1, "done")
+    assert Flight.find("latest").number == 1
 
 
 @pytest.fixture
@@ -333,7 +336,12 @@ def test_an_error_during_the_turn_ends_the_flight_and_frees_the_card():
 
     def fail() -> None:
         with card.turn(flight):
-            assert os.environ["TT_PILOT_FLIGHT"] == card.holder() == str(flight.path)
+            assert (
+                os.environ["TT_PILOT_TURN"]
+                == os.environ["TT_PILOT_FLIGHT"]
+                == card.holder()
+                == str(flight.path)
+            )
             raise ValueError("why")
 
     with pytest.raises(ValueError, match="why"):
@@ -384,4 +392,4 @@ def test_nobody_knows_how_long_a_lost_flight_ran(capsys: pytest.CaptureFixture[s
     flight.process = None
     flight.save()
     assert main(["show"]) == 0
-    assert capsys.readouterr().out.startswith("flight 1  lost\n")
+    assert capsys.readouterr().out.startswith("flight     1\nstate      lost\n")

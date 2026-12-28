@@ -1,35 +1,38 @@
-"""Time edits of a source tree against the unchanged code, on the same warm worker.
+"""Time edits of a source tree against the unchanged code, and compare any flights with each other.
 
-The benchmark is any script that appends JSON lines to the file that $TT_PILOT_REPORT names:
+A trial of a comparison is an ordinary flight with a ``variant``, so everything that works on a flight works on a trial, and
+a comparison of edits is a comparison of flights. The benchmark can be any script. When it appends JSON lines to the file that
+$TT_PILOT_REPORT names, they are the table ``report``:
 
     {"name": "4 users", "ms": [31.2, 31.4, ...], "output": [...]}
 
 `ms` has the time of every step. All variants must take the same steps on the same inputs. `output` is what the steps
 computed, such as tokens, and the result says whether a variant computed the same. `name` tells several lines apart.
-
-A comparison is a flight like any other. It adds the tables `variants`, `trials` and `steps`, and the views `changes` and
-`program_changes` compare them. Nothing is trimmed or left out on the way there.
 """
 
 import json
 import math
 import os
+import re
 import shutil
 import statistics
 import subprocess
-import time
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from tt_pilot import database, warm
+from tt_pilot import card, warm
 from tt_pilot.card import LATE, say
 from tt_pilot.collect import Collector
+from tt_pilot.database import SOURCES, open_flights
 from tt_pilot.flight import Flight, reason
 
 REPORT = "TT_PILOT_REPORT"
+BASE = "base"
+PARTS = ("label", "outputs", "scope")  # the columns of trace_ops that can tell ops apart
 # A variant that takes much longer than the base hangs. It may compile every kernel and load the weights again.
 FIRST_LIMIT, SPARE, FACTOR = 600.0, 45.0, 3.0
+SQL = SOURCES.joinpath("compare.sql").read_text()
 
 
 def pythonpath(root: Path) -> str:
@@ -45,14 +48,18 @@ class Variant:
     edits: tuple[str, ...] = ()
 
 
-def grid(edit: str, values: list[str]) -> list[Variant]:
-    """One variant per value, which takes the place of `{}` in the edit."""
-    if not values:
-        raise LookupError("--grid needs at least one value after the edit")
-    if "{}" not in edit:
-        raise LookupError(f"{edit!r} has no {{}} for the values")
-    new = edit.partition("=>")[2]
-    return [Variant(new.replace("{}", v), (edit.replace("{}", v),)) for v in values]
+def named(groups: list[list[str]]) -> list[Variant]:
+    """Name each variant after what its edits put in, because that is what tells the variants apart."""
+    found: dict[str, Variant] = {}
+    for edits in groups:
+        texts = [edit.partition("=>")[2].strip() or Path(edit).stem or "deleted" for edit in edits]
+        text = short = re.sub(r"\s+", " ", ", ".join(texts))[:60]
+        number = 1
+        while short in {*found, BASE}:
+            number += 1
+            short = f"{text} ({number})"
+        found[short] = Variant(short, tuple(edits))
+    return list(found.values())
 
 
 def make(variant: Variant, base: Path, target: Path) -> str:
@@ -120,26 +127,21 @@ def _replace(edit: str, target: Path) -> None:
     files[0].write_text(text.replace(old, new), newline="\n")
 
 
-# -- one comparison ----------------------------------------------------------------------------
+# -- trials ------------------------------------------------------------------------------------
 
 
-def report(flight: Flight, trial: int = 0) -> dict[str, str]:
+def report(flight: Flight) -> dict[str, str]:
     """Return the variable that tells a benchmark where its measurements go."""
-    folder = flight.tables / "report"
-    folder.mkdir(exist_ok=True)
-    return {REPORT: str(folder / f"{trial}.jsonl")}
+    return {REPORT: str(flight.tables / "report.jsonl")}
 
 
 def prepare(flight: Flight, root: Path, variants: list[Variant]) -> None:
     """Copy the sources of every variant into the flight, so that later edits of the checkout cannot reach a run."""
     if not (root / "src").is_dir():
         raise LookupError(f"no source directory at {root / 'src'}")
-    names = ["base", *(v.name for v in variants)]
-    if not all(names) or len(set(names)) < len(names):
-        raise LookupError(f"every variant needs a name of its own, and not base: {names[1:]}")
     sources = flight.path / "sources"
     base = snapshot(root, sources / "0")
-    lines: list[dict[str, Any]] = [{"variant": "base", "edits": [], "diff": ""}]
+    lines: list[dict[str, Any]] = [{"variant": BASE, "edits": [], "diff": ""}]
     for number, variant in enumerate(variants, 1):
         diff = make(variant, base, sources / str(number))
         lines.append({"variant": variant.name, "edits": variant.edits, "diff": diff})
@@ -176,127 +178,106 @@ def steps_of(file: Path) -> dict[str, list[float]]:
     return cases
 
 
-def go(collector: Collector, argv: list[str], rounds: int, limit: float | None) -> bool:
+def go(parent: Flight, argv: list[str], rounds: int, limit: float | None) -> bool:
     """Run every variant ``rounds`` times, between runs of the base. Return whether all of them worked."""
-    flight = collector.flight
-    lines = (flight.tables / "variants.jsonl").read_text().splitlines()
+    lines = (parent.tables / "variants.jsonl").read_text().splitlines()
     names = [json.loads(line)["variant"] for line in lines]
-    (flight.path / "trials").mkdir()
     ran = dict.fromkeys(names, 0)
     failed: set[str] = set()
     wanted: dict[str, int] = {}  # steps of each case of the base
-    begin = time.monotonic()
 
-    def run(name: str) -> None:
-        trial = sum(ran.values()) + 1
-        warmup, number = trial == 1, ran[name]
-        ran[name] += 1
-        source = flight.path / "sources" / str(names.index(name))
-        env = {"PYTHONPATH": pythonpath(source), warm.VARIANT: name, warm.ROUND: str(number)}
-        start_ns = time.monotonic_ns()
-        done, cases, error = _trial(collector, argv, trial, env, limit or FIRST_LIMIT)
-        steps = {case: len(times) for case, times in cases.items()}
-        if name == "base" and not wanted:
-            wanted.update(steps)
-        elif steps != wanted and not warmup:
-            error = error or f"reported the steps {steps} and not {wanted} as the base"
-        if error:
-            failed.add(name)
-        line = {"trial": trial, "variant": name, "round": number, "warmup": warmup}
-        line |= {"start_ns": start_ns, "end_ns": time.monotonic_ns(), "error": error} | asdict(done)
-        with (flight.tables / "trials.jsonl").open("a", newline="\n") as file:
-            file.write(json.dumps(line) + "\n")
-        times = ", ".join(
-            f"{case} {statistics.fmean(ms):.3f} ms".strip() for case, ms in cases.items()
+    def run(name: str) -> float:
+        trial = Flight.create(
+            argv, parent=parent.number, variant=name, round=ran[name], record=parent.record
         )
-        what = "warmup" if warmup else f"round {number + (name != 'base')}"
-        say(f"{time.monotonic() - begin:4.0f} s  {name} {what}: {error or times}")
+        ran[name] += 1
+        source = parent.path / "sources" / str(names.index(name))
+        env = {"PYTHONPATH": pythonpath(source)} | report(trial)
+        with card.turn(trial), Collector(trial) as collector:
+            cases, error = _trial(collector, argv, env, limit or FIRST_LIMIT)
+            steps = {case: len(times) for case, times in cases.items()}
+            if not wanted:
+                wanted.update(steps)
+            elif steps != wanted and not error:
+                error = f"reported the steps {steps} and not {wanted} as the base"
+            if error:
+                failed.add(name)
+                trial.exit_code = trial.exit_code or 1
+            times = ", ".join(
+                f"{c} {statistics.fmean(ms):.3f} ms".strip() for c, ms in cases.items()
+            )
+            trial.result = error or times
+        number = f"round {trial.round}" if trial.round or name != BASE else "warmup"
+        say(f"flight {trial.number}  {name}  {number}  {trial.seconds:.1f} s  {trial.result}")
+        return trial.seconds
 
     # The first run compiles and loads. On Qwen4, its steps then took 1% longer too.
-    run("base")
+    run(BASE)
     if not failed:
-        began = time.monotonic()
-        run("base")
-        limit = limit or SPARE + FACTOR * (time.monotonic() - began)
+        limit = limit or SPARE + FACTOR * run(BASE)
     for number in range(rounds):
         # The other way round each time, so that a slow drift cannot favor a place in the line.
         for name in names[:0:-1] if number % 2 else names[1:]:
-            if not failed & {name, "base"}:
+            if not failed & {name, BASE}:
                 run(name)
         # A failed run of the base leaves the variants nothing to compare with.
-        if "base" not in failed:
-            run("base")
+        if BASE not in failed:
+            run(BASE)
     return not failed
 
 
 def _trial(
-    collector: Collector, argv: list[str], trial: int, env: dict[str, str], limit: float
-) -> tuple[warm.Ran, dict[str, list[float]], str]:
-    """Run the benchmark once. Return how it ended, the times that it reported, and what went wrong."""
+    collector: Collector, argv: list[str], env: dict[str, str], limit: float
+) -> tuple[dict[str, list[float]], str]:
+    """Run the benchmark once. Return the times that it reported, and what went wrong."""
     flight = collector.flight
-    env |= report(flight, trial)
-    log = flight.path / "trials" / f"{trial}.log"
-    with log.open("wb") as file, Path(os.devnull).open("rb") as stdin:
-        files = (stdin.fileno(), file.fileno(), file.fileno())
-        done = warm.run(collector, argv, limit, env, files)
+    with flight.output.open("wb") as file, Path(os.devnull).open("rb") as stdin:
+        done = warm.run(collector, argv, limit, env, (stdin.fileno(), file.fileno(), file.fileno()))
+    flight.exit_code = done.code
     error = ""
     if done.code == LATE:
         error = f"no end after {limit:.0f} s, so it may hang"
     elif done.code:
-        error = f"exit code {done.code}: {done.problem or reason(log)}"
+        error = f"exit code {done.code}: {reason(flight.output)}"
     try:
-        return done, steps_of(Path(env[REPORT])), error
+        return steps_of(Path(env[REPORT])), error
     except LookupError as problem:
-        return done, {}, error or str(problem)
+        return {}, error or str(problem)
 
 
-# -- two flights -------------------------------------------------------------------------------
-
-# An absent op is unknown unless a complete replay proves it did not run.
-MEASURE = """
-WITH chosen AS (FROM replays WHERE chip = $1 AND trace = busiest($1, NULL))
-SELECT 'replay', avg(ns) / 1e3 FROM chosen
-UNION ALL SELECT what, us + idle_before_us FROM costs(on_chip := $1, per := $2)
-UNION ALL
-SELECT DISTINCT group_name($2, p.label, p.outputs, x.scope, c.call), NULL
-FROM calls c JOIN programs p USING (pid, program) LEFT JOIN scopes x USING (pid, call)
-WHERE c.trace = busiest($1, NULL) AND c.call NOT IN (SELECT call FROM trace_ops(on_chip := $1))
-  AND NOT EXISTS (FROM chosen WHERE complete)"""
+# -- the comparison ----------------------------------------------------------------------------
 
 
-def flights(base: list[Flight], new: list[Flight], *, chip: int, by: str) -> list[dict[str, Any]]:
-    """Compare the replays of the busiest trace, and then their parts, the largest difference first.
+def compare(sides: dict[str, list[Flight]], by: str = "label") -> dict[str, Any]:
+    """Compare the flights of each side with those of the first one. Return the columns and the rows.
 
-    No two runs of a server take the same steps, so this is no verdict. With several flights on a side, `spread_us` is how
-    far apart those of one side are. What the flights cannot tell is None.
+    A row is a case of the report, the replay of the busiest trace, or a group of its ops. `spread_us` is how far apart the
+    flights of one side are, so a smaller change says nothing. What the flights cannot tell is None.
     """
+    flights = [flight for side in sides.values() for flight in side]
+    with open_flights(flights) as db:
+        if not db.execute("SELECT 1 FROM duckdb_views() WHERE view_name = 'report'").fetchall():
+            db.execute(
+                "CREATE TEMP VIEW report AS SELECT 0 AS flight, '' AS name, [0.0] AS ms WHERE false"
+            )
+        db.execute("CREATE TEMP TABLE sides (flight INTEGER, variant VARCHAR, place INTEGER)")
+        rows = [[f.number, name, i] for i, (name, side) in enumerate(sides.items()) for f in side]
+        db.executemany("INSERT INTO sides VALUES (?, ?, ?)", rows)
+        found = db.execute(SQL.replace("$BY", by))
+        return {"columns": [c[0] for c in found.description or []], "rows": found.fetchall()}
 
-    def measure(flight: Flight) -> dict[str, float | None]:
-        with database.open_flight(flight) as db:
-            found = dict(db.execute(MEASURE, [chip, by]).fetchall())
-        if found["replay"] is None:
-            raise LookupError(f"flight {flight.number} has no timed replay on chip {chip}")
-        return found
 
-    sides = [[measure(flight) for flight in side] for side in (base, new)]
-    rows: list[dict[str, Any]] = []
-    for name in dict.fromkeys(name for side in sides for found in side for name in found):
-        # An op that did not run took no time.
-        times = [
-            [us for found in side if (us := found.get(name, 0.0)) is not None] for side in sides
-        ]
-        before, after = (statistics.fmean(side) if side else None for side in times)
-        change = None if before is None or after is None else round(after - before, 6)
-        spread = max((max(side) - min(side) for side in times if len(side) > 1), default=None)
-        percent = 100 * change / before if before and change is not None else None
-        rows.append(
-            {
-                "name": name,
-                "base_us": before,
-                "new_us": after,
-                "change_us": change,
-                "change_pct": percent,
-                "spread_us": spread,
-            }
-        )
-    return sorted(rows, key=lambda row: (row["name"] != "replay", -abs(row["change_us"] or 0)))
+def broken(parent: Flight) -> list[str]:
+    """Say why each run failed that did."""
+    trials = [f for f in reversed(Flight.all()) if f.parent == parent.number]
+    return [f"{f.variant} failed: {f.result}" for f in trials if f.state == "failed"]
+
+
+def trials(parent: Flight) -> dict[str, list[Flight]]:
+    """Return the trials of a comparison by variant, without those that failed and the one that warmed the card."""
+    found: dict[str, list[Flight]] = {BASE: []}
+    for flight in reversed(Flight.all()):
+        ours = flight.parent == parent.number and flight.variant and flight.state == "done"
+        if ours and (flight.variant, flight.round) != (BASE, 0):
+            found.setdefault(flight.variant, []).append(flight)
+    return found

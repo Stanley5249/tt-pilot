@@ -15,7 +15,7 @@ from conftest import PID, Op, Process, ask, collect, empty_process, new_flight, 
 from tt_pilot import process
 from tt_pilot.cli import main
 from tt_pilot.collect import Collector
-from tt_pilot.database import open_flight
+from tt_pilot.database import open_flights
 from tt_pilot.flight import Flight
 from tt_pilot.process import Process as Identity
 
@@ -52,9 +52,7 @@ def test_a_missing_file_counts_as_lost_rows(process: Process) -> None:
     for i in range(10):
         process.event("e", i + 1)
     (process.path / "events.000001").unlink()
-    assert ask(process, "SELECT value, grade FROM health WHERE \"check\" = 'rows_lost'") == [
-        (4, "bad")
-    ]
+    assert ask(process, "SELECT lost FROM coverage WHERE source = 'events'") == [(4,)]
 
 
 def test_the_disk_limit_removes_the_oldest_records(process: Process) -> None:
@@ -66,6 +64,7 @@ def test_the_disk_limit_removes_the_oldest_records(process: Process) -> None:
     for i in range(1, 101):
         process.replay([Op(1, start=10_000 * i + 500, cycles=500 + i, replay=i, cores=10)])
         collector.poll()
+    process.row("telemetry", time_ns=10**9, composed=1000, read=1000)
     collector.poll(final=True)
     flight.finish(0)
     sizes = [file.stat().st_size for file in flight.files("records")]
@@ -74,15 +73,13 @@ def test_the_disk_limit_removes_the_oldest_records(process: Process) -> None:
     (flight.path / "records" / "filler").write_bytes(bytes(other))
     collector._keep_limit()
     assert flight.dropped == {"records": 400}
-    db = open_flight(Flight.find())
+    db = open_flights("latest")
     assert rows(
         db,
         "SELECT count(*), count(ns), min(replay) FILTER (complete), count_if(complete) FROM replays",
     ) == [(100, 100, 41, 60)]
-    assert rows(
-        db,
-        "SELECT \"check\", value FROM health WHERE \"check\" IN ('rows_lost', 'records_removed')",
-    ) == [("rows_lost", 0), ("records_removed", 400)]
+    lost = "SELECT lost, removed FROM coverage WHERE source = 'ops'"
+    assert rows(db, lost) == [(0, 400)]
     # Even a limit that nothing fits into leaves what may still grow, and the files that name the columns.
     flight.disk_mb = 1
     (flight.path / "records" / "filler").write_bytes(bytes(1 << 20))
@@ -108,16 +105,16 @@ def test_a_run_answers_while_it_records(process: Process) -> None:
     collector = Collector(flight)
     collector.follow(process.path.parent)
     collector.poll(final=True)
-    assert rows(open_flight(flight), "SELECT ns FROM replays") == [(500,)]
+    assert rows(open_flights([flight]), "SELECT ns FROM replays") == [(500,)]
     assert not list(flight.path.glob("cache-*"))
 
 
 def test_evidence_is_built_once(process: Process) -> None:
     flight = collect(process)
-    open_flight(flight).close()
+    open_flights([flight]).close()
     [file] = flight.path.glob("cache-*")
     built = file.stat().st_mtime_ns
-    open_flight(flight).close()
+    open_flights([flight]).close()
     assert file.stat().st_mtime_ns == built
     assert flight.size() < file.stat().st_size
 
@@ -145,7 +142,7 @@ def test_a_signal_reaches_the_workload_and_its_last_events_survive() -> None:
         "tt_pilot",
         "run",
         "--record",
-        "1",
+        "ops",
         sys.executable,
         "-c",
         WORKLOAD,
@@ -167,22 +164,21 @@ def test_the_command_line_answers_in_json(
 ) -> None:
     workload(process, [Op(1, start=10_000, cycles=500)])
     collect(process)
-    main(["query", "1", "--json", "SELECT view_name FROM duckdb_views() WHERE NOT internal"])
+    main(
+        [
+            "query",
+            "1",
+            "--json",
+            "SELECT view_name FROM duckdb_views() WHERE NOT internal AND database_name = 'temp'",
+        ]
+    )
     views = [row["view_name"] for row in json.loads(capsys.readouterr().out)]
-    macros = [
-        "costs()",
-        "costs(per := 'label')",
-        "bounds()",
-        "op_cores(1)",
-        "trace_ops()",
-    ]
-    for query in (*views, *macros, "SELECT 1 AS x"):
+    for query in (*views, "SELECT 1 AS x"):
         assert main(["query", "1", query, "--json"]) == 0, query
         assert capsys.readouterr().out[0] == "[", query
     for command in (
-        ["query", "1"],
-        ["query", "all"],
-        ["query", "1", "--columns", "costs"],
+        ["query", "all", "flights"],
+        ["tables", "1"],
         ["compare", "1", "1"],
         ["ls"],
     ):
@@ -205,8 +201,8 @@ def test_an_answer_warns_when_many_records_were_lost(
     workload(process, [Op(1, start=10_000, cycles=500)])
     process.row("telemetry", time_ns=10, composed=100, read=2, overwritten=98)
     collect(process)
-    assert main(["query", "1", "costs"]) == 0
-    assert "chip 0 lost 98.0% of its op records" in capsys.readouterr().err
+    assert main(["query", "1", "ops"]) == 0
+    assert "flight 1 lost 98.0% of the records of chip 0" in capsys.readouterr().err
 
 
 def test_record_prints_why_a_program_hung(capsys: pytest.CaptureFixture[str]) -> None:
@@ -218,7 +214,7 @@ def test_record_prints_why_a_program_hung(capsys: pytest.CaptureFixture[str]) ->
         "(folder / 'report.json').write_text(json.dumps({'summary': 'the cores wait'}))\n"
         "raise SystemExit(1)"
     )
-    assert main(["run", "--record", "1", sys.executable, "-c", code]) == 1
+    assert main(["run", "--record", "ops", sys.executable, "-c", code]) == 1
     assert "the cores wait" in capsys.readouterr().err
     assert Flight.find().state == "hung"
 
@@ -227,7 +223,7 @@ def test_an_unknown_run_lists_the_known_ones(
     process: Process, capsys: pytest.CaptureFixture[str]
 ) -> None:
     flight = collect(process)
-    assert main(["query", "7"]) == 2
+    assert main(["query", "7", "ops"]) == 2
     assert f"The newest are: {flight.path.name}" in capsys.readouterr().err
 
 
@@ -348,7 +344,7 @@ def test_concurrent_first_queries(process: Process):
     flight = collect(process)
 
     def query(_: int) -> list[tuple[object, ...]]:
-        with open_flight(Flight.find(flight.path.name)) as db:
+        with open_flights(flight.path.name) as db:
             return rows(db, "SELECT replay FROM replays")
 
     with ThreadPoolExecutor(3) as pool:
@@ -360,7 +356,7 @@ def test_any_command_has_a_flight(code: int):
     argv = ["run", "--note", "why", sys.executable, "-c", f"raise SystemExit({code})"]
     assert main(argv) == code
     flight = Flight.find()
-    assert (flight.exit_code, flight.level, flight.note) == (code, 0, "why")
+    assert (flight.exit_code, flight.record, flight.note) == (code, "off", "why")
     assert flight.command == ["run", *argv[3:]]
     assert not flight.recorded
 
@@ -368,20 +364,7 @@ def test_any_command_has_a_flight(code: int):
 def test_a_command_writes_tables_of_its_flight() -> None:
     code = "import os; open(os.environ['TT_PILOT_FLIGHT'] + '/tables/x.csv', 'w').write('a\\n7\\n')"
     assert main(["run", sys.executable, "-c", code]) == 0
-    assert rows(open_flight(Flight.find()), "FROM x") == [(7,)]
-
-
-def test_add_leaves_the_file_of_the_user_in_place(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    new_flight().finish(0)
-    (tmp_path / "loss.csv").write_text("step,loss\n1,0.5\n")
-    (tmp_path / "notes.txt").touch()
-    assert main(["add", "1", str(tmp_path / "loss.csv")]) == 0
-    assert main(["query", "1", "loss", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out) == [{"step": 1, "loss": 0.5}]
-    assert main(["add", "1", str(tmp_path / "notes.txt")]) == 2
-    assert main(["add", "1", str(tmp_path / "nothing.csv")]) == 2
+    assert rows(open_flights("latest"), "SELECT a FROM x") == [(7,)]
 
 
 def test_a_warm_worker_gives_each_flight_its_own_rows(process: Process) -> None:
@@ -401,10 +384,11 @@ def test_a_warm_worker_gives_each_flight_its_own_rows(process: Process) -> None:
         found.append(flight)
     assert process.path.exists()  # it is the worker's
     for i, flight in enumerate(found, 1):
-        db = open_flight(flight)
+        db = open_flights([flight])
         assert rows(db, "SELECT replay, trace FROM replays") == [(i, 0)]
-        assert rows(db, "SELECT written, stored, lost, removed FROM coverage") == [(2, 2, 0, 0)]
-        assert rows(db, "SELECT value FROM health WHERE \"check\" = 'rows_lost'") == [(0,)]
+        kept = "SELECT written, stored, lost, removed FROM coverage WHERE source = 'ops'"
+        assert rows(db, kept) == [(2, 2, 0, 0)]
+        assert rows(db, "SELECT coalesce(sum(lost), 0) FROM coverage") == [(0,)]
 
 
 def test_the_files_of_a_process_that_still_records_stay(capsys: pytest.CaptureFixture[str]) -> None:
@@ -434,13 +418,11 @@ def test_a_question_collects_what_a_killed_tt_pilot_left() -> None:
     flight.process = Identity(1, "another boot")
     flight.save()
     assert Flight.find().state == "lost"
-    db = open_flight(Flight.find())
+    db = open_flights("latest")
     assert rows(db, "SELECT count(*) FROM events WHERE name = 'e'") == [(10,)]
-    assert rows(db, "SELECT value FROM health WHERE \"check\" = 'rows_lost'") == [(0,)]
+    assert rows(db, "SELECT sum(lost) FROM coverage WHERE source <> 'ops'") == [(0,)]
     assert not spool.exists()
-    assert rows(open_flight(Flight.find()), "SELECT count(*) FROM events WHERE name = 'e'") == [
-        (10,)
-    ]
+    assert rows(open_flights("latest"), "SELECT count(*) FROM events WHERE name = 'e'") == [(10,)]
 
 
 # -- the folder of a flight ------------------------------------------------------------------------
@@ -448,20 +430,20 @@ def test_a_question_collects_what_a_killed_tt_pilot_left() -> None:
 
 def test_new_flights_keep_old_recordings(process: Process) -> None:
     old = collect(process)
-    with open_flight(old) as db:
+    with open_flights([old]) as db:
         before = rows(db, "SELECT count(*) FROM replays")
     os.utime(old.path, (0, 0))
     new_flight()
     assert Flight.find("1").recorded
-    assert rows(open_flight(old), "SELECT count(*) FROM replays") == before
+    assert rows(open_flights([old]), "SELECT count(*) FROM replays") == before
 
 
 def test_a_question_keeps_a_note_that_came_meanwhile() -> None:
     new_flight().finish(0)
     read_before = Flight.find("1")
     assert main(["note", "1", "slow", "reads"]) == 0
-    open_flight(read_before).close()
-    assert (Flight.find("1").note, Flight.find("1").moments) == ("slow reads", [])
+    open_flights([read_before]).close()
+    assert Flight.find("1").note == "slow reads"
 
 
 def test_an_unreadable_flight_does_not_block_the_others(capsys: pytest.CaptureFixture[str]) -> None:
@@ -488,4 +470,4 @@ def test_a_flight_of_an_earlier_version_opens() -> None:
     flight = Flight.find("1")
     assert (flight.command, flight.note) == (["record", "python", "x.py"], "before")
     assert (flight.exit_code, flight.state) == (128 + signal.SIGTERM, "stopped")
-    assert rows(open_flight(flight), "SELECT count(*) FROM health") != [(0,)]
+    assert rows(open_flights([flight]), "SELECT record FROM flights") == [("waits",)]

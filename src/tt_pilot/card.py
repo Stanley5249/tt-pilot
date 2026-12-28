@@ -18,7 +18,7 @@ from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 
-from tt_pilot.flight import FLIGHT, Flight, home, locked, project_of, repository_of
+from tt_pilot.flight import FLIGHT, TURN, Flight, home, locked, project_of, repository_of
 from tt_pilot.process import Process, age_ns, boot, shell_code, stat
 
 if TYPE_CHECKING:
@@ -28,6 +28,7 @@ POLL_SECONDS = 0.3
 STOPPING = 10  # seconds after which `stop` says that a flight still cleans up
 LATE = 124  # the exit code of a command that its time limit ended, as for `timeout`
 DRIVER = Path("/proc/driver/tenstorrent")
+COLUMNS = ("flight", "state", "seconds", "project", "branch", "agent", "note", "command")
 
 
 def say(text: str) -> None:
@@ -110,12 +111,13 @@ def holder() -> str:
         os.close(fd)
 
 
-def _flight_of(pid: int) -> str:
+def _turn_of(pid: int) -> str:
+    """Return the folder of the flight whose turn a process uses, or nothing."""
     try:
         environ = Path(f"/proc/{pid}/environ").read_bytes()
     except OSError:
         return ""
-    prefix = f"{FLIGHT}=".encode()
+    prefix = f"{TURN}=".encode()
     return next(
         (v[len(prefix) :].decode() for v in environ.split(b"\0") if v.startswith(prefix)), ""
     )
@@ -129,7 +131,7 @@ def outsiders() -> dict[int, str]:
     return {
         pid: command
         for pid, command in users().items()
-        if pid not in ours and not (now and _flight_of(pid) == now)
+        if pid not in ours and not (now and _turn_of(pid) == now)
     }
 
 
@@ -140,13 +142,17 @@ def turn(flight: Flight) -> Generator[None]:
     The block sets ``flight.exit_code``. Start children with ``close_fds=False`` to share the turn.
     """
     _interruptible()
-    outer, name = os.environ.get(FLIGHT, ""), str(flight.path)
+    outer = {name: os.environ.get(name, "") for name in (FLIGHT, TURN)}
     card = None
     try:
-        if not (outer and outer == holder()):  # else a flight started us, and we share its turn
+        # A flight of version 0.3 only names itself.
+        if (shared := outer[TURN] or outer[FLIGHT]) and shared == holder():
+            os.environ[TURN] = shared
+        else:
             card = _join(flight)
+            os.environ[TURN] = str(flight.path)
         flight.start()
-        os.environ[FLIGHT] = name if card else outer
+        os.environ[FLIGHT] = str(flight.path)
         yield
     except KeyboardInterrupt:
         flight.exit_code = 128 + signal.SIGINT
@@ -155,8 +161,9 @@ def turn(flight: Flight) -> Generator[None]:
         flight.result = str(error)
         raise
     finally:
-        os.environ.pop(FLIGHT, None)
-        os.environ |= {FLIGHT: outer} if outer else {}
+        for name, value in outer.items():
+            os.environ.pop(name, None)
+            os.environ |= {name: value} if value else {}
         try:
             flight.finish(1 if flight.exit_code is None else flight.exit_code)
         finally:
@@ -235,23 +242,17 @@ def status() -> list[dict[str, object]]:
             directory = str(Path(f"/proc/{pid}/cwd").readlink())
         seconds = round(age_ns(found) / 1e9, 1) if (found := stat(pid)) else None
         project = project_of(directory, repository_of(directory)) if directory else ""
-        about: dict[str, object] = {
-            "flight": None,
-            "state": "no turn",
-            "seconds": seconds,
-            "project": project,
-        }
-        rows.append(
-            about | {"branch": "", "by": "", "command": f"pid {pid}: {command}", "note": ""}
-        )
+        row: dict[str, object] = dict.fromkeys(COLUMNS, "")
+        row |= {"flight": None, "state": "no turn", "seconds": seconds}
+        rows.append(row | {"project": project, "command": f"pid {pid}: {command}"})
     now = holder()
     folders = [Path(now)] if now else []
     for path in [*folders, *(home() / "flights" / str(n) for n in waiting())]:
         if any(row["flight"] == int(path.name) for row in rows):
             continue  # it holds both locks for a moment
         with contextlib.suppress(LookupError):  # its folder is gone
-            row = Flight.load(path).summary()
-            rows.append({k: v for k, v in row.items() if k not in {"submitted", "result"}})
+            row = Flight.load(path).row()
+            rows.append({name: row[name] for name in COLUMNS})
     return rows
 
 
@@ -273,7 +274,7 @@ def _handles_term(pid: int) -> bool:
     return bool(int(caught.split()[1], 16) >> (signal.SIGTERM - 1) & 1)
 
 
-def _whom(process: Process, flight: str) -> tuple[Process, signal.Signals]:
+def _whom(process: Process, turn: str) -> tuple[Process, signal.Signals]:
     """Choose the process and the signal that make the process with the card close it.
 
     SIGTERM ends Python at once and leaves the card open, unless the program handles it as vLLM does. The parent with the
@@ -286,7 +287,7 @@ def _whom(process: Process, flight: str) -> tuple[Process, signal.Signals]:
         while (
             above
             and Path(f"/proc/{above.pid}/exe").readlink() == program
-            and _flight_of(above.pid) == flight
+            and _turn_of(above.pid) == turn
         ):
             if _handles_term(above.pid):
                 chosen = (above, signal.SIGTERM)
@@ -375,12 +376,12 @@ class Job:
 
     def _interrupt(self) -> None:
         """Ask the processes with the card to close it. Without the card, the command gets what Ctrl-C sends."""
-        flight = os.environ.get(FLIGHT, "")
+        turn = os.environ.get(TURN, "")
         skip = {worker(), Process.current()}
         found = {
-            _whom(process, flight)
+            _whom(process, turn)
             for process in map(Process.find, users())
-            if process and process not in skip and _flight_of(process.pid) == flight
+            if process and process not in skip and _turn_of(process.pid) == turn
         }
         for process, number in found:
             process.signal(number)
@@ -395,7 +396,7 @@ def command(
     flight = collector.flight
     env |= collector.environment()
     # In a group of its own, a server hears Ctrl-C only through us, and can shut down its engine itself.
-    with output(flight) as (out, err), Job(own_group=not os.isatty(0) or flight.level > 0) as job:
+    with output(flight) as (out, err), Job(own_group=not os.isatty(0) or flight.records) as job:
         job.start(argv, env, out, err)
         end = time.monotonic() + (timeout or float("inf"))
         while not job.ended() and time.monotonic() < end:

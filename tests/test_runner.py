@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Iterator
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -20,6 +21,7 @@ from tt_pilot.collect import Collector
 from tt_pilot.cores import leave_step_core, step_core
 from tt_pilot.flight import Flight
 from tt_pilot.interpreter import Interpreter
+from tt_pilot.process import Process
 
 # -- kernels ---------------------------------------------------------------------------
 
@@ -172,63 +174,6 @@ def test_a_thread_that_stays_needs_a_new_process(interpreter: Interpreter, tmp_p
 # -- the warm worker and deadlines --------------------------------------------------------------
 
 
-def test_stop_frees_the_records_of_the_worker(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    spool = tmp_path / "tt-pilot-worker-1"
-    monkeypatch.setattr(warm, "about", lambda: {"spool": str(spool)})
-    monkeypatch.setattr(warm, "connect", lambda: None)
-    for name, stays in (("another flight", True), ("", False)):
-        spool.mkdir(exist_ok=True)
-        monkeypatch.setattr(warm, "holder", lambda name=name: name)
-        warm.stop()
-        assert spool.exists() == stays
-
-
-def test_a_question_leaves_before_the_answers_are_read():
-    mine, worker = socket.socketpair()
-    with mine, worker:
-        answers = warm.ask({"do": "status"}, mine)
-        assert json.loads(worker.recv(100)) == {"do": "status"}
-        worker.sendall(b'{"running": null}\n')
-        assert next(answers) == {"running": None}
-
-
-@pytest.mark.parametrize("flag", ["-c", "-m"])
-def test_run_keeps_script_arguments_and_search_path(
-    flag: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    def run(
-        collector: Collector, argv: list[str], _limit: float, env: dict[str, str], _files: object
-    ) -> warm.Ran:
-        assert collector.flight.state == "running"
-        assert argv == [flag, "example", "--", "-v"]
-        assert env["PYTHONPATH"] == str(tmp_path / "src")
-        return warm.Ran(3)
-
-    (tmp_path / "src").mkdir()
-    monkeypatch.delenv("PYTHONPATH", raising=False)
-    monkeypatch.setattr(warm, "run", run)
-    assert cli.main(["run", flag, "--", "example"]) == 2
-    assert cli.main(["run", "--tree", str(tmp_path / "none"), flag, "example"]) == 2
-    assert not Flight.folders()
-    tree = ["--tree", str(tmp_path)]
-    assert cli.main(["run", "--note", "why", *tree, flag, "example", "--", "-v"]) == 3
-    flight = Flight.find()
-    assert (flight.exit_code, flight.level, flight.note) == (3, 1, "why")
-    assert flight.command == ["run", *tree, flag, "example", "--", "-v"]
-
-
-def test_worker_answers_share_a_read_and_ignore_a_partial_last_line():
-    mine, worker = socket.socketpair()
-    with mine, worker:
-        answers = warm.ask({"do": "run"}, mine)
-        worker.recv(100)
-        worker.sendall(b'{"begin": 1}\n{"code": 0}\n{"partial":')
-        worker.shutdown(socket.SHUT_WR)
-        assert list(answers) == [{"begin": 1}, {"code": 0}]
-
-
 def test_a_deadline_waits_for_the_earliest_end(monkeypatch: pytest.MonkeyPatch):
     now = [0.0]
     armed: list[float | None] = []
@@ -249,25 +194,94 @@ def test_a_deadline_waits_for_the_earliest_end(monkeypatch: pytest.MonkeyPatch):
 
 def test_a_new_worker_names_what_changed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("HF_TOKEN", "old")
-    old = warm.identity(1)
-    monkeypatch.setenv("TT_PILOT_VARIANT", "a")  # what a run sets for itself
-    assert warm.changed(old, warm.identity(1)) == ""
+    old = warm.identity("ops")
+    monkeypatch.setenv("TT_PILOT_REPORT", "a")  # what a run sets for itself
+    assert warm.changed(old, warm.identity("ops")) == ""
     monkeypatch.setenv("HF_TOKEN", "new")
     monkeypatch.setattr(warm, "PACKAGE", Path("/another/tt_pilot"))
     (tmp_path / "python").symlink_to(sys.executable)
     monkeypatch.setenv("PATH", str(tmp_path))
-    names = "Python, tt-pilot, recorder level, HF_TOKEN"
-    assert warm.changed(old, warm.identity(2)) == names
-    monkeypatch.setenv("PATH", "")
-    with pytest.raises(LookupError, match="pixi run"):
-        warm.python()
+    names = "Python, tt-pilot, --record, HF_TOKEN"
+    assert warm.changed(old, warm.identity("waits")) == names
+
+
+@pytest.mark.parametrize(
+    ("command", "words"),
+    [
+        (["python", "bench.py", "-v"], ["bench.py", "-v"]),
+        (["python", "-m", "bench", "--", "-v"], ["-m", "bench", "--", "-v"]),
+        (["bench.py"], ["bench.py"]),
+        (["python", "-u", "bench.py"], []),
+        (["python"], []),
+        (["python", "-c"], []),
+        (["sh", "bench.py"], []),
+    ],
+)
+def test_the_worker_takes_what_python_would_run(command: list[str], words: list[str]):
+    assert warm.script(command) == words
+
+
+@pytest.mark.parametrize("has_ttnn", [True, False])
+def test_run_uses_the_worker_when_the_python_has_ttnn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, has_ttnn: bool
+):
+    heard: list[object] = []
+
+    def run(
+        collector: Collector, argv: list[str], _limit: float, env: dict[str, str], _files: object
+    ) -> warm.Ran:
+        heard.extend([collector.flight.state, argv, env["PYTHONPATH"]])
+        return warm.Ran(3)
+
+    (tmp_path / "src").mkdir()
+    code = "import os; raise SystemExit(3 if os.environ['PYTHONPATH'] else 1)"
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.setattr(warm, "run", run)
+    monkeypatch.setattr(warm, "fits", lambda: has_ttnn)
+    assert cli.main(["run", "--tree", str(tmp_path / "none"), "python", "-c", code]) == 2
+    assert not Flight.folders()
+    tree = ["--tree", str(tmp_path)]
+    assert cli.main(["run", "--note", "why", *tree, "python", "-c", code]) == 3
+    assert heard == (["running", ["-c", code], str(tmp_path / "src")] if has_ttnn else [])
+    flight = Flight.find()
+    assert (flight.exit_code, flight.record, flight.note) == (
+        3,
+        "ops" if has_ttnn else "off",
+        "why",
+    )
+    assert flight.command == ["run", *tree, "python", "-c", code]
+    heard.clear()
+    assert cli.main(["run", "--cold", *tree, "python", "-c", code]) == 3
+    assert not heard
+
+
+def test_stop_ends_the_worker_and_resets_a_card_that_it_left_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    code = "import signal, sys, time; signal.signal(signal.SIGTERM, lambda *_: sys.exit()); print(1, flush=True); time.sleep(60)"
+    with subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE) as child:
+        assert child.stdout
+        child.stdout.readline()
+        spool = tmp_path / "spool"
+        spool.mkdir()
+        worker = Process.find(child.pid)
+        assert worker
+        about = {"process": asdict(worker), "spool": str(spool)}
+        (card.run_folder() / "worker.json").write_text(json.dumps(about))
+        (card.run_folder() / "open").touch()
+        resets: list[int] = []
+        monkeypatch.setattr(warm, "reset", lambda: resets.append(1))
+        warm.stop()
+    assert child.returncode == 0
+    assert not spool.exists()
+    assert resets == [1]
 
 
 @pytest.mark.parametrize(
     "argv",
     [
         ["run", "--timeout", "0", "bench.py"],
-        ["run", "--record", "3", "bench.py"],
+        ["run", "--record", "1", "bench.py"],
         ["compare", "--timeout", "-1", "--", "bench.py"],
         ["compare", "--rounds", "-1", "--", "bench.py"],
         ["ls", "-n", "-1"],
@@ -279,12 +293,6 @@ def test_options_out_of_range_end_before_the_flight(argv: list[str]):
         cli.main(argv)
     assert end.value.code == 2
     assert not Flight.folders()
-
-
-@pytest.mark.parametrize("old", ["record", "log", "diff"])
-def test_a_renamed_command_names_the_new_one(old: str, capsys: pytest.CaptureFixture[str]):
-    assert cli.main([old]) == 2
-    assert f"`{old}` is now" in capsys.readouterr().err
 
 
 # -- hang reports ------------------------------------------------------------------
@@ -424,10 +432,10 @@ def answer(
     """Stand in for the warm worker, which writes its records into a folder of its own."""
     mine, peer = socket.socketpair()
 
-    def worker(_level: int) -> tuple[socket.socket, str]:
+    def reach(_record: str) -> tuple[socket.socket, str]:
         return mine, "no worker was running"
 
-    monkeypatch.setattr(warm, "worker", worker)
+    monkeypatch.setattr(warm, "_reach", reach)
     monkeypatch.setattr(warm, "about", lambda: {"spool": str(tmp_path / "spool")})
     (tmp_path / "spool").mkdir(exist_ok=True)
     heard: list[dict[str, Any]] = []

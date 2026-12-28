@@ -6,6 +6,18 @@
     "build": "vite build",
     "dev": "vite"
   },
+  "dependencies": {
+    "@catppuccin/palette": "^1.8.0",
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-sql": "^6.10.0",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.5",
+    "@lezer/highlight": "^1.2.5",
+    "@observablehq/plot": "^0.6.19",
+    "ag-grid-community": "^37.0.0"
+  },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "7.4.0",
     "svelte": "5.63.0",

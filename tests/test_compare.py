@@ -6,10 +6,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from conftest import Op, collect, empty_process, workload
 
-from tt_pilot import cli, compare, warm
+from tt_pilot import card, cli, compare, warm
 from tt_pilot.collect import Collector
-from tt_pilot.compare import Variant, grid, make, snapshot
+from tt_pilot.compare import Variant, make, named, snapshot
 from tt_pilot.database import ask
 from tt_pilot.flight import Flight
 
@@ -31,7 +32,7 @@ def checkout(tmp_path: Path) -> Path:
 
 
 def test_edits_change_the_copy_alone(checkout: Path, tmp_path: Path):
-    [variant] = grid("p/m.hpp:depth = 3=>depth = {}", ["5"])
+    [variant] = named([["p/m.hpp:depth = 3=>depth = 5"]])
     diff = make(variant, checkout, tmp_path / "copy")
     assert variant.name == "depth = 5"
     assert (tmp_path / "copy/src/p/m.hpp").read_text() == "depth = 5;\nwide = 3;\n"
@@ -91,136 +92,100 @@ def test_an_edit_that_does_not_fit_is_an_error(edit: str, checkout: Path, tmp_pa
 
 
 @pytest.fixture
-def bench(checkout: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int]]:
-    """A benchmark whose step takes as many ms as ``depth``. Return the runs in their order."""
-    ran: list[tuple[str, int]] = []
+def bench(checkout: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A benchmark whose step takes as many ms as ``depth``."""
 
     def run(
-        _collector: Collector,
+        collector: Collector,
         _argv: object,
         limit: float,
         env: dict[str, str],
         files: tuple[int, ...],
     ) -> warm.Ran:
         assert limit > 0
+        assert os.environ["TT_PILOT_FLIGHT"] == str(collector.flight.path)
         text = (Path(env["PYTHONPATH"].split(os.pathsep)[0]) / "p/m.hpp").read_text()
-        ran.append((env["TT_PILOT_VARIANT"], int(env["TT_PILOT_ROUND"])))
         os.write(files[1], b"noise\nkernel.cpp:3: error: no such depth\nmore\n")
-        report = Path(env["TT_PILOT_REPORT"])
         depth = text.split("depth = ")[1].split(";")[0]
         if not depth.isdecimal():
-            report.write_text(depth) if depth != "bad" else None
-            return warm.Ran(int(depth == "bad"))
+            return warm.Ran(1)
         steps = 49 if "wide = 9" in text else 50
         case = {"name": "x", "ms": [float(depth)] * steps, "output": ["wide = 3" in text, 1.0]}
-        report.write_text(json.dumps(case) + "\n")
+        Path(env["TT_PILOT_REPORT"]).write_text(json.dumps(case) + "\n")
         return warm.Ran(0, mesh_reused=True, weights_loaded=0)
 
     monkeypatch.setattr(warm, "run", run)
+    monkeypatch.setattr(warm, "fits", lambda: True)
     monkeypatch.chdir(checkout)
-    return ran
+    return checkout
 
 
 def go(*argv: str) -> int:
     return cli.main(["compare", *argv, "--", "bench.py"])
 
 
-def table(query: str) -> list[Any]:
-    return ask(Flight.find(), query, keep=False)["rows"]
-
-
-def test_a_comparison_reports_every_variant(
-    bench: list[tuple[str, int]], capsys: pytest.CaptureFixture[str]
-):
-    edits = ["--grid", "m.hpp:depth = 3=>depth = {}", "4", "2", "bad"]
-    edits += ["--edit", "other", "m.hpp:wide = 3=>wide = 4", "--edit", "same"]
-    edits += ["--edit", "short", "m.hpp:wide = 3=>wide = 9"]
-    assert go("--rounds", "2", *edits) == 1  # a variant failed
-    changes = table(
-        "SELECT variant, base_ms, change_ms, median_change_ms, runs, output FROM changes"
-    )
-    assert changes == [
-        ("other", 3, 0, 0, 2, "different"),
-        ("same", 3, 0, 0, 2, "same"),
-        ("depth = 4", 3, 1, 1, 2, "same"),
-        ("depth = 2", 3, -1, -1, 2, "same"),
-    ]
-    failed = dict(table("SELECT variant, error FROM trials WHERE error <> ''"))
-    assert failed["depth = bad"] == "exit code 1: kernel.cpp:3: error: no such depth"
-    assert "reported the steps {'x': 49}" in failed["short"]
-    # The base runs once to warm up and around every round, and the second round goes the other way.
-    order = [name for name, _ in bench]
-    assert order[:2] == ["base", "base"]
-    assert order[2:9] == ["other", "same", "short", "depth = 4", "depth = 2", "depth = bad", "base"]
-    assert order[9:] == ["depth = 2", "depth = 4", "same", "other", "base"]
-    # Every sample stays, and so do the edits and the output of a run. The copies of the sources go.
-    assert table("SELECT count(*), min(ms) FROM steps WHERE variant = 'depth = 4'") == [(100, 4)]
-    assert "+depth = 4;" in table("SELECT diff FROM variants WHERE variant = 'depth = 4'")[0][0]
-    flight = Flight.find()
-    assert not (flight.path / "sources").exists()
-    assert "depth = 4 x +1.000 ms (+33.3%) same" in flight.result
-    capsys.readouterr()
-    assert cli.main(["logs", "latest", "--trial", "3"]) == 0
-    assert "no such depth" in capsys.readouterr().out
+def edits(*texts: str) -> list[str]:
+    return [word for text in texts for word in ("--edit", f"m.hpp:{text}")]
 
 
 @pytest.mark.usefixtures("bench")
-def test_the_checkout_can_change_while_a_comparison_waits(checkout: Path):
+def test_a_comparison_reports_every_variant(capsys: pytest.CaptureFixture[str]):
+    changes = edits(
+        "depth = 3=>depth = 4", "depth = 3=>depth = bad", "wide = 3=>wide = 4", "wide = 3=>wide = 9"
+    )
+    assert go("--rounds", "2", "--json", *changes) == 1  # a variant failed
+    found = {row["variant"]: row for row in json.loads(capsys.readouterr().out)}
+    slower, other = found["depth = 4"], found["wide = 4"]
+    assert [slower[k] for k in ("kind", "name", "base_us", "change_us", "spread_us", "output")] == ["report", "x", 3000, 1000, 0, "same"]  # fmt: skip
+    assert (other["change_us"], other["output"]) == (0, "different")
+    # Every run is a flight with its own output and measurements. The copies of the sources go.
+    flight = Flight.find()
+    runs = [f for f in reversed(Flight.all()) if f.parent == flight.number]
+    # The base runs once to warm up and around every round, and the second round goes the other way.
+    assert [f.variant for f in runs] == [
+        "base", "base", "depth = 4", "depth = bad", "wide = 4", "wide = 9", "base", "wide = 4", "depth = 4", "base",
+    ]  # fmt: skip
+    results = {f.variant: (f.state, f.result) for f in runs}
+    assert results["depth = bad"] == ("failed", "exit code 1: kernel.cpp:3: error: no such depth")
+    assert "reported the steps {'x': 49}" in results["wide = 9"][1]
+    assert "noise" in runs[0].output.read_text()
+    [diff] = ask([flight], "SELECT diff FROM variants WHERE variant = 'depth = 4'")["rows"]
+    assert "+depth = 4;" in diff[0]
+    assert not (flight.path / "sources").exists()
+    assert "depth = 4 x: +1.000 ms (+33.3%), spread 0.000 ms, output same" in flight.result
+    assert cli.main(["ls"]) == 0
+    assert len(capsys.readouterr().out.splitlines()) == 2  # the runs do not hide other flights
+    assert cli.main(["ls", "--parent", "1"]) == 0
+    assert len(capsys.readouterr().out.splitlines()) == 11
+
+
+def test_the_checkout_can_change_while_a_comparison_waits(bench: Path):
     flight = Flight.create(["compare"])
-    compare.prepare(flight, checkout, grid("m.hpp:depth = 3=>depth = {}", ["4"]))
-    (checkout / "src/p/m.hpp").write_text("depth = 6;\n")
-    flight.start()
-    with Collector(flight) as collector:
-        assert compare.go(collector, ["bench.py"], 1, None)
-    flight.finish(0)
-    assert table("SELECT base_ms, change_ms FROM changes") == [(3, 1)]
-    assert "-depth = 3;" in table("SELECT diff FROM variants WHERE variant <> 'base'")[0][0]
+    compare.prepare(flight, bench, named([["m.hpp:depth = 3=>depth = 4"]]))
+    (bench / "src/p/m.hpp").write_text("depth = 6;\n")
+    with card.turn(flight):
+        assert compare.go(flight, ["bench.py"], 1, None)
+        flight.exit_code = 0
+    assert [f.result for f in compare.trials(flight)["depth = 4"]] == ["x 4.000 ms"]
 
 
-@pytest.mark.parametrize(
-    "options",
-    [
-        ["--edit", "x", "m.hpp:absent=>new"],
-        ["--grid", "m.hpp:3=>{}"],
-        ["--grid", "m.hpp:depth = 3=>depth = 4", "1"],
-        ["--edit", "a", "--edit", "a"],
-        ["--edit", "base"],
-        ["--edit", ""],
-    ],
-)
-def test_bad_comparison_setup_leaves_no_flight(bench: list[tuple[str, int]], options: list[str]):
+@pytest.mark.usefixtures("bench")
+@pytest.mark.parametrize("options", [edits("absent=>new"), edits("3=>4"), []])
+def test_bad_comparison_setup_leaves_no_flight(options: list[str]):
     assert go(*options) == 2
     assert not Flight.folders()  # so it did not wait for the card first
-    assert not bench
 
 
-@pytest.mark.parametrize(
-    ("base", "variant", "output", "error"),
-    [
-        (None, [1], "unchecked", None),
-        ([1], None, "unchecked", None),
-        ([1.0, 2.0], [1.0, 2.0], "same", None),
-        ([1.0, 2.0], [1.0, 2.5], "different", 0.2),
-        ([1.0, 2.0], [1.0], "different", None),
-        ([1.0, 2.0], [1.0, "two"], "different", None),
-        ({"loss": 1.0, "ok": True}, {"loss": 0.5, "ok": True}, "different", 0.5),
-        ({"ok": True}, {"ok": False}, "different", None),
-        ("a\u2028b", "a\u2028b", "same", None),
-    ],
-)
-def test_outputs_are_compared(base: object, variant: object, output: str, error: float | None):
-    flight = Flight.create(["compare"])
-    names = ("base", "v")
-    lines = [{"variant": name, "diff": ""} for name in names]
-    (flight.tables / "variants.jsonl").write_text("\n".join(map(json.dumps, lines)))
-    runs = [{"trial": i, "variant": n, "round": 1, "warmup": False, "error": ""} for i, n in enumerate(names)]  # fmt: skip
-    (flight.tables / "trials.jsonl").write_text("\n".join(map(json.dumps, runs)))
-    for number, value in enumerate((base, variant)):
-        file = Path(compare.report(flight, number)["TT_PILOT_REPORT"])
-        case = {"ms": [1.0]} | ({} if value is None else {"output": value})
-        file.write_text(json.dumps(case, ensure_ascii=False) + "\n")
-    flight.finish(0)
-    assert table("SELECT output, output_error FROM changes") == [(output, error)]
+def test_variants_have_names_of_their_own():
+    groups = [
+        ["a:x=>base"],
+        ["b:x=>4"],
+        ["c:x=>4", "d:y=>5"],
+        ["e:x=>4"],
+        ["fast.patch"],
+        ["f:x=>"],
+    ]
+    assert [v.name for v in named(groups)] == ["base (2)", "4", "4, 5", "4 (2)", "fast", "f:x=>"]
 
 
 @pytest.mark.parametrize(
@@ -243,8 +208,57 @@ def test_a_bad_report_explains_the_failure(tmp_path: Path, text: str, message: s
         compare.steps_of(file)
 
 
-def test_a_failed_base_ends_the_comparison(bench: list[tuple[str, int]], checkout: Path):
-    (checkout / "src/p/m.hpp").write_text("depth = bad;\n")
-    assert go("--edit", "x") == 1
-    assert bench == [("base", 0)]
-    assert Flight.find().state == "failed"
+def test_a_failed_base_ends_the_comparison(bench: Path):
+    (bench / "src/p/m.hpp").write_text("depth = bad;\n")
+    assert go(*edits("bad=>4")) == 2
+    assert [(f.number, f.state) for f in Flight.all()] == [(2, "failed"), (1, "failed")]
+
+
+@pytest.mark.parametrize(
+    ("base", "new", "output"),
+    [
+        (None, [1], None),
+        ([1.0, 2.0], [1.0, 2.0], "same"),
+        ([1.0], [1.0, 2.0], "different"),
+        ("a\u2028b", "a\u2028b", "same"),
+    ],
+)
+def test_outputs_are_compared(base: object, new: object, output: str | None):
+    flights = []
+    for value in (base, new):
+        flight = Flight.create(["bench"])
+        case = {"ms": [1.0]} | ({} if value is None else {"output": value})
+        (flight.tables / "report.jsonl").write_text(json.dumps(case, ensure_ascii=False) + "\n")
+        flight.finish(0)
+        flights.append(flight)
+    found = compare.compare({"base": flights[:1], "new": flights[1:]})
+    assert [dict(zip(found["columns"], row, strict=True))["output"] for row in found["rows"]] == [
+        output
+    ]
+
+
+def test_an_unread_op_is_not_a_removed_one(tmp_path: Path):
+    """Two equal flights show the spread, one lacks an op, and one lost the records of that op."""
+    found = []
+    for name, cycles, kept in (
+        ("a", 500, 2),
+        ("b", 600, 2),
+        ("removed", 500, 1),
+        ("unread", 500, 1),
+    ):
+        process = empty_process(tmp_path / name)
+        ops = [Op(1, 10_000, cycles), Op(2, 20_000, 500)]
+        workload(process, ops[:kept])
+        composed, lost = (12, 10) if name == "unread" else (2 * kept, 0)
+        process.row(
+            "telemetry", time_ns=10**9, composed=composed, read=composed - lost, overwritten=lost
+        )
+        found.append(collect(process))
+
+    def changes(new: Flight) -> dict[str, Any]:
+        answer = compare.compare({"base": found[:2], "new": [new]})
+        return {row[2]: (row[5], row[7]) for row in answer["rows"]}
+
+    assert changes(found[2])["Op1"] == pytest.approx((-0.05, 0.1))
+    assert changes(found[2])["Op2"][0] == pytest.approx(-(0.5 + (9.5 + 9.4) / 2))
+    assert changes(found[3])["Op2"][0] is None

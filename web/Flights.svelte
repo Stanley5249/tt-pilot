@@ -1,0 +1,80 @@
+<script module>
+  import { duration, moment, short } from "./lib.svelte.js";
+
+  /** Draw a state as text with a mark, so that color is not the only sign. */
+  export function stateCell({ value }) {
+    const cell = document.createElement("span");
+    cell.className = `state ${value}`;
+    cell.textContent = value;
+    return cell;
+  }
+
+  export function flightCell({ value }) {
+    if (value == null) return "";
+    const cell = document.createElement("a");
+    cell.href = `/${value}`;
+    cell.textContent = value;
+    return cell;
+  }
+
+  const text = { filter: "agTextColumnFilter" };
+  export const FLIGHT = { field: "flight", headerName: "Flight", filter: "agNumberColumnFilter", cellClass: "number", cellRenderer: flightCell };
+  const COLUMNS = [
+    FLIGHT,
+    { field: "state", headerName: "State", ...text, cellRenderer: stateCell },
+    { field: "submitted", headerName: "Submitted", ...text, cellClass: "number", valueFormatter: ({ value }) => moment(value) },
+    { field: "seconds", headerName: "Duration", filter: "agNumberColumnFilter", cellClass: "number right", headerClass: "ag-right-aligned-header", valueFormatter: ({ value }) => duration(value) },
+    { field: "project", headerName: "Project", ...text },
+    { field: "branch", headerName: "Branch", ...text },
+    { field: "agent", headerName: "Agent", ...text },
+    { field: "about", headerName: "Note or result", ...text, minWidth: 200, maxWidth: 260 },
+    { field: "command", headerName: "Command", ...text, cellClass: "code", minWidth: 360, flex: 1, valueFormatter: ({ value }) => short(value ?? "") },
+  ];
+</script>
+
+<script>
+  import Grid from "./Grid.svelte";
+  import { go } from "./lib.svelte.js";
+
+  let { found } = $props();
+  let filter = $state("");
+  let chosen = $state.raw([]);
+  let grid = $state();
+  let rows = $derived(
+    found?.flights
+      .filter((flight) => flight.parent == null)
+      .map((flight) => ({ ...flight, about: flight.note || flight.result })),
+  );
+  // The first one is the base, so the older one comes first.
+  let names = $derived(chosen.map((row) => row.flight).toSorted((a, b) => a - b).join(","));
+</script>
+
+<div class="page">
+  <header class="bar">
+    <input
+      type="search"
+      placeholder="Filter flights"
+      aria-label="Filter flights"
+      bind:value={filter}
+    />
+    {#if chosen.length > 1}
+      <button class="primary" onclick={() => go(`/${names}`)}>
+        Compare {names.replaceAll(",", ", ")}
+      </button>
+      <button onclick={() => grid.clear()}>Clear</button>
+    {/if}
+  </header>
+  {#if rows}
+    <Grid
+      bind:this={grid}
+      label="Flights"
+      columns={COLUMNS}
+      {rows}
+      id="flight"
+      {filter}
+      several
+      onselect={(rows) => (chosen = rows)}
+      onopen={(row) => go(`/${row.flight}`)}
+    />
+  {/if}
+</div>

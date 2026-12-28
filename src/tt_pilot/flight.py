@@ -2,9 +2,10 @@
 
     flights/184/
       flight.json      the command, where it came from, and how it ended
+      source.diff      how the checkout differed from its commit
       output.log       what it printed
-      tables/          measurements that the command wrote itself, one SQL table per file or folder
-      queries.jsonl    the questions that people and agents asked about it, with the answers
+      tables/          measurements that the command wrote itself, one SQL table per file
+      history.jsonl    what people and agents asked about it, and what they saw
       records/ ...     what the flight recorder saw, one folder per stream
 
 The numbers count up for the whole account, so a number finds a flight from every project, shell and worktree.
@@ -15,11 +16,13 @@ import fcntl
 import json
 import os
 import pwd
+import re
 import shlex
 import subprocess
 import time
 from collections.abc import Generator
 from dataclasses import asdict, dataclass, field, fields
+from datetime import datetime
 from pathlib import Path
 from signal import SIGINT, SIGTERM
 from typing import Any, Self
@@ -29,6 +32,10 @@ from tt_pilot.process import Process, shell_code
 
 FLIGHT = "TT_PILOT_FLIGHT"
 """The folder of the flight that a process belongs to."""
+TURN = "TT_PILOT_TURN"
+"""The folder of the flight that has the card for this process. A flight in a flight shares the turn of the outer one."""
+RECORD = ("off", "ops", "waits")
+"""What the flight recorder keeps: nothing, every op, or also what kernels wait for."""
 RECORDED = (
     "records",
     "replays",
@@ -91,11 +98,12 @@ def project_of(directory: str, repository: str) -> str:
     return common.parent.name if common.name == ".git" else common.name.removesuffix(".git")
 
 
-def caller() -> str:
-    """Name who runs tt-pilot, as far as the environment tells. A child process inherits the marks of an agent."""
+def caller() -> tuple[str, str]:
+    """Return the coding agent that runs tt-pilot and its session, as far as the environment tells."""
     if os.environ.get("CLAUDECODE") == "1":
-        return "Claude Code"
-    return "Codex" if os.environ.get("CODEX_THREAD_ID") else ""
+        return "Claude Code", os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    session = os.environ.get("CODEX_THREAD_ID", "")
+    return "Codex" if session else "", session
 
 
 def reason(log: Path) -> str:
@@ -103,7 +111,8 @@ def reason(log: Path) -> str:
     lines = [x.strip() for x in log.read_text(errors="replace").splitlines() if x.strip()]
     for i, line in enumerate(lines):
         if "error:" in line:  # of the compiler
-            return line[:300]
+            # Kernels are built from a copy. Its folder says nothing.
+            return re.sub(r"\S*/kernels/[0-9a-f]{32}/", "", line)[:300]
         if "| critical |" in line:  # of TTNN, before a hang can hide the exception
             return line.split("|")[-1].strip()[:300]
         if line == "info:" and lines[i + 1 :]:  # of TT_FATAL
@@ -121,10 +130,16 @@ class Flight:
     command: list[str] = field(default_factory=list)
     """What the user typed after `tt-pilot`, without the options for the flight itself."""
     note: str = ""
-    by: str = ""
+    agent: str = ""
     """The coding agent that started it, or nothing."""
+    session: str = ""
+    """The session of that agent, so that a night of experiments can be told from another one."""
     parent: int | None = None
     """The flight that started this one and shares its turn."""
+    variant: str = ""
+    """In a comparison, the edits that this flight ran with, or `base`."""
+    round: int | None = None
+    """In a comparison, how often the variant ran before. Round 0 of the base warms the card and does not count."""
     directory: str = field(default_factory=lambda: str(Path.cwd()))
     repository: str = ""
     branch: str = ""
@@ -132,8 +147,7 @@ class Flight:
     dirty: bool | None = None
     """Whether tracked files differed from the commit."""
     environment: dict[str, str] = field(default_factory=dict)
-    level: int = 0
-    """What the flight recorder keeps: 0 nothing, 1 every op, 2 also what kernels wait for."""
+    record: str = "off"
     disk_mb: int = 0
     submitted_realtime_ns: int = field(default_factory=time.time_ns)
     started_realtime_ns: int | None = None
@@ -147,14 +161,12 @@ class Flight:
     """The tt-pilot that runs the command and writes this folder."""
     dropped: dict[str, int] = field(default_factory=dict)
     """Rows that the disk limit removed from each stream."""
-    expired: bool = False
-    """Whether the device records are gone, because nobody opened the flight for some days."""
     collector_cpu_s: float = 0
     collector_peak_mb: int = 0
     result: str = ""
     """What a comparison found."""
-    moments: list[dict[str, Any]] | None = None
-    """The view ``moments``, the slowest one first. Unknown until somebody asks the flight something."""
+    worker: dict[str, Any] = field(default_factory=dict)
+    """What the warm worker could reuse, when it ran the command."""
 
     # -- all flights -------------------------------------------------------------------------
 
@@ -182,15 +194,20 @@ class Flight:
             newest = next(iter(cls.folders()), Path("0"))
             path = flights / str(int(newest.name) + 1)
             (path / "tables").mkdir(parents=True)
+        agent, session = caller()
         outer = os.environ.get(FLIGHT, "")
-        flight = cls(
-            path, command, by=caller(), parent=int(Path(outer).name) if outer else None, **about
-        )
+        given: dict[str, Any] = {
+            "parent": int(Path(outer).name) if outer else None,
+            "agent": agent,
+            "session": session,
+        }
+        flight = cls(path, command, **(given | about))
         flight.repository = repository_of(flight.directory)
         flight.branch = _git(flight.directory, "branch", "--show-current")
         flight.commit = _git(flight.directory, "rev-parse", "--short=10", "HEAD")
-        if flight.commit:
-            flight.dirty = bool(_git(flight.directory, "status", "--porcelain", "-uno"))
+        if flight.commit and (diff := _git(flight.directory, "diff", "--no-ext-diff", "HEAD")):
+            (path / "source.diff").write_text(diff + "\n", newline="\n")
+        flight.dirty = (path / "source.diff").exists() if flight.commit else None
         flight.environment = {
             key: value
             for key, value in sorted(os.environ.items())
@@ -202,14 +219,31 @@ class Flight:
     @classmethod
     def find(cls, name: str = "latest") -> Self:
         """Resolve a number, ``latest``, or the path of a copied flight."""
-        paths = cls.folders()
-        if name == "latest" and paths:
-            return cls.load(paths[0])
+        if name == "latest" and (found := cls._latest()):
+            return found
         path = home() / "flights" / name if name.isdecimal() else Path(name)
         if not path.is_dir():
-            recent = ", ".join(path.name for path in paths[:8]) or "none"
+            recent = ", ".join(path.name for path in cls.folders()[:8]) or "none"
             raise LookupError(f"no flight {name}. The newest are: {recent}")
         return cls.load(path)
+
+    @classmethod
+    def _latest(cls) -> Self | None:
+        """Return the newest flight of this agent session, or else of this project, or else of all.
+
+        Others use the card at the same time, so the newest of all is often not the one that the caller means.
+        """
+        flights = [flight for flight in cls.all() if flight.parent is None]
+        _, session = caller()
+        project = repository_of(Path.cwd())
+        ours = (f for f in flights if session and f.session == session)
+        near = (f for f in flights if project and f.repository == project)
+        return next(ours, None) or next(near, None) or next(iter(flights), None)
+
+    @classmethod
+    def select(cls, names: str) -> list[Self]:
+        """Resolve ``all``, one name, or several with commas between them."""
+        return cls.all() if names == "all" else [cls.find(name) for name in names.split(",")]
 
     @classmethod
     def load(cls, path: Path) -> Self:
@@ -217,7 +251,7 @@ class Flight:
         file = cls(path, process=None).file
         try:
             content = json.loads(file.read_text())
-            if kind := content.pop("kind", ""):
+            if kind := content.pop("kind", ""):  # before 0.3
                 content["command"] = [kind, *content["command"]]
                 content["submitted_realtime_ns"] = content["started_realtime_ns"]
                 content["process"] = {
@@ -225,11 +259,11 @@ class Flight:
                     "started": content.get("collector_started", ""),
                 }
                 content["started_ns"] = None if content.get("waiting") else content["started_ns"]
-                content["exit_code"] = (
-                    shell_code(content["exit_code"])
-                    if content.get("exit_code")
-                    else content.get("exit_code")
-                )
+                code = content.get("exit_code")
+                content["exit_code"] = shell_code(code) if code else code
+            if "level" in content:  # before 0.4
+                content["record"] = RECORD[content["level"]]
+                content["agent"] = content.get("by", "")
             known = {f.name for f in fields(cls)} - {"path"}
             process = content.get("process")
             values = {key: value for key, value in content.items() if key in known}
@@ -241,10 +275,12 @@ class Flight:
 
     def save(self) -> None:
         """Replace flight.json in one step, so a reader never sees half of it."""
-        content = {name: value for name, value in asdict(self).items() if name != "path"}
+        self._write({name: value for name, value in asdict(self).items() if name != "path"})
+
+    def _write(self, content: dict[str, Any]) -> None:
         temporary = self.path / "flight.json.tmp"
         temporary.write_text(json.dumps(content, indent=2) + "\n", newline="\n")
-        temporary.replace(self.path / "flight.json")
+        temporary.replace(self.file)
 
     def start(self) -> None:
         """Count the time from now, when its turn begins."""
@@ -260,27 +296,18 @@ class Flight:
             self.save()
 
     def revise(self, **changes: object) -> None:
-        """Change a finished flight that the caller locked, and keep what others wrote since we read it."""
-        latest = Flight.load(self.path)
-        for name, value in changes.items():
-            setattr(self, name, value)
-            setattr(latest, name, value)
-        latest.save()
-
-    def remember(self, sql: str, **answer: object) -> None:
-        """Keep a question about the flight and its answer, so that the next reader can follow the investigation."""
-        line = {"asked_realtime_ns": time.time_ns(), "by": caller(), "sql": sql} | answer
-        with (
-            locked(self.path),
-            (self.path / "queries.jsonl").open("a", newline="\n") as file,
-        ):
-            file.write(json.dumps(line, default=str) + "\n")
+        """Change some fields of a finished flight, and leave everything else in its file as it is."""
+        with locked(self.path):
+            content = json.loads(self.file.read_text()) | changes
+            for name, value in changes.items():
+                setattr(self, name, value)
+            self._write(content)
 
     @property
     def file(self) -> Path:
         """Where it is saved. Before 0.3, the name was run.json."""
-        file = self.path / "flight.json"
-        return file if file.exists() else self.path / "run.json"
+        file, old = self.path / "flight.json", self.path / "run.json"
+        return old if old.exists() and not file.exists() else file
 
     @property
     def number(self) -> int:
@@ -303,6 +330,11 @@ class Flight:
         spool = (self.path / "spool").resolve()
         ours = spool.name.startswith(f"tt-pilot-{self.number}-")  # and not that of the warm worker
         return spool if ours and spool.is_dir() else None
+
+    @property
+    def records(self) -> bool:
+        """Whether the flight recorder shall keep anything."""
+        return self.record != RECORD[0]
 
     @property
     def recorded(self) -> bool:
@@ -353,19 +385,32 @@ class Flight:
         """Whether it may still change."""
         return self.state in {"waiting", "running"}
 
-    def summary(self) -> dict[str, Any]:
-        """What the list of flights and the browser show."""
+    def row(self) -> dict[str, Any]:
+        """Return its row in the table `flights`, which the command line, the browser and SQL all show."""
         return {
             "flight": self.number,
             "state": self.state,
-            "submitted": self.submitted_realtime_ns // 1_000_000_000,
+            "submitted": datetime.fromtimestamp(self.submitted_realtime_ns // 10**9),  # noqa: DTZ006, for people
             "seconds": round(self.seconds, 1) if self.state != "lost" else None,
             "project": self.project,
             "branch": self.branch,
-            "by": self.by,
-            "command": self.title,
+            "commit": self.commit,
+            "dirty": self.dirty,
+            "agent": self.agent,
+            "session": self.session,
+            "command": shlex.join(self.command),
             "note": self.note,
             "result": self.result,
+            "exit_code": self.exit_code,
+            "record": self.record,
+            "parent": self.parent,
+            "variant": self.variant,
+            "round": self.round,
+            "directory": self.directory,
+            "started_ns": self.started_ns,
+            "ended_ns": self.ended_ns,
+            "worker": json.dumps(self.worker) if self.worker else None,
+            "path": str(self.path),
         }
 
     def files(self, stream: str) -> list[Path]:

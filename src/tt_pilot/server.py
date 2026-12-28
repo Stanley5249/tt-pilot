@@ -1,20 +1,19 @@
-"""Show flights in a browser: the same tables and questions as `tt-pilot query`, and the timeline in Perfetto."""
+"""Show flights in a browser: the tables and questions of `tt-pilot query`, and the timeline in Perfetto."""
 
 import contextlib
 import json
 import math
 import mimetypes
 import socket
-import textwrap
 import urllib.request
 import zipfile
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
 import duckdb
 import uvicorn
 from starlette.applications import Starlette
-from starlette.datastructures import QueryParams
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
@@ -22,20 +21,20 @@ from starlette.responses import FileResponse, PlainTextResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from tt_pilot import card, compare, database, perfetto
+from tt_pilot import card, compare, database, perfetto, warm
 from tt_pilot.cores import leave_step_core
-from tt_pilot.flight import Flight, locked
+from tt_pilot.flight import Flight
 
-ROWS = 500
-VERSION = "tt-pilot 0.3"
-OUTPUT_BYTES = 200_000
+ROWS = 5000
+VERSION = f"tt-pilot {version('tt-pilot')}"
+OUTPUT_BYTES = 1_000_000
 WEB = Path(__file__).parent / "web"
 
 
 def serve(path: str, port: int) -> None:
     """Serve until Ctrl-C. A server that already runs on the port serves the page as well."""
     address = f"http://127.0.0.1:{port}"
-    print(f"{address}{path}", flush=True)  # noqa: T201
+    print(f"{address}{path}", flush=True)  # noqa: T201 - the link to open
     with (
         contextlib.suppress(OSError),
         urllib.request.urlopen(f"{address}/api/version", timeout=1) as other,  # noqa: S310
@@ -67,112 +66,105 @@ def _plain(value: Any) -> Any:
     return str(value) if isinstance(value, int) and abs(value) > 2**53 else value
 
 
-def _about(flight: Flight) -> dict[str, Any]:
-    keys = (
-        "command",
-        "directory",
-        "commit",
-        "dirty",
-        "parent",
-        "level",
-        "exit_code",
-        "expired",
-        "started_ns",
-        "ended_ns",
-        "environment",
+def _select(request: Request) -> str | list[Flight]:
+    """Return the flights that the address names. A page of another site would leave questions, so refuse it."""
+    if request.headers.get("sec-fetch-site", "none") not in {"none", "same-origin"}:
+        raise LookupError("only the page of tt-pilot may ask")
+    names = request.path_params["flights"]
+    return names if names == "all" else Flight.select(names)
+
+
+def _one(request: Request) -> Flight:
+    flights = _select(request)
+    if isinstance(flights, str) or len(flights) != 1:
+        raise LookupError("choose one flight")
+    return flights[0]
+
+
+def _flights(_: Request) -> Response:
+    rows = [flight.row() | {"recorded": flight.recorded} for flight in Flight.all()]
+    return _json({"card": card.status(), "warm": warm.resident() is not None, "flights": rows})
+
+
+def _flight(request: Request) -> Response:
+    flight = _one(request)
+    diff = flight.path / "source.diff"
+    about = {"hang": flight.hang, "recorded": flight.recorded}
+    about |= {"environment": flight.environment, "output": flight.output.exists()}
+    about |= {"source_diff": diff.read_text(errors="replace") if diff.exists() else ""}
+    about |= {"trials": [f.row() for f in reversed(Flight.all()) if f.parent == flight.number]}
+    return _json(flight.row() | about)
+
+
+async def _note(request: Request) -> Response:
+    flight = _one(request)
+    if flight.active:
+        raise LookupError("write the note when the flight ended")
+    flight.revise(note=(await request.body()).decode())
+    return _json({"note": flight.note})
+
+
+def _tables(request: Request) -> Response:
+    return _json(database.tables(_select(request)))
+
+
+def _query(request: Request) -> Response:
+    return _json(
+        database.ask(_select(request), request.query_params["sql"], limit=ROWS, browser=True)
     )
-    more = {key: getattr(flight, key) for key in keys}
-    return (
-        flight.summary()
-        | more
-        | {
-            "title": flight.title,
-            "hang": flight.hang,
-            "path": str(flight.path),
-            "recorded": flight.recorded,
+
+
+def _compare(request: Request) -> Response:
+    """Compare the runs of a comparison, or other flights with the first one."""
+    by = request.query_params.get("by", "label")
+    if by not in compare.PARTS:
+        raise LookupError(f"compare by {', '.join(compare.PARTS)}")
+    base, *others = Flight.select(request.path_params["flights"])
+    sides = {compare.BASE: [base]} | {str(flight.number): [flight] for flight in others}
+    found = compare.compare(sides if others else compare.trials(base), by)
+    return _json([dict(zip(found["columns"], row, strict=True)) for row in found["rows"]])
+
+
+def _history(request: Request) -> Response:
+    """Return what was asked and answered, without a new line about this very question."""
+    with database.open_flights(_select(request), "history") as db:
+        found = db.execute("FROM history ORDER BY asked DESC")
+        names = [column[0] for column in found.description or []]
+        rows = [dict(zip(names, row, strict=True)) for row in found.fetchall()]
+    # The whole answer comes when somebody looks at it.
+    full = request.query_params.get("asked")
+    if full:
+        return _json(next(row for row in rows if str(row["asked_realtime_ns"]) == full))
+    return _json([{k: v for k, v in row.items() if k not in {"rows", "output"}} for row in rows])
+
+
+def _output(request: Request) -> Response:
+    file = _one(request).output
+    if not file.exists():
+        return PlainTextResponse("")
+    with file.open("rb") as log:
+        log.seek(max(0, (size := file.stat().st_size) - OUTPUT_BYTES))
+        text = log.read().decode(errors="replace")
+    return PlainTextResponse(text, headers={"X-Left-Out": str(max(0, size - OUTPUT_BYTES))})
+
+
+def _timeline(request: Request) -> Response:
+    """Export the trace, and return the address at which the viewer opens it."""
+    flight, query = _one(request), request.query_params
+    begin, end = (float(query[key]) if query.get(key) else None for key in ("from", "to"))
+    file = perfetto.trace(flight, begin, end)
+    trace = f"/api/{flight.number}/trace/{file.name}"
+    return _json(
+        {
+            "address": perfetto.address("/perfetto"),
+            "trace": trace,
+            "cores": "without-cores" not in file.name,
         }
     )
 
 
-def _flights(_: Request) -> Response:
-    flights = [flight.summary() | {"recorded": flight.recorded} for flight in Flight.all()]
-    return _json({"card": card.status(), "flights": flights})
-
-
-async def _note(request: Request) -> Response:
-    _refuse_others(request)
-    flight = Flight.find(request.path_params["flight"])
-    if flight.active:
-        raise LookupError("write the note when the flight ended")
-    note = (await request.body()).decode()
-    with locked(flight.path):
-        flight.revise(note=note)
-    return _json(_about(flight))
-
-
-def _refuse_others(request: Request) -> None:
-    """Refuse a request that a page of another site makes. Even one whose answer it cannot read would leave a question."""
-    if request.headers.get("sec-fetch-site", "none") not in {"none", "same-origin"}:
-        raise LookupError("only the page of tt-pilot may ask")
-
-
-def _flight(request: Request) -> Response:
-    _refuse_others(request)
-    name, what = request.path_params["flight"], request.path_params.get("what", "")
-    flight = None if name == "all" else Flight.find(name)
-    query = request.query_params
-    if what == "tables":
-        return _json(database.catalog(flight))
-    if what == "query":
-        return _json(
-            database.ask(flight, query["sql"], limit=ROWS, readonly=True, keep="keep" in query)
-        )
-    if not flight:
-        raise LookupError("choose a flight")
-    if what == "output":
-        return PlainTextResponse(_output(flight, query.get("trial")))
-    answers = {
-        "": lambda: _about(flight),
-        "summary": lambda: database.summary(flight),
-        "compare": lambda: _compare(flight, query),
-        "timeline": lambda: _timeline(flight, query, str(request.base_url).rstrip("/")),
-    }
-    return _json(answers[what]())
-
-
-def _compare(flight: Flight, query: QueryParams) -> list[dict[str, Any]]:
-    base = [Flight.find(number) for number in query["base"].split(",")]
-    chip, by = int(query.get("chip", "0")), query.get("by", "op")
-    return compare.flights(base, [flight], chip=chip, by=by)
-
-
-def _output(flight: Flight, trial: str | None) -> str:
-    file = flight.path / "trials" / f"{int(trial)}.log" if trial else flight.output
-    if not file.exists():
-        return ""
-    with file.open("rb") as log:
-        log.seek(max(0, file.stat().st_size - OUTPUT_BYTES))
-        return log.read().decode(errors="replace")
-
-
-def _timeline(flight: Flight, query: QueryParams, server: str) -> dict[str, Any]:
-    begin, end = (float(query[key]) if query.get(key) else None for key in ("from", "to"))
-    if any(t is not None and not 0 <= t < math.inf for t in (begin, end)) or (
-        end is not None and end <= (begin or 0)
-    ):
-        raise LookupError("a timeline needs seconds of the flight, and its end after its start")
-    file, exported = perfetto.trace(flight, begin, end, server)
-    note = textwrap.shorten(flight.note or flight.title, 64, placeholder="...")
-    return {
-        "left_out": exported.left_out,
-        "title": f"{flight.number} {note}",
-        "address": perfetto.address(exported, "/perfetto"),
-        "trace": f"/api/{flight.number}/trace/{file.name}",
-    }
-
-
 def _trace(request: Request) -> Response:
-    file = Flight.find(request.path_params["flight"]).path / request.path_params["file"]
+    file = _one(request).path / request.path_params["file"]
     if not (file.name.startswith("trace-") and file.is_file()):
         raise LookupError("no such timeline")
     return FileResponse(file, media_type="application/zstd")
@@ -200,9 +192,12 @@ def _version(_: Request) -> Response:
     return PlainTextResponse(VERSION)
 
 
-def _page(request: Request) -> Response:
-    name = "timeline.html" if request.url.path.endswith("/timeline") else "index.html"
-    return FileResponse(WEB / name, headers={"Cache-Control": "no-cache"})
+def _nothing(_: Request) -> Response:
+    return Response(status_code=404)
+
+
+def _page(_: Request) -> Response:
+    return FileResponse(WEB / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 def _problem(_: Request, error: Exception) -> Response:
@@ -213,15 +208,19 @@ app = Starlette(
     routes=[
         Route("/api/version", _version),
         Route("/api/flights", _flights),
-        Route("/api/{flight}/note", _note, methods=["PUT"]),
-        Route("/api/{flight}/trace/{file}", _trace),
-        Route("/api/{flight}", _flight),
-        Route("/api/{flight}/{what}", _flight),
-        Mount("/static", StaticFiles(directory=WEB)),
+        Route("/api/{flights}", _flight),
+        Route("/api/{flights}/note", _note, methods=["PUT"]),
+        Route("/api/{flights}/tables", _tables),
+        Route("/api/{flights}/query", _query),
+        Route("/api/{flights}/compare", _compare),
+        Route("/api/{flights}/history", _history),
+        Route("/api/{flights}/output", _output),
+        Route("/api/{flights}/perfetto", _timeline),
+        Route("/api/{flights}/trace/{file}", _trace),
+        Route("/api/{path:path}", _nothing),
+        Mount("/assets", StaticFiles(directory=WEB / "assets", check_dir=False)),
         Route("/perfetto/{path:path}", _perfetto),
-        Route("/{flight:int}/timeline", _page),
-        Route("/{flight}", _page),
-        Route("/", _page),
+        Route("/{path:path}", _page),
     ],
     # Another site could point its name at this address and read the answers.
     middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])],

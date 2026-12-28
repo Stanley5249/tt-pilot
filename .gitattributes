@@ -3,4 +3,4 @@
 # Lockfiles: avoid git merge conflict markers, mark generated, suppress noisy diffs
 uv.lock merge=binary linguist-language=TOML linguist-generated=true -diff
 bun.lock merge=binary linguist-generated=true
-src/tt_pilot/web/app.js linguist-generated=true
+src/tt_pilot/web/assets/** linguist-generated=true

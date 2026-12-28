@@ -63,7 +63,7 @@ class Collector:
     """Copy into a flight what the processes of its command record, from a thread, while the block runs."""
 
     def __init__(self, flight: Flight) -> None:
-        """Collect for ``flight``, or do nothing when it records at level 0."""
+        """Collect for ``flight``, or do nothing when it records nothing."""
         self.flight = flight
         self.spools: list[Path] = []
         self._begin: dict[tuple[str, str], int] = {}  # the first row of a stream that is ours
@@ -76,13 +76,13 @@ class Collector:
 
     def __enter__(self) -> Self:
         """Start to collect."""
-        if self.flight.level:
+        if self.flight.records:
             self._thread.start()
         return self
 
     def __exit__(self, *_: object) -> None:
         """Copy the rest. The flight must be complete when its turn ends."""
-        if not self.flight.level:
+        if not self.flight.records:
             return
         self._stop.set()
         self._thread.join()
@@ -96,17 +96,17 @@ class Collector:
 
     def environment(self) -> dict[str, str]:
         """Return what makes a new process record for this flight."""
-        if not self.flight.level:
+        if not self.flight.records:
             return {}
         self._own = Path(tempfile.mkdtemp(prefix=f"tt-pilot-{self.flight.number}-", dir="/dev/shm"))
         self.follow(self._own)
         # A server's first long program may be slower than any benchmark's.
         limit = hang.environment(self.flight.path / "hang", HANG_SECONDS)
-        return recorder(self._own, self.flight.level) | limit
+        return recorder(self._own, self.flight.record) | limit
 
     def follow(self, spool: Path, *, fresh: bool = True) -> None:
         """Collect from ``spool`` too. What a process recorded there for earlier flights is not ours."""
-        if not self.flight.level or spool in self.spools:
+        if not self.flight.records or spool in self.spools:
             return
         for path in [] if fresh else sorted(spool.glob("*/[!.]*.[0-9]*")):
             rows, first, done = read_stream(path)
@@ -229,7 +229,7 @@ COPY (SELECT {pid}::UINTEGER AS pid, * FROM stream) TO '{temporary}'
 
 def recover(flight: Flight) -> None:
     """Collect what the command of a flight recorded after its tt-pilot was killed, as far as it is still there."""
-    if flight.level and flight.state == "lost" and flight.spool:
+    if flight.records and flight.state == "lost" and flight.spool:
         collector = Collector(flight)
         collector.follow(flight.spool)
         collector.poll(final=True)

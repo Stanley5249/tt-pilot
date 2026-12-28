@@ -7,89 +7,41 @@ and source files. Installed packages stay imported. Modules from source trees do
 import contextlib
 import json
 import os
-import queue
+import select
 import signal
 import socket
 import sys
 import threading
 import time
-from dataclasses import dataclass, field
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 
 from tt_pilot import CorruptError, deadline, hang
 from tt_pilot.card import users
-from tt_pilot.warm import ROUND, VARIANT
 
 IDLE = float(os.environ.get("TT_PILOT_IDLE_SECONDS", "900"))
 COMMAND = "tt-pilot.command"
 
 
-@dataclass
-class Job:
-    """A command that a client sent, with its terminal."""
-
-    request: dict[str, Any]
-    files: list[int]
-    client: socket.socket
-    gone: threading.Event = field(default_factory=threading.Event)
-
-
 class Worker:
-    """Accept commands and run them in order."""
+    """Take one command after another from the socket. The client has the turn on the card, so there is one at a time."""
 
     def __init__(self, address: Path) -> None:
-        """Listen before the slow imports, so that clients can wait in line."""
+        """Listen before the slow imports, so that the first client can wait."""
         self.address = address
         self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         address.unlink(missing_ok=True)
         self.server.bind(str(address))
         self.server.listen()
-        self.jobs: queue.Queue[Job | None] = queue.Queue()
-        self.current: Job | None = None
+        self.server.settimeout(1)
+        self.report = address.with_name("hang") / hang.REPORT
         self.recorder: Any = None
-        self.lock = threading.Lock()  # of `current` and the signals to the main thread
-        threading.Thread(target=self._accept, name="tt-pilot", daemon=True).start()
-
-    # -- clients, in threads of their own ------------------------------------------
-
-    def _accept(self) -> None:
-        while True:
-            client, _ = self.server.accept()
-            threading.Thread(
-                target=self._talk, args=(client,), name="tt-pilot", daemon=True
-            ).start()
-
-    def _talk(self, client: socket.socket) -> None:
-        data, files, _, _ = socket.recv_fds(client, 1 << 20, 3)
-        while not data.endswith(b"\n"):
-            if not (more := client.recv(1 << 20)):
-                return
-            data += more
-        request = json.loads(data)
-        if request["do"] == "status":
-            now = self.current
-            state: dict[str, Any] = {"pid": os.getpid(), "waiting": self.jobs.qsize()}
-            state["running"] = now.request["argv"] if now else None
-            _send(client, state)
-            return
-        if request["do"] == "stop":
-            self.jobs.put(None)
-            return
-        job = Job(request, files, client)
-        self.jobs.put(job)
-        while client.recv(1):  # a client says nothing more, so this returns when it is gone
-            pass
-        job.gone.set()
-        with self.lock:
-            if self.current is job:
-                deadline.start("interrupt")
-                signal.pthread_kill(threading.main_thread().ident or 0, signal.SIGINT)
-
-    # -- commands, in the main thread ------------------------------------------------
+        self.ending = False
 
     def serve(self) -> None:
-        """Run commands until nobody sends one for a while."""
+        """Run commands until nobody sends one for a while, somebody else wants the card, or SIGTERM."""
+        signal.signal(signal.SIGTERM, self._end)
         import ttnn
 
         from tt_pilot.device import Resident
@@ -100,29 +52,40 @@ class Worker:
         interpreter = Interpreter()
         # A TTNN with the flight recorder gets a span around every command, so a recording tells commands apart.
         self.recorder = getattr(ttnn._ttnn, "flight_recorder", None)  # noqa: SLF001
-        while True:
-            if (job := self._next(resident.others)) is None:
-                break
-            if change := interpreter.outdated():
-                _send(job.client, {"again": change})
-                break
-            if not self._run(job, resident, interpreter):
-                break
-        # New clients must start a new worker from here on.
-        self.address.unlink(missing_ok=True)
-        with deadline.deadline("shut"):
-            resident.shut()
+        try:
+            while client := self._next(resident.others):
+                with client:
+                    if not (received := _receive(client)):
+                        continue
+                    request, files = received
+                    if change := interpreter.outdated():
+                        _send(client, {"again": change})
+                        break
+                    if not self._run(client, request, files, resident, interpreter):
+                        break
+        finally:
+            # New clients must start a new worker from here on.
+            self.address.unlink(missing_ok=True)
+            with deadline.deadline("shut"):
+                resident.shut()
 
-    def _next(self, others: set[int]) -> Job | None:
-        """The next command, or None when this process should close the card.
+    def _end(self, *_: object) -> None:
+        """Leave the command, if one runs, and then this process."""
+        self.ending = True
+        sys.exit(128 + signal.SIGTERM)
+
+    def _next(self, others: set[int]) -> socket.socket | None:
+        """Return the next client, or None when this process should close the card.
 
         others: processes that used the card before this one opened it, such as a monitor.
         """
         end = time.monotonic() + IDLE
         before: set[int] = set()
-        while time.monotonic() < end:
-            with contextlib.suppress(queue.Empty):
-                return self.jobs.get(timeout=1)
+        while time.monotonic() < end and not self.ending:
+            with contextlib.suppress(TimeoutError):
+                client, _ = self.server.accept()
+                client.settimeout(None)
+                return client
             # Another program waits for the card. One that only looks at it is gone the second time.
             now = set(users()) - others - {os.getpid()}
             if now & before:
@@ -130,106 +93,109 @@ class Worker:
             before = now
         return None
 
-    def _interrupt_after_hang(
-        self, job: Job, report: Path, started: float, stop: threading.Event
-    ) -> None:
-        """End a command once a program of it hung: every later wait for the device would time out as well."""
-        while not stop.wait(0.2):
-            if report.exists() and report.stat().st_mtime >= started:
-                with self.lock:
-                    if self.current is job:
+    @contextlib.contextmanager
+    def _interruptible(self, client: socket.socket, started: float) -> Generator[None]:
+        """Interrupt the block when the client is gone, or when a program hung, because later waits would time out too."""
+        lock, over = threading.Lock(), False
+
+        def watch() -> None:
+            while not over:
+                gone = select.select([client], [], [], 0.2)[0]  # a client says nothing more
+                if not gone and not (
+                    self.report.exists() and self.report.stat().st_mtime >= started
+                ):
+                    continue
+                with lock:
+                    if not over:
                         deadline.start("interrupt")
                         signal.pthread_kill(threading.main_thread().ident or 0, signal.SIGINT)
                 return
 
-    def _span(self, job: Job, began: int, code: int) -> None:
-        """Mark the time of a command in the recording, with what tt-pilot compare ran."""
-        if not (self.recorder and self.recorder.enabled()):
-            return
-        env = job.request["env"]
-        text = {"argv": job.request["argv"][:20], "code": code}
-        text |= {"variant": env.get(VARIANT, ""), "round": int(env.get(ROUND, -1))}
-        self.recorder.span(COMMAND, began, self.recorder.now_ns(), text=json.dumps(text))
-
-    def _run(self, job: Job, resident: Any, interpreter: Any) -> bool:  # noqa: PLR0915, one command from start to cleanup
-        """Run a command. Returns whether this process can run another one."""
-        with self.lock:
-            if job.gone.is_set():
-                return True
-            self.current = job
-        started = time.time()
-        with contextlib.suppress(OSError):  # the client may be gone
-            _send(job.client, {"begin": started})
-        begin = time.perf_counter()
-        resident.begin()
-        resident.watch(float(job.request["env"].get("TT_PILOT_HANG", hang.SECONDS)))
-        report = self.address.with_name("hang") / hang.REPORT
-        stop = threading.Event()
-        threading.Thread(
-            target=self._interrupt_after_hang,
-            args=(job, report, started, stop),
-            name="tt-pilot",
-            daemon=True,
-        ).start()
-        with _terminal(job.files):
-            began = self.recorder.now_ns() if self.recorder else 0
-            try:
-                code = interpreter.run(job.request)
-                self._span(job, began, code)
-            finally:
-                stop.set()
-                with self.lock:
-                    self.current = None
-            # The command has ended, so its cleanup gets its own time.
+        watcher = threading.Thread(target=watch, name="tt-pilot", daemon=True)
+        watcher.start()
+        try:
+            yield
+        finally:
+            with lock:
+                over = True
             deadline.cancel("interrupt")
-            deadline.start("cleanup")
+            watcher.join()
+
+    def _run(  # one command from start to cleanup
+        self,
+        client: socket.socket,
+        request: dict[str, Any],
+        files: list[int],
+        resident: Any,
+        interpreter: Any,
+    ) -> bool:
+        """Run a command. Returns whether this process can run another one."""
+        started, begin = time.time(), time.perf_counter()
+        _send(client, {"begin": started})
+        resident.begin()
+        resident.watch(float(request["env"].get("TT_PILOT_HANG", hang.SECONDS)))
+        with _terminal(files):
+            began = self.recorder.now_ns() if self.recorder else 0
+            code = 130  # an interrupt can come before the first line of the command
+            with contextlib.suppress(KeyboardInterrupt), self._interruptible(client, started):
+                code = interpreter.run(request)
+            if self.recorder and self.recorder.enabled():
+                text = json.dumps({"argv": request["argv"][:20], "code": code})
+                self.recorder.span(COMMAND, began, self.recorder.now_ns(), text=text)
             ran = time.perf_counter()
-            problem = hang.diagnostics(report, started, job.request["flight"])
+            problem = hang.diagnostics(self.report, started, request["flight"])
             hung = bool(problem)
             if hung:
                 code = code or 1
             else:
                 try:
-                    interpreter.clean()
-                    resident.end()
+                    with deadline.deadline("cleanup"):
+                        interpreter.clean()
+                        resident.end()
                 except CorruptError as error:
                     problem, code = str(error), 70
                 except Exception as error:  # noqa: BLE001, any of them makes this process useless
                     problem = str(error).splitlines()[0]
-            deadline.cancel("cleanup")
         if problem:
             reason, separator, details = problem.partition("\n")
             problem = f"{reason}, so the next command gets a new process{separator}{details}"
-        stats = resident.stats
+            self.address.unlink(missing_ok=True)
         answer = {
             "code": code,
             "seconds": round(ran - begin, 2),
             "cleanup": round(time.perf_counter() - ran, 2),
-            "mesh_reused": stats.mesh_reused,
-            "weights_reused": stats.weights_reused,
-            "weights_loaded": stats.weights_loaded,
+            "mesh_reused": resident.stats.mesh_reused,
+            "weights_reused": resident.stats.weights_reused,
+            "weights_loaded": resident.stats.weights_loaded,
             "problem": problem,
         }
-        if problem:
-            self.address.unlink(missing_ok=True)
-        print(
-            job.request["argv"], answer | {"kernels": len(stats.kernels)}, flush=True
-        )  # in the log
-        with contextlib.suppress(OSError):  # the client may be gone
-            _send(job.client, answer)
-        job.client.close()
+        print(request["argv"], answer, flush=True)  # in the log
+        _send(client, answer)
         if hung:
             # Closing the mesh would wait for the hung cores. The next worker resets the card.
             os._exit(1)
         return not problem
 
 
+def _receive(client: socket.socket) -> tuple[dict[str, Any], list[int]] | None:
+    """Return a command and its input and outputs, or nothing when the client left before it sent one."""
+    data, files, _, _ = socket.recv_fds(client, 1 << 20, 3)
+    while not data.endswith(b"\n"):
+        if not (more := client.recv(1 << 20)):
+            for file in files:
+                os.close(file)
+            return None
+        data += more
+    return json.loads(data), files
+
+
 def _send(client: socket.socket, message: dict[str, Any]) -> None:
-    client.sendall(json.dumps(message).encode() + b"\n")
+    with contextlib.suppress(OSError):  # the client may be gone
+        client.sendall(json.dumps(message).encode() + b"\n")
 
 
 @contextlib.contextmanager
-def _terminal(files: list[int]) -> Any:
+def _terminal(files: list[int]) -> Generator[None]:
     """Use a client's input and output for all code of this process, native code too."""
     own = [os.dup(n) for n in range(3)]
     for n, file in enumerate(files):
@@ -246,5 +212,5 @@ def _terminal(files: list[int]) -> Any:
 
 
 def main() -> None:
-    """Serve at the socket that the command line names. `tt_pilot.client.START` calls this."""
+    """Serve at the socket that the command line names. `tt_pilot.warm.START` calls this."""
     Worker(Path(sys.argv[1])).serve()
