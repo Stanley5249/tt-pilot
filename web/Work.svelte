@@ -21,6 +21,7 @@ GROUP BY label ORDER BY sum(own_us) DESC NULLS LAST`;
   let traces = $state.raw(null);
   let chosen = $state.raw(null);
   let found = $state.raw(null);
+  let shown = $state.raw(null); // the trace of the ops on the page, while those of the chosen one load
   let lost = $state.raw([]);
   let problem = $state("");
 
@@ -41,7 +42,11 @@ GROUP BY label ORDER BY sum(own_us) DESC NULLS LAST`;
   });
   $effect(() => {
     const now = chosen;
-    if (now) ask(ops(now)).then((rows) => now === chosen && (found = rows), (error) => (problem = error.message));
+    if (now)
+      ask(ops(now)).then(
+        (rows) => now === chosen && ([found, shown] = [rows, now]),
+        (error) => (problem = error.message),
+      );
   });
 
   const number = (digits, factor = 1) => ({ value }) =>
@@ -86,7 +91,7 @@ GROUP BY label ORDER BY sum(own_us) DESC NULLS LAST`;
   ]);
   const open = (sql) => link(names, "tables", { sql });
   const text = (value) => `'${value.replaceAll("'", "''")}'`;
-  const each = ({ label }) => open(`SELECT * FROM ops WHERE chip = ${chosen.chip} AND trace IS NOT DISTINCT FROM ${chosen.trace} AND label = ${text(label)} ORDER BY own_ns DESC`);
+  const each = ({ label }) => open(`SELECT * FROM ops WHERE chip = ${shown.chip} AND trace IS NOT DISTINCT FROM ${shown.trace} AND label = ${text(label)} ORDER BY own_ns DESC`);
 </script>
 
 {#if problem}
@@ -118,15 +123,15 @@ GROUP BY label ORDER BY sum(own_us) DESC NULLS LAST`;
       {/if}
     </section>
     <section aria-label="Ops">
-      <header>
-        <h2>
-          {chosen?.trace == null
-            ? "Ops outside traces"
-            : `Ops in one replay of trace ${chosen.trace}`}
-        </h2>
-        {#if chosen}<a href={open(ops(chosen))}>SQL</a>{/if}
-      </header>
-      {#if found}
+      {#if shown}
+        <header>
+          <h2>
+            {shown.trace == null
+              ? "Ops outside traces"
+              : `Ops in one replay of trace ${shown.trace}`}
+          </h2>
+          <a href={open(ops(shown))}>SQL</a>
+        </header>
         <Grid
           label="Ops"
           plain
