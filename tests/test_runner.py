@@ -567,6 +567,9 @@ def test_an_unknown_recorder_level_ends_before_the_flight(
     assert cli.main(["run", "-c", "pass"]) == 2
     assert f"TT_PILOT_RECORD can be 0 to 2, not '{level}'" in capsys.readouterr().err
     assert not flights()
+    with open_history() as db:
+        (error,) = db.execute("SELECT error FROM history WHERE kind = 'command'").fetchone()
+    assert error.startswith("TT_PILOT_RECORD")
 
 
 @pytest.mark.parametrize(
