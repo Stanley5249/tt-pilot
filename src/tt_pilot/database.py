@@ -23,6 +23,7 @@ from tt_pilot.flight import RECORDED, Flight, home, locked
 
 # Each file uses what the files before it created.
 TOPICS = (
+    "help",
     "host",
     "ops",
     "costs",
@@ -235,7 +236,8 @@ def _view(
 def open_all() -> duckdb.DuckDBPyConnection:
     """Open what is known about all flights, and the tables of all commands with the flight of each row."""
     db = duckdb.connect()
-    db.execute(files("tt_pilot").joinpath("sql/flights.sql").read_text())
+    for name in ("help", "flights"):
+        db.execute(files("tt_pilot").joinpath("sql", f"{name}.sql").read_text())
     names = [name for name, *_ in db.execute("DESCRIBE flights").fetchall()]
     for flight in Flight.all():
         row = vars(flight) | flight.summary()

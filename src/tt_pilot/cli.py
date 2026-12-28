@@ -314,7 +314,7 @@ def _logs(args: argparse.Namespace) -> int:
     file = flight.output if args.trial is None else flight.path / "trials" / f"{args.trial}.log"
     if not file.exists():
         trials = sorted((flight.path / "trials").glob("*.log"), key=lambda f: int(f.stem))
-        hint = f"Use --trial 1 to {len(trials)}" if trials else "It printed to a terminal"
+        hint = f"Use --trial 1 to {len(trials)}" if trials else "It printed to a terminal, or nothing"
         raise LookupError(f"flight {flight.number} has no such output. {hint}")
     with file.open(errors="replace") as lines:
         sys.stdout.writelines(deque(lines, args.n) if args.n else lines)
