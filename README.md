@@ -1,6 +1,8 @@
 # tt-pilot
 
-Share one Tenstorrent card between people and coding agents. Each `run` creates a flight. The flight waits for the card and keeps the command, output, workload measurements and device recording together. The CLI and web interface query the same data.
+Share one Tenstorrent card between people and coding agents, and see what each workload did on it.
+
+Every command on the card is a **flight**. A flight has a number, waits for its turn, and keeps the command, its output, its own measurements and what the chips recorded. The command line and the browser read a flight through the same SQL tables, and Perfetto draws it.
 
 ## Install
 
@@ -10,27 +12,31 @@ On Linux, install [uv](https://docs.astral.sh/uv/getting-started/installation/) 
 uv tool install --python 3.12 git+https://github.com/Stanley5249/tt-pilot
 ```
 
-Python scripts run in the environment of your workload, so prefix the command with `pixi run` or `uv run`. To see what the chips do, use a TTNN with the flight recorder, such as [TT-Metal v0.83.0-conda.5](https://github.com/Stanley5249/tt-metal/releases/tag/v0.83.0-conda.5). Everything else works with any TTNN, and saved flights need neither TTNN nor a card.
+A workload runs in its own environment, so prefix the command with `pixi run` or `uv run`. To see what the chips do, use a TTNN with the flight recorder, such as [TT-Metal v0.83.0-conda.5](https://github.com/Stanley5249/tt-metal/releases/tag/v0.83.0-conda.5). Everything else works with any TTNN, and saved flights need neither TTNN nor a card.
 
-## Run and inspect a benchmark
-
-Run your benchmark in its project environment. Replace `184` with the flight number printed by `run`. Other jobs can change which flight `latest` selects.
+## Use
 
 ```sh
-pixi run tt-pilot run bench.py
-tt-pilot query 184 health     # check recording coverage
-tt-pilot serve 184            # choose Timeline for Perfetto, then Ctrl-C to stop serving
-tt-pilot query 184 queries    # review saved queries and results
-tt-pilot stop                 # stop the idle warm worker
+pixi run tt-pilot run python bench.py    # waits for the card, and prints its number, such as 184
+tt-pilot show 184                        # where it came from, and how it ended
+tt-pilot perfetto 184                    # what the chips and the host did over time
+tt-pilot query 184 "SELECT label, sum(own_us) AS us FROM trace_ops GROUP BY 1 ORDER BY 2 DESC"
+tt-pilot serve                           # all flights in a browser
 ```
 
-`run` takes any other command too, such as `python bench.py`, a training binary or a server. If the card is busy, the command waits for its turn. `tt-pilot status` shows who has the card.
+Did an edit help? This runs the script on copies of your sources, with the unchanged code before and after each round:
 
-## Investigate a change
+```sh
+pixi run tt-pilot compare --rounds 3 --edit 'reader.cpp:kDepth = 1=>kDepth = 4' -- bench.py
+```
 
-[Compare edits](docs/usage.md#compare-edits) against repeated runs of unchanged code. Check outputs and run variation before attributing a speedup to an edit.
+A command can write `$TT_PILOT_FLIGHT/tables/loss.jsonl`. It becomes the table `loss`, beside the tables of tt-pilot.
 
-[Write your own measurements](docs/usage.md#add-your-own-measurements) to `$TT_PILOT_FLIGHT/tables/`. Join them to recorded work in SQL. Use [History](docs/usage.md#review-query-history) to see what an agent queried and what it received.
+What did an agent look at? Every question and its answer is a row of the table `history`:
+
+```sh
+tt-pilot query all "SELECT asked, flight, agent, sql, error FROM history ORDER BY asked DESC"
+```
 
 ## Documentation
 
