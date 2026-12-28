@@ -568,7 +568,7 @@ def test_an_unknown_recorder_level_ends_before_the_flight(
     assert f"TT_PILOT_RECORD can be 0 to 2, not '{level}'" in capsys.readouterr().err
     assert not flights()
     with open_history() as db:
-        (error,) = db.execute("SELECT error FROM history WHERE kind = 'command'").fetchone()
+        [(error,)] = db.execute("SELECT error FROM history WHERE kind = 'command'").fetchall()
     assert error.startswith("TT_PILOT_RECORD")
 
 
@@ -578,6 +578,9 @@ def test_an_unknown_recorder_level_ends_before_the_flight(
         ["run", "--timeout", "0", "bench.py"],
         ["compare", "--timeout", "-1", "--", "bench.py"],
         ["compare", "--rounds", "0", "--", "bench.py"],
+        ["compare", "--noise-percent", "nan", "--", "bench.py"],
+        ["compare", "--noise-percent", "-1", "--", "bench.py"],
+        ["log", "--rows", "-1"],
         ["record", "--disk", "-1", "--", "true"],
         ["record", "--buffer", "0", "--", "true"],
     ],

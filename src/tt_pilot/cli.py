@@ -456,11 +456,18 @@ def _count(text: str) -> int:
     return count
 
 
-def _megabytes(text: str) -> int:
-    size = int(text)
-    if size < 0:
-        raise argparse.ArgumentTypeError("use a nonnegative size")
-    return size
+def _nonnegative(text: str) -> int:
+    value = int(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError("use zero or a positive integer")
+    return value
+
+
+def _noise(text: str) -> float:
+    value = float(text)
+    if not 0 <= value < float("inf"):
+        raise argparse.ArgumentTypeError("use a finite, nonnegative percentage")
+    return value
 
 
 def _tolerance(text: str) -> float:
@@ -508,7 +515,10 @@ def _output(rows: int = 0) -> argparse.ArgumentParser:
     output = argparse.ArgumentParser(add_help=False)
     output.add_argument("--json", action="store_true", help="print JSON")
     output.add_argument(
-        "--rows", type=int, default=rows, help=f"limit table rows (default: {rows or 'all'})"
+        "--rows",
+        type=_nonnegative,
+        default=rows,
+        help=f"limit table rows (default: {rows or 'all'})",
     )
     return output
 
@@ -595,7 +605,7 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915, one place for the wh
     )
     sub.add_argument(
         "--noise-percent",
-        type=float,
+        type=_noise,
         default=NOISE_PERCENT,
         metavar="N",
         help=f"with --least: how much two runs of the same code usually differ (default: {NOISE_PERCENT})",
@@ -644,7 +654,7 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915, one place for the wh
     )
     sub.add_argument(
         "--disk",
-        type=_megabytes,
+        type=_nonnegative,
         metavar="MB",
         default=DISK_MB,
         help="what it may use. At the limit the oldest op records go. 0 for no limit",

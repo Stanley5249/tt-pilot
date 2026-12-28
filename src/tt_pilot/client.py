@@ -73,7 +73,7 @@ def account() -> Path:
     try:
         return Path(pwd.getpwuid(os.geteuid()).pw_dir)
     except KeyError:
-        raise LookupError(f"user {os.geteuid()} has no home folder in the user database")
+        raise LookupError(f"user {os.geteuid()} has no home folder in the user database") from None
 
 
 def home() -> Path:
@@ -129,9 +129,10 @@ def changed(old: str) -> str:
 
 def connect() -> socket.socket | None:
     """Reach the worker, if there is one."""
+    path = home() / "socket"
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        client.connect(str(home() / "socket"))
+        client.connect(str(path))
     except OSError:
         client.close()
         return None
