@@ -111,16 +111,13 @@ def holder() -> str:
         os.close(fd)
 
 
-def _turn_of(pid: int) -> str:
-    """Return the folder of the flight whose turn a process uses, or nothing."""
+def _shares(pid: int, folder: str) -> bool:
+    """Say whether a process uses the turn of a flight. What version 0.3 started names only its flight."""
     try:
-        environ = Path(f"/proc/{pid}/environ").read_bytes()
+        environ = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
     except OSError:
-        return ""
-    prefix = f"{TURN}=".encode()
-    return next(
-        (v[len(prefix) :].decode() for v in environ.split(b"\0") if v.startswith(prefix)), ""
-    )
+        return False
+    return bool(folder) and any(f"{name}={folder}".encode() in environ for name in (TURN, FLIGHT))
 
 
 def outsiders() -> dict[int, str]:
@@ -131,7 +128,7 @@ def outsiders() -> dict[int, str]:
     return {
         pid: command
         for pid, command in users().items()
-        if pid not in ours and not (now and _turn_of(pid) == now)
+        if pid not in ours and not _shares(pid, now)
     }
 
 
@@ -287,7 +284,7 @@ def _whom(process: Process, turn: str) -> tuple[Process, signal.Signals]:
         while (
             above
             and Path(f"/proc/{above.pid}/exe").readlink() == program
-            and _turn_of(above.pid) == turn
+            and _shares(above.pid, turn)
         ):
             if _handles_term(above.pid):
                 chosen = (above, signal.SIGTERM)
@@ -381,7 +378,7 @@ class Job:
         found = {
             _whom(process, turn)
             for process in map(Process.find, users())
-            if process and process not in skip and _turn_of(process.pid) == turn
+            if process and process not in skip and _shares(process.pid, turn)
         }
         for process, number in found:
             process.signal(number)
