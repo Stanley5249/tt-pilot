@@ -238,7 +238,7 @@ LIMIT = 90  # seconds for each attempt
 # tt-triage asks the process that hung which programs it runs, so nothing can be read after that process has ended.
 ENDED = (
     "no program of tt-metal runs on this host, so nothing says what the card did. "
-    "Read a hang before its process ends: set TT_METAL_OPERATION_TIMEOUT_SECONDS, or start it with `tt-pilot run --record 1`"
+    "Read a hang before its process ends: set TT_METAL_OPERATION_TIMEOUT_SECONDS, or start it with `tt-pilot run --record ops`"
 )
 
 
