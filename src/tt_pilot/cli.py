@@ -289,7 +289,7 @@ def _record(args: argparse.Namespace) -> int:
         client.say(f"a program hung, see {report}")
         print(json.loads(report.read_text())["summary"], file=sys.stderr)
     _report(recording)
-    return code if code >= 0 else 128 - code
+    return code
 
 
 def _hang(args: argparse.Namespace) -> int:

@@ -286,9 +286,10 @@ class Job:
         return self._over
 
     def code(self) -> int:
-        """Wait for the end and return the exit code, which is negative after a signal."""
+        """Wait for the end and return the exit code as a shell does, which is 128 and the number of a signal that ended it."""
         self.ended(block=True)
-        return self._started.wait()
+        code = self._started.wait()
+        return code if code >= 0 else 128 - code
 
     def ask(self) -> None:
         """Ask the command to end."""
@@ -344,18 +345,17 @@ def command(argv: list[str], env: dict[str, str], timeout: float | None) -> int:
                 job.ask()
                 job.code()
                 return client.LATE
-        code = job.code()
-    return code if code >= 0 else 128 - code
+        return job.code()
 
 
 def stop(flight: Recording) -> None:
     """Interrupt a flight, waiting or running, and wait until it ended."""
-    if flight.status not in {"waiting", "running"}:
+    if not flight.active:
         raise LookupError(f"flight {flight.path.name} is {flight.status} already")
     if not (flight.collector and flight.collector.signal(signal.SIGTERM)):
         raise LookupError(f"flight {flight.path.name} ended just now")
     told = time.monotonic() + STOPPING
-    while Recording.load(flight.path / "run.json").status in {"waiting", "running"}:
+    while Recording.load(flight.path / "run.json").active:
         if time.monotonic() > told:
             client.say("it still cleans up. A second `tt-pilot stop` sends SIGTERM to a command")
             told = float("inf")
@@ -364,9 +364,9 @@ def stop(flight: Recording) -> None:
 
 def wait(flight: Recording) -> int:
     """Wait until a flight ended and return its exit code."""
-    while flight.status in {"waiting", "running"}:
+    while flight.active:
         time.sleep(POLL_SECONDS)
         flight = Recording.load(flight.path / "run.json")
     if flight.exit_code is None:
         raise LookupError(f"flight {flight.path.name} has no exit code: {flight.status}")
-    return flight.exit_code if flight.exit_code >= 0 else 128 - flight.exit_code
+    return flight.exit_code

@@ -227,6 +227,7 @@ def test_only_a_second_stop_ends_a_command_that_ignores_the_first(desk: Desk, ki
     assert main(["stop", "latest"]) == 0
     assert end(running) == 128 + signal.SIGTERM
     assert Recording.find().status == "stopped"
+    assert Recording.find().exit_code == 128 + signal.SIGTERM  # in run.json and history as `wait` returns it
     assert desk.lines() == ["began", "interrupted"]
 
 

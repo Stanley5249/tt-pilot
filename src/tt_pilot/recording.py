@@ -75,7 +75,7 @@ def expire() -> None:
     oldest = time.time() - IDLE_DAYS * 86400
     for path in flights()[:-1]:
         with contextlib.suppress(LookupError, OSError):  # another version may have written it
-            if Recording.load(path / "run.json").status in {"waiting", "running"}:
+            if Recording.load(path / "run.json").active:
                 continue
         with contextlib.suppress(FileNotFoundError, BlockingIOError), locked(path, wait=False):
             if path.stat().st_mtime < oldest:
@@ -101,6 +101,7 @@ class Recording:
     started_ns: int = field(default_factory=time.monotonic_ns)
     ended_ns: int | None = None
     exit_code: int | None = None
+    """As a shell reports it: 128 and the number of the signal for a command that a signal ended."""
     collector: Process | None = field(default_factory=Process.current)
     """The process that writes this folder. None until it starts. In run.json, it is `collector_pid` and `collector_started`."""
     collector_cpu_s: float = 0
@@ -259,12 +260,17 @@ class Recording:
         if self.ended_ns is not None:
             if self.exit_code and (self.path / "hang" / hang.REPORT).exists():
                 return "hung"
-            if self.exit_code in {-SIGINT, -SIGTERM, 128 + SIGINT, 128 + SIGTERM}:
+            if self.exit_code in {128 + SIGINT, 128 + SIGTERM}:
                 return "stopped"  # as a user ends a server
             return {0: "complete", None: "ended"}.get(self.exit_code, "failed")
         if not (self.collector and self.collector.runs()):
             return "collector died"
         return "waiting" if self.waiting else "running"
+
+    @property
+    def active(self) -> bool:
+        """Whether the flight still waits for the card or runs, so that it may still change."""
+        return self.status in {"waiting", "running"}
 
     def files(self, stream: str) -> list[Path]:
         """List a stream's Parquet files, oldest first."""
