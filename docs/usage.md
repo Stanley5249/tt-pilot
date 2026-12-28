@@ -63,7 +63,7 @@ In Python, `tt_pilot.database.open_flights("41,42")` returns a DuckDB connection
 
 ### Review what was asked
 
-A command that uses the card is a flight. Every other command, except `logs`, is a row of `history` with the output or the rows that it printed. So is every query that somebody makes in the browser. Failed commands are there too.
+A command that uses the card is a flight. Every other command, except `logs`, is a row of `history` with what it printed. So is every query that somebody makes in the browser. Failed commands are there too.
 
 ```sh
 tt-pilot query 184 "SELECT asked, agent, sql, row_count, more FROM history ORDER BY asked"

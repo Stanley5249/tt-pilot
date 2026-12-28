@@ -395,7 +395,7 @@ def test_a_flight_remembers_its_questions(
     assert ask_flight([flight], "SELECT json_array_length(rows) FROM history WHERE more")[
         "rows"
     ] == [(300,)]
-    assert ask_flight([flight], "SELECT output FROM history WHERE command = 'show'")["rows"] == [
+    assert ask_flight([flight], "SELECT printed FROM history WHERE command = 'show'")["rows"] == [
         (shown,)
     ]
     query = (

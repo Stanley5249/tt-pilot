@@ -180,17 +180,24 @@ def _run(args: argparse.Namespace) -> int:
     return flight.exit_code
 
 
+def _compare_flights(args: argparse.Namespace) -> int:
+    if len(args.argv) != 2:  # noqa: PLR2004, a base and what it is compared with
+        raise LookupError("give two flights, or `--edit EDIT -- SCRIPT`")
+    base, new = (Flight.select(side) for side in args.argv)
+    found = compare.compare({compare.BASE: base, args.argv[1]: new}, args.by)
+    rows = _rows(found)
+    _table(rows if args.json or not args.n else rows[: args.n], args)
+    if silent := [str(f.number) for f in (*base, *new) if not f.recorded]:
+        say(f"no recording of the chips in {', '.join(silent)}")
+    for name in ("command", "record"):  # else the numbers may only say that the work differed
+        if len(kinds := {str(flight.row()[name]) for flight in (*base, *new)}) > 1:
+            say(f"the flights differ in {name}: {' | '.join(sorted(map(_cell, kinds)))}")
+    return 0
+
+
 def _compare(args: argparse.Namespace) -> int:
     if not args.edits and "--" not in args.typed:
-        if len(args.argv) != 2:  # noqa: PLR2004, a base and what it is compared with
-            raise LookupError("give two flights, or `--edit EDIT -- SCRIPT`")
-        base, new = (Flight.select(side) for side in args.argv)
-        found = compare.compare({compare.BASE: base, args.argv[1]: new}, args.by)
-        rows = _rows(found)
-        _table(rows if args.json or not args.n else rows[: args.n], args)
-        if silent := [str(f.number) for f in (*base, *new) if not f.recorded]:
-            say(f"no recording of the chips in {', '.join(silent)}")
-        return 0
+        return _compare_flights(args)
     if not (argv := warm.script(args.argv)):
         raise LookupError("give a script after `--`, such as `-- bench.py` or `-- python -m bench`")
     if not args.edits:
@@ -264,7 +271,9 @@ def _show(args: argparse.Namespace) -> int:
             print(f"{name:<10} {value}")
     if flight.state == "hung":
         print(f"\n{flight.hang}")
-    elif flight.state == "failed" and flight.output.exists():
+    elif flight.state == "failed" and not flight.output.exists():
+        print("\nno output was kept, so nothing here says why it failed")
+    elif flight.state == "failed":
         with flight.output.open(errors="replace") as lines:
             print("\nlast output\n" + "".join(deque(lines, 10)).rstrip())
     if lost:

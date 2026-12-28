@@ -113,7 +113,7 @@
           </div>
           <pre class="question">{full.sql ?? `${full.command} ${words(full.arguments)}`}</pre>
           {#if full.error}<pre class="problem">{full.error}</pre>{/if}
-          {#if full.output}<pre class="output">{full.output}</pre>{/if}
+          {#if full.printed}<pre class="output">{full.printed}</pre>{/if}
           {#if rowsOf?.columns.length}<Result found={rowsOf} flight={String(subject)} />{/if}
         </aside>
       {/if}

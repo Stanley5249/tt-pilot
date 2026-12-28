@@ -141,7 +141,7 @@ def _history(request: Request) -> Response:
     full = request.query_params.get("asked")
     if full:
         return _json(next(row for row in rows if str(row["asked_realtime_ns"]) == full))
-    return _json([{k: v for k, v in row.items() if k not in {"rows", "output"}} for row in rows])
+    return _json([{k: v for k, v in row.items() if k not in {"rows", "printed"}} for row in rows])
 
 
 def _output(request: Request) -> Response:
