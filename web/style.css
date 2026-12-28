@@ -1,6 +1,20 @@
-/* Catppuccin Latte, and Mocha in the dark. Every color of the page, the grid, the editor and the charts is one of these. */
+/* The page has its own fonts, because a system font may lack the weights between regular and bold. */
+@font-face {
+  font-family: Inter;
+  src: url("../node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2")
+    format("woff2");
+  font-weight: 100 900;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("../node_modules/@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2")
+    format("woff2");
+  font-weight: 100 800;
+}
+
+/* Catppuccin Latte, or Mocha after the button on top. Every color of the page, the grid, the editor and the charts is one of these. */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --page: light-dark(var(--ctp-latte-base), var(--ctp-mocha-base));
   --side: light-dark(var(--ctp-latte-mantle), var(--ctp-mocha-mantle));
   --line: light-dark(var(--ctp-latte-surface0), var(--ctp-mocha-surface0));
@@ -17,13 +31,40 @@
   --teal: light-dark(var(--ctp-latte-teal), var(--ctp-mocha-teal));
   --pink: light-dark(var(--ctp-latte-pink), var(--ctp-mocha-pink));
   --yellow: light-dark(var(--ctp-latte-yellow), var(--ctp-mocha-yellow));
+  --thumb: light-dark(var(--ctp-latte-overlay2), var(--ctp-mocha-overlay1));
   --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font:
-    13px/1.5 Inter,
+    500 13px/1.5 Inter,
     system-ui,
     sans-serif;
   color: var(--ink);
   background: var(--page);
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+}
+/* Always there, because columns that hide without a sign look like columns that do not exist. */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--thumb);
+  background-clip: content-box;
+  border: 2px solid transparent;
+  border-radius: 5px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--ink);
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-color: var(--thumb) transparent;
+    scrollbar-width: thin;
+  }
 }
 *,
 *::before,
@@ -164,6 +205,25 @@ nav > a[aria-current] {
   overflow: hidden;
 }
 
+nav button {
+  align-self: center;
+  flex: none;
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+  background: none;
+  border-color: transparent;
+  color: var(--quiet);
+}
+nav button svg,
+.out svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 /* A state is a word with a mark */
 .state {
   display: inline-flex;
@@ -226,6 +286,10 @@ main > section,
   padding: 12px 16px 32px;
   gap: 16px;
 }
+.body > .fill {
+  padding: 12px 16px;
+  gap: 12px;
+}
 .body > .scroll > * {
   flex: none;
 }
@@ -237,11 +301,13 @@ main > section,
 .bar {
   display: flex;
   align-items: center;
-  gap: 12px;
-  min-height: 44px;
-  padding: 6px 16px;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-height: 40px;
+  padding: 5px 16px;
 }
-.scroll .bar {
+.scroll .bar,
+.fill .bar {
   padding-inline: 0;
 }
 .empty {
@@ -258,14 +324,10 @@ main > section,
   overflow: auto;
 }
 .work {
-  display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 4fr);
-  gap: 24px;
-}
-.work section {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  height: 400px;
 }
 .work header {
   display: flex;
@@ -275,7 +337,7 @@ main > section,
 }
 h2 {
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 700;
 }
 .share {
   display: flex;
@@ -288,6 +350,13 @@ h2 {
 }
 .share .idle {
   background: var(--selected);
+}
+.grow {
+  flex: 1;
+  min-height: 0;
+}
+.tail {
+  flex: none;
 }
 .inset {
   display: flex;
@@ -385,40 +454,36 @@ input[type="checkbox"] {
 }
 
 /* One flight */
-.about {
-  padding: 10px 16px 4px;
-  min-height: 92px;
+.strip {
+  display: flex;
+  align-items: center;
+  gap: 4px 32px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--line);
 }
 .facts {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px 16px;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
 }
 .several {
+  padding: 8px 16px 4px;
   max-height: 30vh;
   overflow: auto;
 }
-.several .facts {
-  flex-wrap: nowrap;
-  white-space: nowrap;
-  overflow: hidden;
-}
-h1 {
-  font-size: 18px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
 .command {
-  margin-top: 4px;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 input.note {
-  width: 100%;
-  margin: 4px 0 0 -8px;
+  flex: 1 1 160px;
+  min-width: 80px;
+  margin-left: -24px;
   padding: 0 7px;
+  text-overflow: ellipsis;
   border-color: transparent;
 }
 input.note:hover:not(:disabled) {
@@ -430,14 +495,19 @@ input.note:disabled {
 .tabs {
   display: flex;
   gap: 20px;
-  padding: 0 16px;
-  border-bottom: 1px solid var(--line);
+  flex: none;
 }
 .tabs a {
-  padding: 6px 0;
+  padding: 7px 0 6px;
   color: var(--quiet);
   border-bottom: 2px solid transparent;
   margin-bottom: -1px;
+}
+.tabs .out {
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 .tabs a:hover {
   color: var(--ink);
@@ -467,8 +537,7 @@ summary {
 }
 .diff {
   white-space: pre;
-  overflow: auto;
-  max-height: 60vh;
+  overflow-x: auto;
 }
 .diff .added {
   color: var(--green);
@@ -490,16 +559,6 @@ summary {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-iframe {
-  flex: 1;
-  border: 0;
-  width: 100%;
-  visibility: hidden;
-}
-iframe.ready {
-  visibility: visible;
-}
-
 /* Tables and answers */
 .columns {
   flex: 1;
@@ -515,7 +574,7 @@ iframe.ready {
 }
 .tables h2 {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--quiet);
   padding: 10px 16px 2px;
 }
@@ -582,7 +641,6 @@ button.expand[aria-expanded="true"]::before {
 }
 .cm-editor {
   max-height: 30vh;
-  min-height: 52px;
   font-size: 12px;
 }
 .cm-editor.cm-focused {
@@ -632,6 +690,7 @@ button.expand[aria-expanded="true"]::before {
   gap: 2px 16px;
 }
 .evidence {
+  overflow: hidden;
   width: min(56%, 900px);
 }
 .evidence .question {
@@ -660,9 +719,9 @@ button.expand[aria-expanded="true"]::before {
   --plot-background: var(--side);
 }
 
-@media (width < 1100px) {
-  .work {
-    grid-template-columns: minmax(0, 1fr);
+@media (width < 1000px) {
+  .strip {
+    flex-wrap: wrap;
   }
 }
 @media (width < 760px) {

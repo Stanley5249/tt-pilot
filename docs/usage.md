@@ -41,7 +41,7 @@ tt-pilot serve                      # all of it in a browser, until Ctrl-C
 
 `note` adds to what others wrote, and an empty text clears it. If the checkout differed from its commit, the flight keeps the difference of the tracked files as `source_diff`.
 
-In the browser, the Overview of a recorded flight ranks its traces and the ops of the chosen one. Each list has a link to its SQL. Choose an op to see its single executions in Tables, and there a row to show that moment in Perfetto. The address holds the query and the chart, so you can send it or go back to it.
+In the browser, the Overview of a recorded flight ranks its traces. Choose one to see its ops. Its command, commit, variables and source changes are in Details. Each list has a link to its SQL. Choose an op to see its single executions in Tables, and there a row to show that moment in Perfetto. The address holds the query and the chart, so you can send it or go back to it.
 
 ### Folders of flights
 

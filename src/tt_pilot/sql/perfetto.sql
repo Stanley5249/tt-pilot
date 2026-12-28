@@ -76,7 +76,8 @@ WITH shown AS (
   -- A slice that crosses the ends of the part is cut there. Its details still describe all of it.
   SELECT owner, track, replace(name, 'generic:', '') AS name, greatest(start_ns, from_ns) AS start_ns,
     least(coalesce(end_ns, if(track LIKE 'missing%', to_ns, start_ns)), to_ns) AS end_ns, detail FROM timeline
-  WHERE coalesce(end_ns, if(track LIKE 'missing%', to_ns, start_ns)) >= from_ns AND start_ns <= to_ns),
+  WHERE coalesce(end_ns, if(track LIKE 'missing%', to_ns, start_ns)) >= from_ns AND start_ns <= to_ns
+  UNION ALL SELECT DISTINCT 'chip ' || chip, 'Tensix cores', 'left out, open a shorter part', from_ns, to_ns, NULL::JSON FROM ops WHERE NOT with_cores),
 used AS (
   SELECT * REPLACE (greatest(start_ns, from_ns) AS start_ns, least(end_ns, to_ns) AS end_ns), 'chip ' || chip || ' Tensix cores' AS owner, 'core ' || x || ',' || y AS track,
     struct_pack(call, replay, cycles, fpu, sfpu, unpacker, packer, noc_read_bytes := 32 * noc_read, noc_write_bytes := 32 * noc_write) AS activity,
@@ -113,9 +114,10 @@ drawn AS (
   SELECT 'track' AS kind, id AS track, owner AS name, NULL::BIGINT AS at_ns, NULL::BIGINT AS dur_ns, NULL::DOUBLE AS value, NULL::BIGINT AS arrow, {parent: if(owner = 'flight', NULL, 1), rank: id}::JSON AS args FROM groups
   -- The main thread has the number of its process.
   UNION ALL SELECT 'track', id, if(owner LIKE 'host%' AND track = replace(owner, 'host process', 'thread'), 'main thread', track), NULL, NULL, NULL, NULL, {parent: parent, rank: id, unit: unit}::JSON FROM tracks
-  -- End the slice of the flight at the cut, or Perfetto extends the last value of a counter past the data.
-  UNION ALL SELECT 'slice', id, if(length(label) > 64, left(label, 61) || '...', label), from_ns, to_ns - from_ns, NULL, NULL, {command: line, note: note}::JSON
-    FROM (SELECT note, command AS line, coalesce(nullif(trim(note), ''), regexp_replace(line, '(^| )/\S*/', '\1.../', 'g')) AS label FROM flights) JOIN groups ON owner = 'flight'
+  -- The slice of the flight begins with the flight in every part, so that a time has the same place on the ruler. It ends
+  -- at the cut, or Perfetto extends the last value of a counter past the data.
+  UNION ALL SELECT 'slice', id, if(length(label) > 64, left(label, 61) || '...', label), started, to_ns - started, NULL, NULL, {command: line, note: note}::JSON
+    FROM (SELECT started_ns AS started, note, command AS line, coalesce(nullif(trim(note), ''), regexp_replace(line, '(^| )/\S*/', '\1.../', 'g')) AS label FROM flights) JOIN groups ON owner = 'flight'
   UNION ALL SELECT 'slice', id, name, start_ns, end_ns - start_ns, NULL, NULL, detail FROM shown JOIN tracks USING (owner, track)
   UNION ALL SELECT 'slice', id, replace(label, 'generic:', ''), start_ns, end_ns - start_ns, NULL, NULL,
     -- Without waits, millions of empty fields would double the size.

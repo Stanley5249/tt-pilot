@@ -1,5 +1,5 @@
 <script>
-  import { address, duration, follow, get } from "./lib.svelte.js";
+  import { address, colors, duration, follow, get, turn } from "./lib.svelte.js";
   import Flight from "./Flight.svelte";
   import Flights from "./Flights.svelte";
   import History from "./History.svelte";
@@ -61,6 +61,21 @@
       <span class="state">Card free</span>
     {/if}
   </span>
+  <button
+    onclick={turn}
+    aria-label="Dark colors"
+    aria-pressed={colors.theme === "dark"}
+    title={colors.theme === "dark" ? "Use light colors" : "Use dark colors"}
+  >
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+      {#if colors.theme === "dark"}
+        <circle cx="8" cy="8" r="3" />
+        <path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1 1M12 12l1 1M3 13l1-1M12 4l1-1" />
+      {:else}
+        <path d="M13.5 9.5A6 6 0 0 1 6.5 2.5a6 6 0 1 0 7 7z" />
+      {/if}
+    </svg>
+  </button>
 </nav>
 
 <main>

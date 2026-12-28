@@ -5,7 +5,7 @@
   import { get, isNumber, link, show } from "./lib.svelte.js";
 
   /** found: an answer as the server gives it. flight: the flight of a row that does not name one. */
-  let { found, flight = "", view = "", chart = "", onchart } = $props();
+  let { found, flight = "", view = "", chart = "" } = $props();
   let chosen = $state(null);
   $effect(() => {
     found;
@@ -48,7 +48,6 @@
     columns={found.columns.map((name, i) => ({ name, type: found.types[i] }))}
     {rows}
     {chart}
-    {onchart}
   />
 {:else}
   <div class="split">
@@ -66,10 +65,20 @@
           {#if place && start?.number === place.number}
             <a
               class="button"
+              target="_blank"
               href={link(place.number, "perfetto", { at: `${start.from}-${start.to}` })}
             >
               Show in Perfetto
             </a>
+            {#if start.to > start.from}
+              <a
+                class="button"
+                target="_blank"
+                href={link(place.number, "perfetto", { from: start.from, to: start.to })}
+              >
+                Only this part
+              </a>
+            {/if}
           {/if}
           <button class="close" onclick={() => (chosen = null)}>Close</button>
         </div>

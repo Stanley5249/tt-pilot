@@ -66,7 +66,7 @@
       </select>
     </label>
   </div>
-  <div class="inset" style:height="{Math.min(rows.length || 2, 16) * 28 + 36}px">
+  <div class="inset grow">
     <Grid label="Comparison" {columns} {rows} {context} id="id" />
   </div>
 {/if}

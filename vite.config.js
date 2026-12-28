@@ -13,7 +13,11 @@ export default defineConfig({
     emptyOutDir: false,
     chunkSizeWarningLimit: 2000,
     rolldownOptions: {
-      output: { entryFileNames: "assets/app.js", assetFileNames: "assets/app[extname]" },
+      output: {
+        entryFileNames: "assets/app.js",
+        assetFileNames: ({ names }) =>
+          names[0].endsWith(".css") ? "assets/app.css" : "assets/[name][extname]",
+      },
     },
   },
 });

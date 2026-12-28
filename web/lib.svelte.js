@@ -8,6 +8,30 @@ function read() {
   return { names: decodeURIComponent(names), tab, query: location.search };
 }
 
+/** The colors, as the button on top chose them. index.html sets them before the first paint. */
+export const colors = $state({ theme: document.documentElement.dataset.theme });
+
+/** Perfetto is another page of this server. It gets the same colors when it opens, and no banner about cookies it never sets. */
+function share() {
+  const settings = JSON.parse(localStorage.getItem("perfettoSettings") ?? "{}");
+  localStorage.setItem("perfettoSettings", JSON.stringify({ ...settings, theme: colors.theme }));
+  localStorage.setItem("cookieAck", "true");
+}
+share();
+
+export function turn() {
+  colors.theme = colors.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = colors.theme;
+  localStorage.setItem("theme", colors.theme);
+  share();
+}
+
+// Another browser tab of ours changed the colors.
+addEventListener(
+  "storage",
+  ({ key, newValue }) => key === "theme" && newValue && newValue !== colors.theme && turn(),
+);
+
 addEventListener("popstate", () => Object.assign(address, read()));
 
 /** Go to a page. `replace` changes the present one, so that back leaves it. */
@@ -20,7 +44,8 @@ export function go(path, { replace = false } = {}) {
 /** Follow links of our own pages without loading the page again. */
 export function follow(event) {
   const link = event.target.closest?.("a[href^='/']");
-  if (!link || event.button || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (!link || link.target || event.button || event.ctrlKey || event.metaKey || event.shiftKey)
+    return;
   event.preventDefault();
   go(link.getAttribute("href"));
 }
@@ -45,8 +70,16 @@ export function duration(seconds) {
   return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} min`;
 }
 
-/** The command for a list, where the folder of a script far away would hide the rest. */
-export const short = (command) => command.replace(/(^|\s|')\/[^\s']*\/(?=[^\s'/])/g, "$1.../");
+const OURS =
+  /^(?:run|record)\s+((?:(?:--cold|--(?:timeout|record|disk-mb|tree)[ =]\S+)\s+)*)(?:--\s+)?/;
+/** What a command runs, and how: from its first long option on, then our own options. Folders would hide both. */
+export function brief(command) {
+  const ours = OURS.exec(command)?.[1].trim();
+  const text = command.replace(OURS, "").replace(/(^|\s|')\/[^\s']*\/(?=[^\s'/])/g, "$1.../");
+  const at = text.search(/\s--[a-z]/);
+  const [what, how] = at < 0 ? [text, ""] : [text.slice(0, at), text.slice(at)];
+  return [what, ours ? `${how} (${ours})` : how];
+}
 
 /** A short local time, with the year only when it is another one. */
 export function moment(text) {

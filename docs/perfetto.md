@@ -6,15 +6,15 @@ tt-pilot perfetto 184 --from 31.4 --to 32.6   # a part, in seconds of the flight
 tt-pilot perfetto 184 -o part.pftrace.zst     # a file for ui.perfetto.dev
 ```
 
-In `tt-pilot serve`, open the tab Perfetto of a flight, or choose a row with a time in Tables and then **Show in Perfetto**.
+In `tt-pilot serve`, choose **Perfetto** beside the tabs of a flight, or a row with a time in Tables and then **Show in Perfetto**. Both open a new browser tab.
 
 Perfetto is bundled and works offline. If your browser runs on another machine, forward the port first, such as with `ssh -L 9002:127.0.0.1:9002 HOST`. A trace holds names and paths of the workload, so read it before you share it.
 
 ## Long recordings
 
-A flight opens with every op on every core. Above [4 million core slices](../src/tt_pilot/perfetto.py) the tracks of the cores are left out, because Perfetto needs about half a minute and 4 GB of memory for that many. The ops, the replays and the use of each chip stay. Open a shorter part to see the cores. The page has a link for the first 10 seconds.
+A flight opens with every op on every core. Above [4 million core slices](../src/tt_pilot/perfetto.py) the tracks of the cores are left out, because Perfetto needs about half a minute and 4 GB of memory for that many. The ops, the replays and the use of each chip stay. To see the cores, open a shorter part with `--from` and `--to`, or choose a row such as an engine step in Tables and then **Only this part**.
 
-The time axis counts from the start of the flight. SQL times such as `ops.start_ns` use the monotonic clock of the host, so subtract `flights.started_ns` first.
+The time axis counts from the start of the flight, also in a part. SQL times such as `ops.start_ns` use the monotonic clock of the host, so subtract `flights.started_ns` first.
 
 ## Tracks
 

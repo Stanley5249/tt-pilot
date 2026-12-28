@@ -4,6 +4,7 @@
 </script>
 
 <script>
+  import Axes from "./Axes.svelte";
   import Editor from "./Editor.svelte";
   import { address, get, go, link } from "./lib.svelte.js";
   import Result from "./Result.svelte";
@@ -123,6 +124,13 @@
             Chart
           </button>
         </div>
+        {#if view === "chart"}
+          <Axes
+            columns={found.columns.map((name, i) => ({ name, type: found.types[i] }))}
+            chart={query.get("chart")}
+            onchart={(chart) => change({ chart })}
+          />
+        {/if}
         <span class="quiet number" role="status">
           {busy
             ? "Running"
@@ -135,13 +143,7 @@
     {#if problem}
       <pre class="problem" role="alert">{problem}</pre>
     {:else if found}
-      <Result
-        {found}
-        flight={names}
-        {view}
-        chart={query.get("chart")}
-        onchart={(chart) => change({ chart })}
-      />
+      <Result {found} flight={names} {view} chart={query.get("chart")} />
     {/if}
   </section>
 </div>

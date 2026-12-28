@@ -5,7 +5,9 @@ import json
 import re
 import tempfile
 import threading
+from collections.abc import Mapping
 from pathlib import Path
+from urllib.parse import quote, urlencode
 
 import duckdb
 
@@ -102,11 +104,28 @@ def _workload(db: duckdb.DuckDBPyConnection) -> tuple[str, str]:
     return slices, " UNION ALL ".join(values)
 
 
-def address(ui: str) -> str:
-    """Return the page of Perfetto that opens all groups but the cores."""
-    from urllib.parse import quote
+def address(flight: Flight, query: Mapping[str, str], here: str) -> str:
+    """Return the page of Perfetto that shows a flight.
 
+    ``from`` and ``to`` export only that part, and ``at`` shows a time in the whole flight, all in seconds of the flight.
+    ``here`` is the address of the server, because Perfetto takes no relative one.
+    """
+    part = {key: query[key] for key in ("from", "to") if query.get(key)}
     commands = [
         {"id": "dev.perfetto.ExpandTracksByRegex", "args": [r"^(?!.*Tensix cores$).*$"]},
     ]
-    return f"{ui}/#!/?startupCommands={quote(json.dumps(commands), safe='')}&hideSidebar=true&hideStatusbar=true"
+    options = {
+        # The end of the path names the tab of the browser.
+        "url": f"{here}api/{flight.number}/perfetto/Flight {flight.number}{'?' if part else ''}{urlencode(part)}",
+        "startupCommands": json.dumps(commands),
+        "hideSidebar": "true",
+        "hideStatusbar": "true",
+    }
+    if query.get("at") or part:
+        ends = query["at"].split("-") if query.get("at") else [part.get("from", 0), part.get("to", flight.seconds)]  # fmt: skip
+        start, end = (float(value) for value in ends)
+        # A row has some time around it, also when it is a moment.
+        around = max(0.75 * (end - start), 5e-4) if query.get("at") else 0
+        options["visStart"] = str(max(0, round((start - around) * 1e9)))
+        options["visEnd"] = str(round((end + around) * 1e9))
+    return f"/perfetto/#!/?{urlencode(options, quote_via=quote)}"

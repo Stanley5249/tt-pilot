@@ -4,6 +4,7 @@ import json
 from collections import Counter
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl
 
 import pytest
 from conftest import Op, Process, collect, rows
@@ -217,6 +218,9 @@ def test_slices_are_cut_at_the_ends_of_the_part(served: Connection, tmp_path: Pa
     parts = [e for e in events if "name" in e and e["track"] != "flight"]
     assert min(e["at"] for e in parts) == 4 * MS
     assert max(e["at"] + e["dur"] for e in parts) == 19.5 * MS
+    # The flight begins where it began, so a part has the ruler of the whole flight.
+    [flight] = [e for e in events if "name" in e and e["track"] == "flight"]
+    assert (flight["at"], flight["at"] + flight["dur"]) == (0, 19.5 * MS)
     [step] = [e for e in parts if e["track"] == "engine_steps"]
     assert step["args"]["engine_step"] == 1
 
@@ -326,7 +330,11 @@ def test_too_many_slices_leave_out_the_cores(
     served.close()
     file = perfetto.trace(Flight.find())
     assert file.name.endswith("-without-cores.pftrace.zst")
-    assert not [e for e in read(file) if e["owner"].endswith("cores")]
+    events = read(file)
+    assert not [e for e in events if e["owner"].endswith("cores")]
+    assert {e["name"] for e in events if e["track"] == "Tensix cores"} == {
+        "left out, open a shorter part"
+    }
     assert perfetto.trace(Flight.find()) == file
     with pytest.raises(LookupError, match="an end after its start"):
         perfetto.trace(Flight.find(), 2, 1)
@@ -402,17 +410,21 @@ def test_serves_flights_and_nothing_else(served: Connection) -> None:
     viewer = client.get("/perfetto/")
     assert b"frontend_bundle.js" in viewer.content
     assert "connect-src 'self'" in viewer.headers["content-security-policy"]
-    timeline = get("/api/1/perfetto?from=0.001&to=0.02")
-    assert timeline["address"].startswith("/perfetto/#!/")
-    assert timeline["cores"]
-    assert get(timeline["trace"]).startswith(b"\x28\xb5\x2f\xfd")  # zstd
-    assert get("/api/1/perfetto?from=0.001&to=0.02") == timeline
+    # The address of a flight leads to Perfetto, which asks for the trace.
+    for query, first, last in (("from=0.001&to=0.02", 1, 20), ("at=0.01-0.012", 8.5, 13.5)):
+        moved = client.get(f"/1/perfetto?{query}", follow_redirects=False).headers["location"]
+        page, _, options = moved.partition("#!/?")
+        opened = dict(parse_qsl(options))
+        assert page == "/perfetto/"
+        assert (opened["visStart"], opened["visEnd"]) == (str(int(first * MS)), str(int(last * MS)))
+        assert opened["url"] == "http://127.0.0.1/api/1/perfetto/Flight 1" + (
+            f"?{query}" if "from" in query else ""
+        )
+        assert get(opened["url"]).startswith(b"\x28\xb5\x2f\xfd")  # zstd
     for path in (
         "/api/3",
-        "/api/1/trace/flight.json",
-        "/api/1/trace/..%2Fflight.json",
-        "/api/1/perfetto?from=x",
-        "/api/1/perfetto?from=2&to=1",
+        "/api/1/perfetto/x?from=x",
+        "/api/1/perfetto/x?from=2&to=1",
         "/api/1/query?sql=DROP VIEW ops",
         "/perfetto/..%2Fflight.json",
         "/assets/..%2F..%2Fserver.py",

@@ -1,9 +1,9 @@
 <script>
-  import { address, duration, get, link, moment, short } from "./lib.svelte.js";
+  import { address, duration, get, link, brief } from "./lib.svelte.js";
+  import Details from "./Details.svelte";
   import History from "./History.svelte";
   import Output from "./Output.svelte";
   import Overview from "./Overview.svelte";
-  import Perfetto from "./Perfetto.svelte";
   import Tables from "./Tables.svelte";
 
   /** names: one flight, or several with commas between them. */
@@ -40,9 +40,20 @@
     return () => clearInterval(timer);
   });
 
+  let compared = $derived(!one || Boolean(flight?.trials.some((trial) => trial.variant && trial.variant !== "base")));
+  let worked = $derived(Boolean(flight?.recorded) && !running);
+  // Lists that scroll fill the page, so that the wheel moves one thing. The details then have a tab of their own.
+  let full = $derived(compared || worked);
+
   let tabs = $derived(
     one
-      ? [["", "Overview"], ["perfetto", "Perfetto"], ["tables", "Tables"], ["output", "Output"], ["history", "History"]]
+      ? [
+          ["", "Overview"],
+          ["tables", "Tables"],
+          ["output", "Output"],
+          ["history", "History"],
+          ...(full ? [["details", "Details"]] : []),
+        ]
       : [["", "Comparison"], ["tables", "Tables"], ["history", "History"]],
   );
 
@@ -61,68 +72,77 @@
 </script>
 
 <div class="page">
-  <header class="about">
-    {#if flight}
-      <div class="facts">
-        <h1>{flight.flight || names}</h1>
-        <span class="state {flight.state}">
-          {flight.state}{flight.exit_code ? `, exit code ${flight.exit_code}` : ""}
-        </span>
-        <span class="number">{duration(flight.seconds)}</span>
-        <span>{flight.project}</span>
-        <span class="code">{flight.commit}{flight.dirty ? " with edits" : ""}</span>
-        <span class="number quiet">{moment(flight.submitted)}</span>
-        {#if flight.agent}<span class="quiet">{flight.agent}</span>{/if}
-        {#if flight.parent}<a href="/{flight.parent}">part of {flight.parent}</a>{/if}
-        {#if flight.variant}<span>{flight.variant}, round {flight.round}</span>{/if}
-      </div>
-      <p class="code command" title={flight.command}>{short(flight.command)}</p>
-      <input
-        class="note"
-        aria-label="Note"
-        placeholder={running ? "A note can be written after the end" : "Add a note"}
-        disabled={running}
-        value={flight.note}
-        onchange={note}
-        onkeydown={(event) => event.key === "Enter" && event.target.blur()}
-      />
-    {:else if !one}
-      <ul class="several">
-        {#each names.split(",") as name, i (name)}
-          {@const row = flights.find((flight) => String(flight.flight) === name)}
-          <li class="facts">
-            <a class="number" href="/{name}">{name}</a>
-            {#if row}
-              <span class="state {row.state}">{row.state}</span>
-              <span class="number">{duration(row.seconds)}</span>
-              {#if row.note}<span>{row.note}</span>{/if}
-              <span class="code">{short(row.command)}</span>
-            {/if}
-            {#if i === 0}<span class="quiet">base</span>{/if}
-          </li>
-        {/each}
-      </ul>
-    {/if}
-    {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
-  </header>
-  {#if flight || !one}
-    <div class="tabs" role="tablist">
-      {#each tabs as [name, title] (name)}
-        <a
-          role="tab"
-          aria-selected={tab === name}
-          href={link(names, name) + (tab === name ? address.query : (left[name] ?? ""))}
-        >
-          {title}
-        </a>
+  {#if !one}
+    <ul class="several">
+      {#each names.split(",") as name, i (name)}
+        {@const row = flights.find((flight) => String(flight.flight) === name)}
+        <li class="facts">
+          <a class="number" href="/{name}">{name}</a>
+          {#if row}
+            <span class="state {row.state}">{row.state}</span>
+            <span class="number">{duration(row.seconds)}</span>
+            {#if row.note}<span>{row.note}</span>{/if}
+            <span class="code">{brief(row.command)[0]}</span>
+          {/if}
+          {#if i === 0}<span class="quiet">base</span>{/if}
+        </li>
       {/each}
-    </div>
+    </ul>
+  {/if}
+  {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+  {#if flight || !one}
+    <header class="strip">
+      <div class="tabs" role="tablist">
+        {#each tabs as [name, title] (name)}
+          <a
+            role="tab"
+            aria-selected={tab === name}
+            href={link(names, name) + (tab === name ? address.query : (left[name] ?? ""))}
+          >
+            {title}
+          </a>
+        {/each}
+        {#if one}
+          <!-- Its wheel zooms and its keys move, so it gets a browser tab of its own. -->
+          <a class="out" href={link(names, "perfetto")} target="_blank">
+            Perfetto
+            <svg width="12" height="12" viewBox="0 0 12 12" role="img" aria-label="in a new tab">
+              <path d="M4.5 2H2v8h8V7.5M7 2h3v3M10 2 5.5 6.5" />
+            </svg>
+          </a>
+        {/if}
+      </div>
+      {#if flight}
+        <div class="facts">
+          <span class="state {flight.state}">
+            {flight.state}{flight.exit_code ? `, exit code ${flight.exit_code}` : ""}
+          </span>
+          <span class="number">{duration(flight.seconds)}</span>
+          {#if flight.parent}<a href="/{flight.parent}">part of {flight.parent}</a>{/if}
+          {#if flight.variant}<span>{flight.variant}, round {flight.round}</span>{/if}
+          <span class="code command" title={flight.command}>{brief(flight.command)[0]}</span>
+        </div>
+        <input
+          class="note"
+          aria-label="Note"
+          title={flight.note}
+          placeholder={running ? "A note can be written after the end" : "Add a note"}
+          disabled={running}
+          value={flight.note}
+          onchange={note}
+          onkeydown={(event) => event.key === "Enter" && event.target.blur()}
+        />
+      {/if}
+    </header>
     <div class="body">
       {#if opened[""]}
-        <div hidden={tab !== ""} class="scroll"><Overview {names} {flight} /></div>
+        <div hidden={tab !== ""} class={full ? "fill" : "scroll"}>
+          <Overview {names} {flight} {compared} {worked} active={active && tab === ""} />
+          {#if !full}<Details {names} {flight} {compared} />{/if}
+        </div>
       {/if}
-      {#if opened.perfetto}
-        <div hidden={tab !== "perfetto"}><Perfetto {flight} active={tab === "perfetto"} /></div>
+      {#if opened.details && flight}
+        <div hidden={tab !== "details"} class="scroll"><Details {names} {flight} {compared} /></div>
       {/if}
       {#if opened.tables}
         <div hidden={tab !== "tables"}><Tables {names} active={tab === "tables"} /></div>

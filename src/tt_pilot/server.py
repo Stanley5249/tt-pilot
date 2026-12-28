@@ -17,7 +17,7 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
-from starlette.responses import FileResponse, PlainTextResponse, Response
+from starlette.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
@@ -155,25 +155,16 @@ def _output(request: Request) -> Response:
 
 
 def _timeline(request: Request) -> Response:
-    """Export the trace, and return the address at which the viewer opens it."""
-    flight, query = _one(request), request.query_params
-    begin, end = (float(query[key]) if query.get(key) else None for key in ("from", "to"))
-    file = perfetto.trace(flight, begin, end)
-    trace = f"/api/{flight.number}/trace/{file.name}"
-    return _json(
-        {
-            "address": perfetto.address("/perfetto"),
-            "trace": trace,
-            "cores": "without-cores" not in file.name,
-        }
+    """Send a flight to Perfetto, which asks for the trace itself and shows its progress."""
+    return RedirectResponse(
+        perfetto.address(_one(request), request.query_params, str(request.base_url))
     )
 
 
 def _trace(request: Request) -> Response:
-    file = _one(request).path / request.path_params["file"]
-    if not (file.name.startswith("trace-") and file.is_file()):
-        raise LookupError("no such timeline")
-    return FileResponse(file, media_type="application/zstd")
+    flight, query = _one(request), request.query_params
+    begin, end = (float(query[key]) if query.get(key) else None for key in ("from", "to"))
+    return FileResponse(perfetto.trace(flight, begin, end), media_type="application/zstd")
 
 
 def _perfetto(request: Request) -> Response:
@@ -231,11 +222,11 @@ app = Starlette(
         Route("/api/{flights}/compare", _compare),
         Route("/api/{flights}/history", _history),
         Route("/api/{flights}/output", _output),
-        Route("/api/{flights}/perfetto", _timeline),
-        Route("/api/{flights}/trace/{file}", _trace),
+        Route("/api/{flights}/perfetto/{name}", _trace),
         Route("/api/{path:path}", _nothing),
         Mount("/assets", _Assets(directory=WEB / "assets", check_dir=False)),
         Route("/perfetto/{path:path}", _perfetto),
+        Route("/{flights}/perfetto", _timeline),
         Route("/{path:path}", _page),
     ],
     # Another site could point its name at this address and read the answers.

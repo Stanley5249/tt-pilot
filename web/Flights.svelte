@@ -1,5 +1,5 @@
 <script module>
-  import { duration, moment, short } from "./lib.svelte.js";
+  import { brief, duration, moment } from "./lib.svelte.js";
 
   /** Draw a state as text with a mark, so that color is not the only sign. */
   export function stateCell({ value }) {
@@ -17,10 +17,23 @@
     return cell;
   }
 
+  /** The options of a command are quiet, but there, because runs may differ in nothing else. */
+  export function commandCell({ value }) {
+    const cell = document.createElement("span");
+    const [what, how] = brief(value ?? "");
+    const rest = document.createElement("span");
+    rest.className = "quiet";
+    rest.textContent = how;
+    cell.append(what, rest);
+    cell.title = value ?? "";
+    return cell;
+  }
+
   function perfettoCell({ data }) {
     if (!data.recorded) return "";
     const cell = document.createElement("a");
     cell.href = `/${data.flight}/perfetto`;
+    cell.target = "_blank";
     cell.textContent = "Perfetto";
     return cell;
   }
@@ -34,8 +47,8 @@
     { field: "seconds", headerName: "Duration", filter: "agNumberColumnFilter", cellClass: "number right", headerClass: "ag-right-aligned-header", valueFormatter: ({ value }) => duration(value) },
     { colId: "recording", headerName: "Recording", valueGetter: ({ data }) => data.recorded, cellRenderer: perfettoCell, filter: false },
     { field: "project", headerName: "Project", ...text },
-    { field: "command", headerName: "Command", ...text, cellClass: "code", minWidth: 360, flex: 1, valueFormatter: ({ value }) => short(value ?? "") },
-    { field: "about", headerName: "Note or result", ...text, minWidth: 200, maxWidth: 260 },
+    { field: "command", headerName: "Command", ...text, cellClass: "code", minWidth: 280, flex: 2, suppressAutoSize: true, cellRenderer: commandCell },
+    { field: "about", headerName: "Note or result", ...text, minWidth: 200, flex: 1, suppressAutoSize: true },
     { field: "agent", headerName: "Agent", ...text },
     { field: "branch", headerName: "Branch", ...text },
   ];
