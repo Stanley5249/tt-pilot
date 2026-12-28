@@ -417,6 +417,25 @@ def _terminal() -> tuple[int, int]:
     return ours, theirs
 
 
+def _copy(source: int, target: int, log: int) -> None:
+    """Show what a command prints and keep it. Read on whatever fails, because a command that nobody reads never ends."""
+    places = [log, target]
+    with contextlib.suppress(OSError):  # a terminal ends with an error
+        while data := os.read(source, 1 << 16):
+            for place in tuple(places):
+                try:
+                    _write(place, data)
+                except OSError as error:  # our reader may be gone, as after `| head`
+                    places.remove(place)
+                    if place == log:
+                        say(f"cannot keep more of the output: {error}")
+
+
+def _write(place: int, data: bytes) -> None:
+    while data:
+        data = data[os.write(place, data) :]
+
+
 @contextlib.contextmanager
 def output(flight: Flight) -> Generator[tuple[int, int]]:
     """Return where a command prints, so that we show it and `tt-pilot logs` does so later."""
@@ -425,20 +444,12 @@ def output(flight: Flight) -> Generator[tuple[int, int]]:
         return
     log = os.open(flight.output, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
 
-    def copy(source: int, target: int) -> None:
-        with contextlib.suppress(OSError):  # a terminal ends with an error
-            while data := os.read(source, 1 << 16):
-                os.write(log, data)
-                with contextlib.suppress(OSError):  # our reader may be gone, as after `| head`
-                    while data:
-                        data = data[os.write(target, data) :]
-
     ends = {target: _terminal() if os.isatty(target) else os.pipe() for target in (1, 2)}
     if os.isatty(1) and os.isatty(2):  # one terminal keeps the order of what the command prints
         for end in ends.pop(2):
             os.close(end)
     copies = [
-        threading.Thread(target=copy, args=(source, target), daemon=True)
+        threading.Thread(target=_copy, args=(source, target, log), daemon=True)
         for target, (source, _) in ends.items()
     ]
     for thread in copies:

@@ -1,6 +1,11 @@
 -- What Perfetto draws for one flight, and the bytes of the trace. perfetto.py runs this file on the tables of a flight and puts
 -- the tables of the workload where SLICES and VALUES stand behind a dollar sign.
 
+-- Where Perfetto shows a thread. The main thread has the number of its process, and the others count from 1.
+CREATE TEMP VIEW threads AS
+SELECT pid, thread, p.name AS owner, if(thread = pid, 'main thread', 'thread ' || row_number() OVER (PARTITION BY pid, thread = pid ORDER BY first_ns, thread)) AS track
+FROM (SELECT pid, thread, min(start_ns) AS first_ns FROM (SELECT pid, thread, start_ns FROM events WHERE name <> 'process' UNION ALL SELECT pid, thread, start_ns FROM calls) GROUP BY ALL) JOIN processes p USING (pid);
+
 -- One row per slice. Slices of a track nest, because a viewer stacks what overlaps.
 CREATE TEMP VIEW timeline AS
 WITH islands AS ( -- ops that follow each other in one scope, such as a layer of the model
@@ -26,22 +31,22 @@ UNION ALL SELECT 'chip ' || chip, if(background, 'background ops', 'ops'), o.lab
   FROM ops o LEFT JOIN programs p USING (pid, program)
 UNION ALL SELECT 'chip ' || chip, 'ops', scope, start_ns, end_ns, struct_pack(replay, ops, own_us := own_ns / 1e3, idle_before_us := idle_before_ns / 1e3)::JSON FROM scoped
 UNION ALL SELECT 'chip ' || chip, 'missing records', reason, start_ns, least(end_ns, lead(start_ns) OVER (PARTITION BY chip ORDER BY start_ns)), NULL FROM unread
-UNION ALL SELECT 'host process ' || pid, 'thread ' || thread, if(name = 'scope', text, name), start_ns, end_ns, struct_pack(a, b, c, d, text)::JSON
-  FROM events WHERE name <> 'process'
-UNION ALL SELECT 'host process ' || pid, 'thread ' || thread, coalesce(p.label, 'unknown'), start_ns, end_ns,
-  struct_pack(call, trace, cache_hit, p.inputs, p.outputs, p.kernels, p.attributes)::JSON
-  FROM calls c LEFT JOIN programs p USING (pid, program)
+UNION ALL SELECT owner, track, if(name = 'scope', text, name), start_ns, end_ns, struct_pack(a, b, c, d, text, pid, thread)::JSON
+  FROM events JOIN threads USING (pid, thread) WHERE name <> 'process'
+UNION ALL SELECT owner, track, coalesce(p.label, 'unknown'), start_ns, end_ns,
+  struct_pack(call, trace, cache_hit, p.inputs, p.outputs, p.kernels, p.attributes, pid, thread)::JSON
+  FROM calls c JOIN threads USING (pid, thread) LEFT JOIN programs p USING (pid, program)
 $SLICES;
 
 -- An arrow leaves and arrives inside a slice. The clocks of a chip and the host may disagree by clock_error_ns, so work that
 -- seems to start before it was sent arrives at the moment of sending.
 CREATE TEMP VIEW arrows AS
-SELECT 'submit' AS kind, 'host process ' || e.pid AS owner, 'thread ' || e.thread AS track, e.start_ns, 'chip ' || s.chip AS to_owner, 'replays' AS to_track,
+SELECT 'submit' AS kind, t.owner, t.track, e.start_ns, 'chip ' || s.chip AS to_owner, 'replays' AS to_track,
   greatest(s.start_ns, e.start_ns) AS end_ns
-FROM replays s JOIN (SELECT DISTINCT session, pid FROM chips) h USING (session) JOIN events e ON e.pid = h.pid AND e.name = 'trace.submit' AND e.a = s.replay AND e.start_ns = s.submit_ns
+FROM replays s JOIN (SELECT DISTINCT session, pid FROM chips) h USING (session) JOIN events e ON e.pid = h.pid AND e.name = 'trace.submit' AND e.a = s.replay AND e.start_ns = s.submit_ns JOIN threads t ON t.pid = e.pid AND t.thread = e.thread
 UNION ALL
-SELECT 'send', 'host process ' || c.pid, 'thread ' || c.thread, c.start_ns, 'chip ' || o.chip, if(o.background, 'background ops', 'ops'), greatest(o.start_ns, c.start_ns)
-FROM calls c JOIN ops o USING (pid, call) WHERE c.trace IS NULL;
+SELECT 'send', t.owner, t.track, c.start_ns, 'chip ' || o.chip, if(o.background, 'background ops', 'ops'), greatest(o.start_ns, c.start_ns)
+FROM calls c JOIN ops o USING (pid, call) JOIN threads t ON t.pid = c.pid AND t.thread = c.thread WHERE c.trace IS NULL;
 
 -- One core runs one op at a time, so the cores of a track never overlap. Both ends use the lines of `clock`, which meet.
 CREATE TEMP MACRO core_times(from_ns, to_ns) AS TABLE
@@ -86,7 +91,7 @@ used AS (
   -- An op can reach into the part while some of its cores ran only outside it.
   FROM core_times(from_ns, to_ns) WHERE with_cores AND end_ns >= from_ns AND start_ns <= to_ns),
 values AS (
-  SELECT coalesce(nullif(regexp_extract(counter, '^(chip|process) \d+'), ''), 'host') AS owner, coalesce(nullif(trim(regexp_replace(counter, '^(chip|process) \d+', '')), ''), counter) AS name,
+  SELECT coalesce(nullif(regexp_extract(counter, '^(chip \d+|process.*) (.+)$', 1), ''), 'host') AS owner, coalesce(nullif(regexp_extract(counter, '^(chip \d+|process.*) (.+)$', 2), ''), counter) AS name,
     greatest(start_ns, from_ns) AS start_ns, coalesce(unit, '') AS unit, value FROM counters WHERE value IS NOT NULL AND end_ns >= from_ns AND start_ns <= to_ns
   UNION ALL SELECT 'chip ' || chip, counter, greatest(start_ns, from_ns), unit, value FROM (
     FROM chip_use WHERE start_ns <= to_ns QUALIFY coalesce(lead(start_ns) OVER (PARTITION BY chip, counter ORDER BY start_ns), to_ns) >= from_ns)
@@ -95,7 +100,7 @@ found AS (
   SELECT owner, track, NULL AS unit FROM shown UNION SELECT DISTINCT owner, track, NULL FROM used UNION SELECT DISTINCT owner, name, unit FROM values),
 -- The tables of the workload come first, because it knows best what the work was.
 groups AS (
-  SELECT owner, row_number() OVER (ORDER BY list_position(['flight', '', 'host process', 'chip', 'process', 'host'], if(regexp_matches(owner, '^(flight|host|(host process|chip|process) \d.*)$'), regexp_extract(owner, '^\D*[^\d ]'), '')),
+  SELECT owner, row_number() OVER (ORDER BY list_position(['flight', '', 'process', 'chip', 'host'], CASE WHEN owner IN ('flight', 'host') THEN owner WHEN owner IN (SELECT name FROM processes) THEN 'process' WHEN regexp_matches(owner, '^chip \d') THEN 'chip' ELSE '' END),
     owner LIKE '%cores', try_cast(regexp_extract(owner, '\d+') AS BIGINT), owner) AS id
   FROM (SELECT 'flight' AS owner UNION SELECT owner FROM found)),
 tracks AS (
@@ -112,8 +117,7 @@ joined AS (
 drawn AS (
   -- Perfetto orders only what is inside another track, so the flight holds all groups.
   SELECT 'track' AS kind, id AS track, owner AS name, NULL::BIGINT AS at_ns, NULL::BIGINT AS dur_ns, NULL::DOUBLE AS value, NULL::BIGINT AS arrow, {parent: if(owner = 'flight', NULL, 1), rank: id}::JSON AS args FROM groups
-  -- The main thread has the number of its process.
-  UNION ALL SELECT 'track', id, if(owner LIKE 'host%' AND track = replace(owner, 'host process', 'thread'), 'main thread', track), NULL, NULL, NULL, NULL, {parent: parent, rank: id, unit: unit}::JSON FROM tracks
+  UNION ALL SELECT 'track', id, track, NULL, NULL, NULL, NULL, {parent: parent, rank: id, unit: unit}::JSON FROM tracks
   -- The slice of the flight begins with the flight in every part, so that a time has the same place on the ruler. It ends
   -- at the cut, or Perfetto extends the last value of a counter past the data.
   UNION ALL SELECT 'slice', id, if(length(label) > 64, left(label, 61) || '...', label), started, to_ns - started, NULL, NULL, {command: line, note: note}::JSON

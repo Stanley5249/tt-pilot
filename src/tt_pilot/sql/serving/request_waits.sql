@@ -1,5 +1,6 @@
 -- What one request waited for from start_ns to end_ns. The parts of a step add up to the time between two tokens.
--- prefill and decode: a chip ran the step, for all requests in it. wait for step: the chips had not started the next step of
+-- queue: the engine had not taken the request yet. prefill, decode and decode + prefill chunk: a chip ran the step, for all
+-- requests in it, and a chunk of the prompt of another one made it longer. wait for step: the chips had not started the next step of
 -- this request. preempted: the same, after the engine took the request off the batch. wait for read: the chips had finished,
 -- and the engine had not read the token. no chip times: the recording lacks the end of the step.
 WITH span AS (

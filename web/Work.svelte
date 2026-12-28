@@ -74,7 +74,7 @@ GROUP BY label ORDER BY sum(own_us) DESC NULLS LAST`;
     { field: "replays", headerName: "Replays", ...right, valueFormatter: number(0) },
     { field: "total_ms", headerName: "Total, ms", ...right, valueFormatter: number(1) },
     SHARE,
-    { field: "ms", headerName: "Time, ms", ...right, valueFormatter: number(3) },
+    { field: "ms", headerName: "One replay, ms", ...right, valueFormatter: number(3) },
     { field: "longest_ms", headerName: "Longest, ms", ...right, valueFormatter: number(3) },
     { field: "host_wait_ms", headerName: "Host wait, ms", ...right, valueFormatter: number(3) },
   ];

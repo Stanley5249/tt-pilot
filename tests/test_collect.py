@@ -4,9 +4,12 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
+import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import pytest
@@ -18,6 +21,7 @@ from tt_pilot.collect import Collector
 from tt_pilot.database import open_flights
 from tt_pilot.flight import Flight
 from tt_pilot.process import Process as Identity
+from tt_pilot.process import program
 
 
 def test_files_hold_the_rows_as_written(process: Process) -> None:
@@ -423,6 +427,55 @@ def test_a_question_collects_what_a_killed_tt_pilot_left() -> None:
     assert rows(db, "SELECT sum(lost) FROM coverage WHERE source <> 'ops'") == [(0,)]
     assert not spool.exists()
     assert rows(open_flights("latest"), "SELECT count(*) FROM events WHERE name = 'e'") == [(10,)]
+
+
+@pytest.mark.parametrize("again", [True, False], ids=["the disk has room again", "it stays full"])
+def test_a_failed_copy_loses_nothing(
+    *, again: bool, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    flight, failed, write = new_flight(), threading.Event(), Collector._write
+
+    def full(*args: Any) -> None:
+        if again and failed.is_set():
+            return write(*args)
+        failed.set()
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(Collector, "_write", full)
+    with Collector(flight) as collector:
+        spool = Path(collector.environment()["TT_METAL_FLIGHT_RECORDER"])
+        empty_process(spool.parent, spool / str(PID)).event("e", 1)
+        assert failed.wait(5)
+    flight.finish(0)
+    assert spool.exists() != again
+    assert ("incomplete: No space" in capsys.readouterr().err) != again
+    monkeypatch.setattr(Collector, "_write", write)
+    assert rows(open_flights("latest"), "SELECT count(*) FROM events WHERE name = 'e'") == [(1,)]
+    assert not spool.exists()
+
+
+def test_a_process_has_the_name_of_its_program(process: Process) -> None:
+    process.event("e", 1)
+    memory = {"name": "process", "args": [PID, 1, 1, 1]}
+    extra = process.path / "events.jsonl"
+    lines = [memory | {"start_ns": 5, "text": "train.py"}, memory | {"start_ns": 6, "text": ""}]
+    extra.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    db = open_flights([collect(process)])
+    assert rows(db, f"SELECT name FROM processes WHERE pid = {PID}") == [("process train.py",)]
+    assert rows(db, "SELECT count(*) FROM counters WHERE counter = 'process train.py memory'") == [
+        (2,)
+    ]
+
+
+def test_the_program_of_a_process_is_its_script(tmp_path: Path) -> None:
+    script = tmp_path / "train.py"
+    script.write_text("input()")
+    with subprocess.Popen([sys.executable, "-u", script, "--lr", "1"], stdin=subprocess.PIPE) as it:
+        while not (name := program(it.pid)):  # empty until the new program is loaded
+            time.sleep(0.01)
+        assert name == "train.py"
+        it.kill()
+    assert program(it.pid) == ""
 
 
 # -- the folder of a flight ------------------------------------------------------------------------

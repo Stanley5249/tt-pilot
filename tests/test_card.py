@@ -413,3 +413,14 @@ def test_a_command_on_a_terminal_keeps_the_terminal_and_a_copy():
             os.dup2(old, number)
     assert flight.output.read_text() == "True 77\nlast\n"
     assert os.read(ours, 1 << 16) == b"True 77\r\nlast\r\n"
+
+
+def test_a_full_disk_does_not_stop_the_command(capfd: pytest.CaptureFixture[str]) -> None:
+    flight = Flight.create(["test"])
+    flight.output.symlink_to("/dev/full")
+    with card.output(flight) as (out, _):
+        for _ in range(4):  # more than a pipe holds
+            os.write(out, b"x" * 60_000)
+    shown = capfd.readouterr()
+    assert shown.out == "x" * 240_000
+    assert shown.err.count("cannot keep more of the output") == 1

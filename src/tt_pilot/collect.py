@@ -26,7 +26,7 @@ from tt_pilot import hang
 from tt_pilot.card import say
 from tt_pilot.cores import leave_step_core
 from tt_pilot.flight import Flight
-from tt_pilot.process import Process, stat
+from tt_pilot.process import Process, program, stat
 from tt_pilot.warm import recorder
 
 HEADER = struct.Struct("<8s4Q")
@@ -89,10 +89,12 @@ class Collector:
         usage = resource.getrusage(resource.RUSAGE_SELF)
         self.flight.collector_cpu_s = round(usage.ru_utime + usage.ru_stime, 2)
         self.flight.collector_peak_mb = usage.ru_maxrss // 1024
-        if not self._own or _remove(self._own):  # else the link says whose files they are
-            (self.flight.path / "spool").unlink(missing_ok=True)
         if self._error:
             say(f"the recording is incomplete: {self._error}")
+        if self._error and self._own:
+            say(f"the rest stays in {self._own}, and the next question about the flight copies it")
+        elif not self._own or _remove(self._own):  # else the link says whose files they are
+            (self.flight.path / "spool").unlink(missing_ok=True)
 
     def environment(self) -> dict[str, str]:
         """Return what makes a new process record for this flight."""
@@ -120,16 +122,20 @@ class Collector:
 
     def _run(self) -> None:
         leave_step_core()  # before DuckDB starts its threads
+        while not self._stop.wait(POLL_SECONDS):
+            self._try()
+        time.sleep(READ_SECONDS)
+        self.db.execute("SET threads = 8")  # nobody measures any more, but the user waits
+        self._try(final=True)
+        self.db.close()
+
+    def _try(self, *, final: bool = False) -> None:
+        """Copy what is there. After an error, such as a full disk, the next time starts with the same rows."""
         try:
-            while not self._stop.wait(POLL_SECONDS):
-                self.poll()
-            time.sleep(READ_SECONDS)
-            self.db.execute("SET threads = 8")  # nobody measures any more, but the user waits
-            self.poll(final=True)
+            self.poll(final=final)
+            self._error = None
         except Exception as error:  # noqa: BLE001, the command goes on without its recording
             self._error = error
-        finally:
-            self.db.close()
 
     def poll(self, *, final: bool = False) -> None:
         """Copy finished files, and with ``final`` also what the last ones hold so far."""
@@ -214,9 +220,9 @@ COPY (SELECT {pid}::UINTEGER AS pid, * FROM stream) TO '{temporary}'
         if not folder.exists():
             return
         with (folder / f"{os.getpid()}.jsonl").open("a", newline="\n") as log:
-            for pid in (
-                *(int(process.name) for spool in self.spools for process in spool.glob("[0-9]*")),
-                os.getpid(),
+            for pid, warm in (
+                *((int(p.name), s != self._own) for s in self.spools for p in s.glob("[0-9]*")),
+                (os.getpid(), False),
             ):
                 if not (fields := stat(pid)):
                     continue
@@ -224,12 +230,19 @@ COPY (SELECT {pid}::UINTEGER AS pid, * FROM stream) TO '{temporary}'
                     (int(fields[11]) + int(fields[12])) * 1_000_000_000 // os.sysconf("SC_CLK_TCK")
                 )
                 values = [pid, int(fields[21]) * mmap.PAGESIZE, cpu_ns, free]
-                log.write(json.dumps({"name": "process", "start_ns": now, "args": values}) + "\n")
+                text = "warm worker" if warm else program(pid)
+                line = {"name": "process", "start_ns": now, "args": values, "text": text}
+                log.write(json.dumps(line) + "\n")
 
 
 def recover(flight: Flight) -> None:
-    """Collect what the command of a flight recorded after its tt-pilot was killed, as far as it is still there."""
-    if flight.records and flight.state == "lost" and flight.spool:
+    """Collect what is still there of a flight whose tt-pilot was killed, or could not copy all of it."""
+    if (
+        flight.records
+        and not flight.active
+        and flight.spool
+        and (flight.state == "lost" or not _writer(flight.spool))
+    ):
         collector = Collector(flight)
         collector.follow(flight.spool)
         collector.poll(final=True)
@@ -239,11 +252,18 @@ def recover(flight: Flight) -> None:
 
 def _remove(spool: Path) -> bool:
     """Delete the files of a command that ended, unless a process that it left behind still writes them."""
+    if writer := _writer(spool):
+        say(f"process {writer} still records into {spool}, so its files stay")
+        return False
+    shutil.rmtree(spool)
+    return True
+
+
+def _writer(spool: Path) -> int | None:
+    """Return a process that still writes there."""
     for folder in spool.glob("[0-9]*"):
         definitions = folder / "definitions.jsonl"
         file = definitions if definitions.exists() else folder
         if Process.that_wrote(int(folder.name), file).runs():
-            say(f"process {folder.name} still records into {spool}, so its files stay")
-            return False
-    shutil.rmtree(spool)
-    return True
+            return int(folder.name)
+    return None

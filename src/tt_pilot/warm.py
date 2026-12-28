@@ -135,14 +135,14 @@ def reset() -> None:
     )
 
 
-def recorder(spool: Path, record: str, buffer_mb: int = BUFFER_MB) -> dict[str, str]:
+def recorder(spool: Path, record: str) -> dict[str, str]:
     """Return the variables that make TTNN record into ``spool``. A TTNN without the flight recorder ignores them."""
     if not (level := RECORD.index(record)):
         return {}
     return {
         "TT_METAL_FLIGHT_RECORDER": str(spool),
         "TT_METAL_FLIGHT_RECORDER_LEVEL": str(level),
-        "TT_METAL_FLIGHT_RECORDER_BUFFER_MB": str(buffer_mb),
+        "TT_METAL_FLIGHT_RECORDER_BUFFER_MB": str(BUFFER_MB),
         # The DRAM that tt-metal reserves for a profiler; it gives each core a ring of 8192 records or more.
         "TT_METAL_PROFILER_PROGRAM_SUPPORT_COUNT": "5000",
     }

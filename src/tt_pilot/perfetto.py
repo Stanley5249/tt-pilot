@@ -26,8 +26,7 @@ def trace(flight: Flight, from_s: float | None = None, to_s: float | None = None
 
     A part with more than ``MOST`` slices of cores leaves out the tracks of the cores. The name of its file says so.
     """
-    if (from_s or 0) < 0 or (to_s is not None and to_s <= (from_s or 0)):
-        raise LookupError("a part needs an end after its start, in seconds of the flight")
+    _check(from_s or 0, to_s)
     tables = sorted((str(f), f.stat().st_mtime_ns) for f in flight.tables.rglob("*") if f.is_file())
     parts = [from_s, to_s, MOST, flight.ended_ns, flight.note, RECORDING, SQL, tables]
     name = f"trace-{hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:12]}"
@@ -104,6 +103,11 @@ def _workload(db: duckdb.DuckDBPyConnection) -> tuple[str, str]:
     return slices, " UNION ALL ".join(values)
 
 
+def _check(from_s: float, to_s: float | None) -> None:
+    if from_s < 0 or (to_s is not None and to_s <= from_s):
+        raise LookupError("a part needs an end after its start, in seconds of the flight")
+
+
 def address(flight: Flight, query: Mapping[str, str], here: str) -> str:
     """Return the page of Perfetto that shows a flight.
 
@@ -124,6 +128,8 @@ def address(flight: Flight, query: Mapping[str, str], here: str) -> str:
     if query.get("at") or part:
         ends = query["at"].split("-") if query.get("at") else [part.get("from", 0), part.get("to", flight.seconds)]  # fmt: skip
         start, end = (float(value) for value in ends)
+        if part:
+            _check(start, end)
         # A row has some time around it, also when it is a moment.
         around = max(0.75 * (end - start), 5e-4) if query.get("at") else 0
         options["visStart"] = str(max(0, round((start - around) * 1e9)))

@@ -54,7 +54,7 @@ database.open_flights  one flight, several or all of them as SQL tables
 | `hang/` | the report of a hang, and the raw output of tt-triage |
 | `cache-*`, `trace-*` | built from the rest. You can delete them at any time |
 
-A command about no flight or about several is in `history.jsonl` of the state folder, `~/.local/state/tt-pilot`. The table `history` reads both. tt-pilot deletes none of these files. Only `--disk-mb` discards records, and `coverage` counts them.
+A command about no flight or about several is in `history.jsonl` of the state folder, `~/.local/state/tt-pilot`. The table `history` reads both. tt-pilot deletes none of these files. Only `--disk-mb` discards records of a flight, and `coverage` counts them. What the warm worker records between two flights belongs to neither, so nobody keeps it. If a copy fails, such as on a full disk, the rest stays in shared memory until a question about the flight can copy it.
 
 ## From files to tables
 

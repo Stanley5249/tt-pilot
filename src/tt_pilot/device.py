@@ -12,7 +12,7 @@ import json
 import os
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +34,6 @@ class Stats:
     mesh_reused: bool = False
     weights_reused: int = 0
     weights_loaded: int = 0
-    kernels: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -115,7 +114,6 @@ class Resident:
             # TTNN finds the rest, its own kernels, and takes source code as well.
             local = path.is_absolute() and path.is_file()
             self.frozen[source] = str(kernels.freeze(path)) if local else source
-            self.stats.kernels.add(self.frozen[source])
             if local:
                 # A hang report names the source, not the copy, see `tt_pilot.hang`.
                 with self.marker.with_name("kernels.jsonl").open("a") as file:

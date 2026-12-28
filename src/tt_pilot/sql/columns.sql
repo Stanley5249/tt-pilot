@@ -91,7 +91,7 @@ INSERT INTO meanings VALUES
   ('model_ns', 'Host time at which model.execute started.'),
   ('more', 'Whether the answer had more rows than the limit.'),
   ('ms', 'Duration in milliseconds. In a report, one number per step.'),
-  ('name', 'Name of the event, the op or the work, or what a request waited for.'),
+  ('name', 'Name of the event, the op, the process or the work, or what a request waited for.'),
   ('ncrisc', 'Time of the kernel on NCRISC, in cycles.'),
   ('ncrisc_buffer', 'Part of `ncrisc` that waited for circular buffers. NULL unless the flight recorded waits.'),
   ('ncrisc_semaphore', 'Part of `ncrisc` that waited for semaphores. NULL unless the flight recorded waits.'),

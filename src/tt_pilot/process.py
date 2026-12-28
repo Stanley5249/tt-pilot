@@ -37,6 +37,23 @@ def stat(pid: int) -> list[str]:
         return []
 
 
+def program(pid: int) -> str:
+    """Return what a process calls itself, or else the script or module that it runs, without folders and arguments."""
+    try:
+        words = Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace").split("\0")
+    except OSError:
+        return ""
+    if Path(words[0]).name.startswith("python"):
+        for i, word in enumerate(words[1:], 1):
+            if word == "-m":
+                return words[i + 1]
+            if word == "-c":
+                break
+            if word and not word.startswith("-"):
+                return Path(word).name
+    return Path(words[0]).name.strip()
+
+
 def age_ns(fields: list[str]) -> int:
     """Return for how long the process with these fields of `stat` has existed."""
     began = int(fields[19]) * 1_000_000_000 // os.sysconf("SC_CLK_TCK")

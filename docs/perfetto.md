@@ -18,7 +18,7 @@ The time axis counts from the start of the flight, also in a part. SQL times suc
 
 ## Tracks
 
-Your own tables come first, then the host process with its calls and events, then each chip with replays, ops, cores and counters. The upper slices on `ops` are [scopes](usage.md#name-parts-of-a-model), such as layers. A Tensix track has the column and the row of its core. Select a slice and press `F` to zoom. Use `W` and `S` to zoom and `A` and `D` to pan.
+Your own tables come first, then each process with its calls, events, memory and CPU, then each chip with replays, ops, cores and counters. The upper slices on `ops` are [scopes](usage.md#name-parts-of-a-model), such as layers. A process has the name that it gives itself, such as `VLLM::EngineCore`, or that of its script. Flights before this version did not record it. The table `processes` has the PID. A Tensix track has the column and the row of its core. Select a slice and press `F` to zoom. Use `W` and `S` to zoom and `A` and `D` to pan.
 
 For a server, the tables `engine_steps` and `request_waits` are tracks too. A request has one line, and its slices say what it waited for:
 
@@ -75,7 +75,7 @@ A counter shares the time with the op above it. That alone does not prove that t
 
 ## Host or chip?
 
-On the track `replays`, the slice `wait for host` fills the time from the end of a replay until the host sent the next one. No op can win that time back, so look at the host process below it. First check the track `missing records` and the table [`coverage`](usage.md#check-for-missing-records), because lost records can look like idle time.
+On the track `replays`, the slice `wait for host` fills the time from the end of a replay until the host sent the next one. No op can win that time back, so look at the main thread of the process. First check the track `missing records` and the table [`coverage`](usage.md#check-for-missing-records), because lost records can look like idle time.
 
 `op.build` on the host means that TTNN compiled a program. Check whether it also happens in a later part. If users of a server meet it, add those shapes to its warm-up.
 

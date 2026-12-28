@@ -644,7 +644,7 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915 - a list of options
         "ls", _ls, "List the flights, newest first. The runs of a comparison are under --parent."
     )
     rows(add)
-    add("--project", default="", metavar="NAME", help="only flights of this repository")
+    add("--project", default="", metavar="NAME", help="only flights of this project")
     add("--parent", metavar="N", help="the flights that this one started")
     add = command("show", _show, "Show one flight.")
     flight(add)

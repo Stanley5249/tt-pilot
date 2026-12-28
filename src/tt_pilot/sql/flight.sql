@@ -68,6 +68,15 @@ COMMENT ON TABLE events IS
 'One event or span on the host, by TTNN or by the workload. What a, b, c, d and text mean depends on the name.
 TTNN writes trace.submit (a = replay), trace.replay (a = trace), queue.write and queue.read (b = bytes), queue.finish and op.build.';
 
+-- The collector saves the program of a process. Older recordings lack it, and a number says nothing to a reader.
+CREATE TABLE processes AS
+WITH found AS (SELECT pid FROM events WHERE name <> 'process' UNION SELECT pid FROM chips UNION SELECT a FROM events WHERE name = 'process'),
+said AS (SELECT a AS pid, arg_max(text, start_ns) AS program FROM events WHERE name = 'process' AND text <> '' GROUP BY a),
+named AS (SELECT pid, if(pid = (SELECT collector_pid FROM this), 'tt-pilot', concat_ws(' ', 'process', program)) AS name FROM found LEFT JOIN said USING (pid))
+SELECT pid::UINTEGER AS pid, name || if(count(*) OVER (PARTITION BY name) > 1, ' ' || row_number() OVER (PARTITION BY name ORDER BY pid), '') AS name FROM named;
+COMMENT ON TABLE processes IS
+'One process that recorded something, or whose memory and CPU were measured.';
+
 -- An op may create several programs, one for each range of chips. The widest one names it, and of equally wide ones the
 -- lowest number, so that every build gives the same answer. In the recordings we checked, such programs had the same
 -- label, tensors and attributes.
@@ -312,7 +321,7 @@ rounds AS (
   SELECT chip, tile, direction, min(p.begin_ns) AS start_ns, max(p.end_ns) AS last_ns, max(p.begin_ns) - min(p.begin_ns) + max(p.end_ns) - min(p.end_ns) AS spread,
     if(count(rate) = any_value(places) AND spread < 0.5 * (last_ns - start_ns), sum(rate), NULL) AS value, max(p.clock_error_ns) + spread AS clock_error_ns
   FROM places p GROUP BY session, chip, tile, direction, round),
-used AS (SELECT if(a = (SELECT collector_pid FROM this), 'tt-pilot', 'process ' || a) AS owner, start_ns, b, c, d, lag(start_ns) OVER w AS before_ns, c - lag(c) OVER w AS cpu_ns FROM events WHERE name = 'process' WINDOW w AS (PARTITION BY a ORDER BY start_ns))
+used AS (SELECT p.name AS owner, start_ns, b, c, d, lag(start_ns) OVER w AS before_ns, c - lag(c) OVER w AS cpu_ns FROM events e JOIN processes p ON p.pid = e.a WHERE e.name = 'process' WINDOW w AS (PARTITION BY a ORDER BY start_ns))
 SELECT 'chip ' || chip || ' ' || if(tile = 'eth', 'ethernet', tile) || ' ' || direction AS counter, start_ns, last_ns AS end_ns, value, 'GB/s' AS unit, clock_error_ns::BIGINT AS clock_error_ns FROM rounds
 UNION ALL SELECT 'chip ' || chip || ' ' || unnest(['power', 'current', 'temperature', 'firmware clock']), before_ns, after_ns,
   unnest([power_w, current_a, asic_c, aiclk_mhz]::DOUBLE[]), unnest(['W', 'A', 'C', 'MHz']), NULL FROM firmware
