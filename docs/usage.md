@@ -41,7 +41,7 @@ tt-pilot serve                      # all of it in a browser, until Ctrl-C
 
 `note` adds to what others wrote, and an empty text clears it. If the checkout differed from its commit, the flight keeps the difference of the tracked files as `source_diff`.
 
-In the browser, a row with a time has a link to that time in Perfetto. Tables shows the columns with their meanings and runs SQL. The address holds the query, the chart and the selected row, so you can send it or go back to it.
+In the browser, the Overview of a recorded flight ranks its traces and the ops of the chosen one. Each list has a link to its SQL. Choose an op to see its single executions in Tables, and there a row to show that moment in Perfetto. The address holds the query and the chart, so you can send it or go back to it.
 
 ### Folders of flights
 
@@ -63,7 +63,7 @@ In Python, `tt_pilot.database.open_flights("41,42")` returns a DuckDB connection
 
 ### Review what was asked
 
-A command that uses the card is a flight. Every other command, except `logs`, is a row of `history` with the output or the rows that it printed. So is every query from the browser. Failed commands are there too.
+A command that uses the card is a flight. Every other command, except `logs`, is a row of `history` with the output or the rows that it printed. So is every query that somebody makes in the browser. Failed commands are there too.
 
 ```sh
 tt-pilot query 184 "SELECT asked, agent, sql, row_count, more FROM history ORDER BY asked"

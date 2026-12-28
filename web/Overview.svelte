@@ -4,6 +4,7 @@
   import { stateCell } from "./Flights.svelte";
   import Grid from "./Grid.svelte";
   import { go } from "./lib.svelte.js";
+  import Work from "./Work.svelte";
 
   let { names, flight } = $props();
   let tables = $state.raw([]);
@@ -22,7 +23,7 @@
   let facts = $derived(
     flight
       ? [
-          ["Command", flight.command, "code"],
+          ["Command", short(flight.command) === flight.command ? "" : flight.command, "code"],
           ["Directory", flight.directory, "code"],
           ["Branch", flight.branch, "code"],
           ["Result", compared ? "" : flight.result],
@@ -60,6 +61,7 @@
   </p>
 {/each}
 {#if compared}<Comparison {names} />{/if}
+{#if flight?.recorded && flight.state !== "running"}<Work {names} />{/if}
 {#if flight}
   {#if flight.hang}<pre class="problem">{flight.hang}</pre>{/if}
   {#if output}<pre class="tail" aria-label="Last output">{output}</pre>{/if}

@@ -257,6 +257,38 @@ main > section,
   padding: 8px 16px;
   overflow: auto;
 }
+.work {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 4fr);
+  gap: 24px;
+}
+.work section {
+  display: flex;
+  flex-direction: column;
+  height: 400px;
+}
+.work header {
+  display: flex;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 4px;
+}
+h2 {
+  font-size: 13px;
+  font-weight: 600;
+}
+.share {
+  display: flex;
+  align-items: center;
+  height: 27px;
+}
+.share i {
+  height: 10px;
+  background: var(--blue);
+}
+.share .idle {
+  background: var(--selected);
+}
 .inset {
   display: flex;
   border-block: 1px solid var(--line);
@@ -628,6 +660,11 @@ button.expand[aria-expanded="true"]::before {
   --plot-background: var(--side);
 }
 
+@media (width < 1100px) {
+  .work {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 @media (width < 760px) {
   .columns {
     grid-template-columns: minmax(0, 1fr);

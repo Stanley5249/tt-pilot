@@ -46,6 +46,7 @@ RECORDED = (
     "readings",
     "definitions",
 )
+OURS = {FLIGHT, TURN, "TT_PILOT_REPORT"}  # `parent` says it better
 SECRET = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 
 
@@ -211,7 +212,9 @@ class Flight:
         flight.environment = {
             key: value
             for key, value in sorted(os.environ.items())
-            if key.startswith(("TT_", "TTNN_", "VLLM_")) and not any(word in key for word in SECRET)
+            if key.startswith(("TT_", "TTNN_", "VLLM_"))
+            and key not in OURS
+            and not any(word in key for word in SECRET)
         }
         flight.save()
         return flight

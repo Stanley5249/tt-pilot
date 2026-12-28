@@ -110,7 +110,13 @@ def _tables(request: Request) -> Response:
 
 def _query(request: Request) -> Response:
     return _json(
-        database.ask(_select(request), request.query_params["sql"], limit=ROWS, browser=True)
+        database.ask(
+            _select(request),
+            request.query_params["sql"],
+            limit=ROWS,
+            browser=True,
+            keep="unasked" not in request.query_params,
+        )
     )
 
 
@@ -196,6 +202,15 @@ def _nothing(_: Request) -> Response:
     return Response(status_code=404)
 
 
+class _Assets(StaticFiles):
+    """Files whose names stay the same in every version, so a browser has to ask whether they changed."""
+
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 def _page(_: Request) -> Response:
     return FileResponse(WEB / "index.html", headers={"Cache-Control": "no-cache"})
 
@@ -218,7 +233,7 @@ app = Starlette(
         Route("/api/{flights}/perfetto", _timeline),
         Route("/api/{flights}/trace/{file}", _trace),
         Route("/api/{path:path}", _nothing),
-        Mount("/assets", StaticFiles(directory=WEB / "assets", check_dir=False)),
+        Mount("/assets", _Assets(directory=WEB / "assets", check_dir=False)),
         Route("/perfetto/{path:path}", _perfetto),
         Route("/{path:path}", _page),
     ],

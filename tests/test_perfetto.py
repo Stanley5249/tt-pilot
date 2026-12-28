@@ -378,6 +378,7 @@ def test_serves_flights_and_nothing_else(served: Connection) -> None:
     assert get("/api/1,2/query?sql=SELECT flight, count(*) FROM replays GROUP BY 1")["rows"] == [
         [1, 4]
     ]
+    get("/api/1/query?sql=ops&unasked=1")  # the page asks this by itself
     asked = get("/api/1/history")
     assert [row["sql"] for row in asked] == [
         "SELECT flight, count(*) FROM replays GROUP BY 1",

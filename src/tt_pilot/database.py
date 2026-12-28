@@ -281,11 +281,17 @@ def unique(names: Iterable[str]) -> list[str]:
 
 
 def ask(
-    names: str | list[Flight], query: str, *, limit: int | None = None, browser: bool = False
+    names: str | list[Flight],
+    query: str,
+    *,
+    limit: int | None = None,
+    browser: bool = False,
+    keep: bool = True,
 ) -> dict[str, Any]:
     """Answer one question in SQL, or with the name of a table, and remember it with the answer.
 
     limit: the most rows to return. ``more`` says whether there are others.
+    keep: write it to the history. The page leaves out what it asks by itself.
     browser: accept only a query that changes nothing and reads no file outside the flights.
     """
     flights = Flight.select(names) if isinstance(names, str) else names
@@ -324,7 +330,8 @@ def ask(
     finally:
         answer["ms"] = round((time.perf_counter() - begin) * 1e3, 1)
         who = {"agent": "Browser", "session": ""} if browser else {}
-        history.remember(about, command="query", sql=query, **answer, **who)
+        if keep:
+            history.remember(about, command="query", sql=query, **answer, **who)
 
 
 def _missing(db: duckdb.DuckDBPyConnection, error: duckdb.Error) -> Exception:

@@ -17,6 +17,14 @@
     return cell;
   }
 
+  function perfettoCell({ data }) {
+    if (!data.recorded) return "";
+    const cell = document.createElement("a");
+    cell.href = `/${data.flight}/perfetto`;
+    cell.textContent = "Perfetto";
+    return cell;
+  }
+
   const text = { filter: "agTextColumnFilter" };
   export const FLIGHT = { field: "flight", headerName: "Flight", filter: "agNumberColumnFilter", cellClass: "number", cellRenderer: flightCell };
   const COLUMNS = [
@@ -24,11 +32,12 @@
     { field: "state", headerName: "State", ...text, cellRenderer: stateCell },
     { field: "submitted", headerName: "Submitted", ...text, cellClass: "number", valueFormatter: ({ value }) => moment(value) },
     { field: "seconds", headerName: "Duration", filter: "agNumberColumnFilter", cellClass: "number right", headerClass: "ag-right-aligned-header", valueFormatter: ({ value }) => duration(value) },
+    { colId: "recording", headerName: "Recording", valueGetter: ({ data }) => data.recorded, cellRenderer: perfettoCell, filter: false },
     { field: "project", headerName: "Project", ...text },
-    { field: "branch", headerName: "Branch", ...text },
-    { field: "agent", headerName: "Agent", ...text },
-    { field: "about", headerName: "Note or result", ...text, minWidth: 200, maxWidth: 260 },
     { field: "command", headerName: "Command", ...text, cellClass: "code", minWidth: 360, flex: 1, valueFormatter: ({ value }) => short(value ?? "") },
+    { field: "about", headerName: "Note or result", ...text, minWidth: 200, maxWidth: 260 },
+    { field: "agent", headerName: "Agent", ...text },
+    { field: "branch", headerName: "Branch", ...text },
   ];
 </script>
 

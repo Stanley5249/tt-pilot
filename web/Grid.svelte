@@ -56,7 +56,7 @@
 
   /**
    * columns: AG Grid column definitions. id: the column that names a row. A row stays selected while its id exists.
-   * several: whether check boxes select many rows. onopen: called with a row on click or Enter.
+   * plain: without filters, for a short list. several: whether check boxes select many rows. onopen: called with a row on click or Enter.
    */
   let {
     columns,
@@ -65,6 +65,7 @@
     filter = "",
     selected = null,
     several = false,
+    plain = false,
     onopen,
     onselect,
     label,
@@ -80,7 +81,7 @@
       rowData: rows,
       context,
       getRowId: id ? ({ data }) => String(data[id]) : undefined,
-      defaultColDef: { resizable: true, sortable: true, filter: true, suppressHeaderMenuButton: false },
+      defaultColDef: { resizable: true, sortable: true, filter: !plain, suppressHeaderMenuButton: false },
       enableCellTextSelection: true,
       suppressCellFocus: false,
       suppressFieldDotNotation: true,
