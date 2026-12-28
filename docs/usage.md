@@ -187,7 +187,7 @@ With dispatch timeouts in TTNN, a wait without progress for some seconds ends th
 
 `tt-pilot hang` writes such a report for a program that is still stuck. Use it only when you are ready to end that program, because [some checks halt cores](https://github.com/tenstorrent/tt-metal/blob/v0.83.0/tools/triage/tt-triage.md#scripts-that-change-device-state).
 
-The table `stuck` has a row per core. Compare the waiting line with the counts of the circular buffers. If a consumer waits after eight pushes and eight pops, find out why the producer sent no ninth page. A chip that does not answer is missing from the report, and the report says so.
+The table `stuck` has a row per core and processor. Compare the waiting line with the counts of the circular buffers. If a consumer waits after eight pushes and eight pops, find out why the producer sent no ninth page. A chip that does not answer is missing from the report, and the report says so.
 
 ## Instrument a workload
 

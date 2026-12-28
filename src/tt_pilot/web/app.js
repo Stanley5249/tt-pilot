@@ -186,7 +186,7 @@ async function route() {
   const mine = ++turn;
   const at = place();
   const main = $("main");
-  if (open.name !== at.flight) {
+  if (!open.work || open.name !== at.flight) {
     main.replaceChildren(
       html`<p class="work quiet">Reading the flight. The first time can take a minute.</p>`,
     );
@@ -841,7 +841,7 @@ async function refresh() {
   if (open.about && now && now.state !== open.about.state) {
     open = {}; // it started or ended, so it has new tables
     route();
-  } else if (now?.state === "running" && !open.about.hang && $(".output", open.work)) {
+  } else if (now?.state === "running" && !open.about?.hang && $(".output", open.work)) {
     $(".output", open.work).textContent = await get(`/api/${open.name}/output`);
   }
 }
