@@ -2,17 +2,21 @@ import io
 import json
 import random
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import duckdb
 import pytest
-from conftest import Op, Process, ask, collect, empty_process, rows, workload
+from conftest import Op, Process, ask, collect, empty_process, new_flight, rows, workload
 
-from tt_pilot.cli import columns, main
-from tt_pilot.evidence import open_evidence
-from tt_pilot.programs import by_command, compare
-from tt_pilot.recording import Recording
+from tt_pilot import compare
+from tt_pilot.cli import main
+from tt_pilot.database import ask as ask_flight
+from tt_pilot.database import catalog, describe, open_flight, summary
+from tt_pilot.flight import Flight
+from tt_pilot.hang import Wait
 
 
 def step(replay: int, at: int, *cycles: int, gap: int = 100) -> list[Op]:
@@ -26,7 +30,7 @@ def step(replay: int, at: int, *cycles: int, gap: int = 100) -> list[Op]:
 
 def test_own_time_and_gaps_add_up_to_the_replay(process: Process) -> None:
     workload(process, [Op(1, 10_000, 1000), Op(2, 10_400, 1000), Op(3, 12_000, 500)])
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     assert rows(db, "SELECT own_ns, idle_before_ns FROM ops ORDER BY start_ns") == [
         (1000, 0),
         (400, 0),
@@ -116,7 +120,7 @@ def test_chip_lost_before_telemetry(process: Process, last_ns: int) -> None:
     process.define(
         kind="unreadable", opening=0, chip=1, time_ns=7, last_ns=last_ns, text="no answer"
     )
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     assert rows(db, "SELECT written, lost, error FROM coverage WHERE chip=1") == [
         (None, None, "no answer")
     ]
@@ -136,7 +140,7 @@ def test_coverage_names_the_chip_and_cores_that_lost_records(process: Process) -
     process.row("telemetry", time_ns=2 * 10**9, composed=15, read=10, overwritten=4, invalid=1)
     process.row("telemetry", time_ns=10**9, composed=8, read=8, chip=1)
     process.define(kind="unreadable", opening=0, chip=1, time_ns=7, last_ns=5, text="no answer")
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     assert rows(
         db, "SELECT chip, seconds, written, stored, lost, lost_pct, removed, error FROM coverage"
     ) == [(0, 2, 15, 10, 5, 33.33, 0, None), (1, 1, 8, 0, 0, 0, 8, "no answer")]
@@ -152,7 +156,7 @@ def test_both_chips_have_replays_of_their_own(process: Process) -> None:
     workload(process, [Op(1, 10_000, 500)])
     process.open_chip(1)
     process.replay([Op(1, 10_000, 900, chip=1)], sent=False)
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     assert rows(db, "SELECT chip, ns FROM replays ORDER BY chip") == [(0, 500), (1, 900)]
     assert rows(db, "SELECT us FROM costs(on_chip := 1)") == [(0.9,)]
 
@@ -191,7 +195,7 @@ def test_names_what_held_an_op_back(
         for name, share in shares.items()
     }
     workload(process, [Op(1, 10_000, 100_000, **counters)])  # type: ignore[arg-type]
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     assert rows(db, "SELECT limited_by FROM ops") == [(verdict,)]
     assert rows(db, "SELECT limited_by, label_pct FROM limits()") == [(verdict, 100.0)]
 
@@ -200,7 +204,7 @@ def test_limits_show_the_verdicts_that_the_most_common_one_hides(process: Proces
     quick = [Op(1, 10_000 * replay, 1000, replay=replay, fpu=100) for replay in (1, 2)]
     slow = Op(1, 30_000, 8000, replay=3, fpu=6000)
     workload(process, *([op] for op in [*quick, slow]))
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     assert rows(db, "SELECT us, limited_by FROM costs()") == [(3.3, "data")]
     assert rows(
         db, "SELECT limited_by, samples, us, label_pct, math_share, buffer_share FROM limits()"
@@ -214,7 +218,7 @@ def test_thresholds_change_only_the_verdicts_of_limits(process: Process) -> None
     waits = {"brisc": (1000, 200, 100), "ncrisc": (1000, 900, 0)}
     prefetcher = Op(9, start=10_000, cycles=9000)
     workload(process, [prefetcher, *(Op(p, 9000 + 1100 * p, 1000, fpu=400, **waits) for p in range(1, 7))])  # type: ignore[arg-type]  # fmt: skip
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     verdicts = "SELECT limited_by, samples, us, label_pct, sync_share FROM limits(per := 'scope'{})"
     before = rows(db, "FROM ops ORDER BY call")
     background = ("background", 1, 0.0, 0.0, None)
@@ -237,7 +241,7 @@ def test_limits_leave_out_ops_without_a_time_of_their_own(process: Process) -> N
     late = step(2, 20_000, 500, 500)
     process.replay(late, read=False)
     process.ops([Op(2, late[1].start, 500, replay=2, segment=1)])
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     assert rows(db, "SELECT count(*) FROM ops WHERE own_ns IS NULL") == [(1,)]
     assert rows(db, "SELECT what, samples, us FROM limits(per := 'label') ORDER BY 1") == [
         ("Op1", 1, 0.5),
@@ -254,7 +258,7 @@ def test_ops_tell_how_coarse_their_times_are(process: Process) -> None:
 
 def test_places_replays_after_their_submission(process: Process) -> None:
     workload(process, step(1, 10_000, 500), step(2, 20_000, 500))
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     found = rows(db, "SELECT queued_ns, wait_for_host_ns, period_ns FROM replays ORDER BY replay")
     assert found == [(499, 19_501 - 10_500, 10_000), (499, None, None)]
     assert rows(db, "SELECT value FROM health WHERE \"check\" = 'replays_before_submit'") == [(0,)]
@@ -327,7 +331,7 @@ def test_follows_a_request_through_the_engine(process: Process) -> None:
         )
         process.event("runner.read_tokens", (end - 1) * ms, end * ms, (number,))
     process.event("request.released", 72 * ms, text="a")
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     columns = "cached, prefilled, output, queue_ms, ttft_ms, token_ms, worst_token_ms, stalled_by_prefill_ms, finished"
     assert rows(db, f"SELECT {columns} FROM requests") == [
         (40, 60, 4, 1.0, 11.0, 10.0, 40.0, 30.0, True)
@@ -360,7 +364,7 @@ def test_a_slow_request_leads_to_its_schedule_replays_and_ops(process: Process) 
     process.replay(step(2, 31_000, 700, 500), read=False)
     process.event("trace.submit", 39_000, args=(3,))  # the chip never told of this one
     process.event("trace.submit", 50_000, args=(4,))  # no step sent this one
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     assert rows(
         db,
         "SELECT engine_step, running, waiting, kv_pct, replays FROM engine_steps ORDER BY engine_step",
@@ -389,7 +393,7 @@ def test_an_engine_step_stays_without_a_schedule_or_a_model_run(process: Process
     for at, number in ((100, 0), (200, 2)):
         process.event("scheduler.schedule", at, at + 10, (1, 0, 0, number))
     engine_step(process, 0, 10_000, 14_000)
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     # Nothing names step 0, and step 1 never finished.
     assert rows(
         db, "SELECT engine_step, running, replays, model_ms FROM engine_steps ORDER BY engine_step"
@@ -407,24 +411,26 @@ def test_counts_the_drafts_that_a_model_keeps(process: Process) -> None:
     for number, (end, text, decodes) in enumerate(steps):
         counts = (number, decodes, 1 - decodes, 0 if decodes else 10)
         process.event("model.execute", end - 8, end, counts, text)
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     assert rows(db, "FROM drafts") == [(1, 2, 2, 1, 50.0), (2, 2, 1, 1, 100.0), (3, 1, 1, 0, 0.0)]
     assert rows(db, "SELECT output FROM requests") == [(1 + 3 + 1 + 1,)]
 
 
-def test_compare_shows_the_spread_of_a_side_beside_the_change(tmp_path: Path) -> None:
-    dbs = []
+def test_two_flights_show_the_spread_of_a_side_beside_the_change(tmp_path: Path) -> None:
+    found = []
     for number, cycles in enumerate((500, 600, 900)):
         other = empty_process(tmp_path / str(number))
         workload(other, step(1, 10_000, cycles, 500))
-        dbs.append(open_evidence(collect(other)))
-    found = compare(dbs[:1], dbs[2:], by="label")
-    assert [(row["name"], row["change_us"], row["spread_us"]) for row in found] == [
+        found.append(collect(other))
+    changed = compare.flights(found[:1], found[2:], chip=0, by="label")
+    assert [(row["name"], round(row["change_us"], 3), row["spread_us"]) for row in changed] == [
         ("replay", 0.4, None),
         ("Op1", 0.4, None),
         ("Op2", 0.0, None),
     ]
-    assert compare(dbs[:2], dbs[2:], by="label")[0]["spread_us"] == 0.1
+    assert compare.flights(found[:2], found[2:], chip=0, by="label")[0][
+        "spread_us"
+    ] == pytest.approx(0.1)
 
 
 def test_costs_have_no_interval_when_one_op_was_read_once(process: Process) -> None:
@@ -440,14 +446,14 @@ def test_costs_have_no_interval_when_one_op_was_read_once(process: Process) -> N
 
 
 @pytest.mark.parametrize("by", ["op", "label", "scope"])
-def test_compare_tells_an_unread_op_from_a_removed_one(
+def test_two_flights_tell_an_unread_op_from_a_removed_one(
     process: Process, tmp_path: Path, by: str
 ) -> None:
     for program in (1, 2):  # each op has a scope of its own
         process.event("scope", program, program + 1, text=f"part {program}", stream="captures")
     steps = [step(i, 10_000 * i, 500, 500) for i in (1, 2, 3)]
     workload(process, *steps)
-    before = open_evidence(collect(process))
+    before = collect(process)
     found: list[dict[str, object]] = []
     for name in ("unread", "removed"):
         other = empty_process(tmp_path / name)
@@ -458,7 +464,7 @@ def test_compare_tells_an_unread_op_from_a_removed_one(
             other.capture(program, f"Op{program}DeviceOperation")
         for ops in steps:
             other.replay(ops[:1], records=4 if name == "unread" else None)
-        rows = compare([before], [open_evidence(collect(other))], by=by)
+        rows = compare.flights([before], [collect(other)], chip=0, by=by)
         found.append(next(row for row in rows if "2" in row["name"]))
     assert [(row["new_us"], row["change_us"]) for row in found] == [(None, None), (0, -0.6)]
 
@@ -498,10 +504,19 @@ def programs(process: Process, *labels: str, trace: int | None = None) -> None:
         process.capture(program, f"{label}Operation", trace=program - 1 if trace is None else trace)
 
 
-def explain(process: Process, **rounds: range) -> tuple[list[tuple[object, ...]], list[str]]:
-    found, withheld = by_command(open_evidence(collect(process)), rounds)
-    names = ("variant", "phase", "program", "change_us")
-    return [tuple(row[name] for name in names) for row in found], withheld
+def variants(process: Process) -> Flight:
+    """Finish a comparison whose variants are those that the commands name."""
+    texts = [text for text in process.names if text.startswith("{")]
+    names = dict.fromkeys(["base", *(json.loads(text)["variant"] for text in texts)])
+    flight = collect(process)
+    lines = [json.dumps({"variant": name, "edits": [], "diff": ""}) for name in names]
+    (flight.tables / "variants.jsonl").write_text("\n".join(lines))
+    return flight
+
+
+def explain(process: Process) -> list[tuple[object, ...]]:
+    db = open_flight(variants(process))
+    return rows(db, "SELECT variant, phase, program, change_us FROM program_changes")
 
 
 def test_a_breakdown_adds_up_to_the_step(process: Process) -> None:
@@ -512,11 +527,9 @@ def test_a_breakdown_adds_up_to_the_step(process: Process) -> None:
     ]:  # fmt: skip
         ran = {1: 5000, 2: b} | ({3: c} if c else {})
         run_command(process, variant, number, decode=[(0, ran, True)] * 3)
-    moved, withheld = by_command(open_evidence(collect(process)), {"v": range(1, 3)})
-    assert {row["program"]: row["change_us"] for row in moved} == {
-        "replay": 0, "B": 2, "C": -2, "A": 0,
-    }  # fmt: skip
-    assert withheld == []
+    moved = explain(process)
+    assert moved[0] == ("v", "decode", "replay", 0)
+    assert {row[2]: row[3] for row in moved} == {"replay": 0, "B": 2, "C": -2, "A": 0}
 
 
 def test_identical_code_never_shows_a_change(process: Process) -> None:
@@ -530,36 +543,9 @@ def test_identical_code_never_shows_a_change(process: Process) -> None:
                 for trace in (0, 1, 0, 1)
             ]
             run_command(process, variant, run, unnamed=replays)
-    db = open_evidence(collect(process))
-    answered = 0
-    for first in range(1, 6):
-        moved, withheld = by_command(db, {"v": range(first, first + 2)})
-        assert all(row["change_us"] == 0 for row in moved)
-        answered += len(withheld) < 2
+    db = open_flight(variants(process))
+    assert set(rows(db, "SELECT change_us FROM program_changes")) <= {(0.0,)}
     assert rows(db, "SELECT count(*) > 5 FROM replays WHERE NOT complete") == [(True,)]
-
-
-@pytest.mark.parametrize("gone", [1, 2])
-def test_runs_that_the_disk_limit_removed_do_not_hide_the_others(
-    process: Process, gone: int
-) -> None:
-    programs(process, "A")
-    for number in range(1, 4):
-        for variant, cycles in (("base", 5000), ("v", 7000)):
-            kept = number > gone
-            run_command(process, variant, number, unnamed=[(0, {1: cycles}, kept)] * 2)
-    recording = collect(process)
-    recording.dropped["records"] = 100
-    recording.save()
-    moved, withheld = by_command(open_evidence(recording), {"v": range(1, 4)})
-    if gone == 1:
-        assert {row["program"]: row["change_us"] for row in moved} == {
-            "replay": 2, "A": 2,
-        }  # fmt: skip
-        assert withheld == []
-    else:  # one run of the base does not show how much its runs differ
-        assert moved == []
-        assert "the disk limit removed the oldest ones" in withheld[0]
 
 
 def test_one_lost_replay_moves_no_trace(process: Process) -> None:
@@ -568,10 +554,8 @@ def test_one_lost_replay_moves_no_trace(process: Process) -> None:
     for number in (1, 2):
         run_command(process, "base", number, unnamed=same)
     run_command(process, "v", 0, unnamed=[(0, {1: 10_000}, False), same[1]])
-    assert explain(process, v=range(1, 3)) == (
-        [("v", "", "replay", 0.0), ("v", "", "Same", 0.0)],
-        ["v: too few runs have a full record of trace 1 on chip 0"],
-    )
+    # The trace whose only replay got lost is missing, and moves nothing to the other one.
+    assert explain(process) == [("v", "", "replay", 0.0), ("v", "", "Same", 0.0)]
 
 
 def test_phases_keep_traces_apart_in_any_order(process: Process) -> None:
@@ -581,26 +565,18 @@ def test_phases_keep_traces_apart_in_any_order(process: Process) -> None:
         run_command(process, "base", number, prefill=short, decode=long)
     run_command(process, "swapped", 0, decode=long, prefill=short)
     run_command(process, "slower", 0, prefill=short, decode=[(1, {2: 21_000}, True)] * 2)
-    run_command(process, "more", 0, prefill=short * 2, decode=long)
-    beside = range(1, 3)
-    assert explain(process, swapped=beside, slower=beside, more=beside) == (
-        [
-            *(
-                (variant, phase, label, 0.0)
-                for variant, phase in [
-                    ("swapped", "prefill"),
-                    ("swapped", "decode"),
-                    ("slower", "prefill"),
-                ]
-                for label in ("replay", "Same")
-            ),
-            ("slower", "decode", "replay", 1.0),
-            ("slower", "decode", "Same", 1.0),
-            ("more", "decode", "replay", 0.0),
-            ("more", "decode", "Same", 0.0),
-        ],
-        ["more prefill: the runs did not replay the same traces in the same order"],
-    )
+    run_command(process, "more", 0, prefill=short * 2, decode=long, extra=short)
+    db = open_flight(variants(process))
+    moved = rows(db, "SELECT DISTINCT variant, phase, change_us FROM program_changes ORDER BY ALL")
+    assert moved == [
+        ("more", "decode", 0),
+        ("slower", "decode", 1),
+        ("slower", "prefill", 0),
+        ("swapped", "decode", 0),
+        ("swapped", "prefill", 0),
+    ]
+    # A phase that replayed other traces cannot be compared, and health says so.
+    assert rows(db, "SELECT count(*) FROM health WHERE \"check\" LIKE 'other_replays%'") != [(0,)]
 
 
 def test_the_base_shows_how_much_a_program_varies(process: Process) -> None:
@@ -608,18 +584,8 @@ def test_the_base_shows_how_much_a_program_varies(process: Process) -> None:
     for number, cycles in enumerate((10_000, 11_000, 10_000, 11_000), start=1):
         run_command(process, "base", number, decode=[(0, {1: cycles}, True)] * 3)
     run_command(process, "v", 0, decode=[(0, {1: 11_000}, True)] * 3)
-    found, withheld = by_command(open_evidence(collect(process)), {"v": range(1, 5)})
-    assert not withheld
-    assert found[1]["change_us"] == 0.5
-    assert (found[1]["base_fastest_run_us"], found[1]["base_slowest_run_us"]) == (10, 11)
-
-
-def test_later_runs_of_the_base_do_not_count(process: Process) -> None:
-    programs(process, "A")
-    for number, cycles in enumerate((10_000, 10_000, 20_000, 20_000), start=1):
-        run_command(process, "base", number, decode=[(0, {1: cycles}, True)] * 2)
-    run_command(process, "v", 0, decode=[(0, {1: 15_000}, True)] * 2)
-    assert explain(process, v=range(1, 3))[0][0] == ("v", "decode", "replay", 5.0)
+    query = "SELECT change_us, base_fastest_run_us, base_slowest_run_us FROM program_changes"
+    assert rows(open_flight(variants(process)), query) == [(0.5, 10, 11)] * 2
 
 
 def test_a_chip_that_is_slow_for_most_of_a_run_counts_as_throttled(process: Process) -> None:
@@ -639,10 +605,9 @@ def test_a_comparison_shows_that_the_clock_changed(process: Process) -> None:
     process.capture(1, "AOperation")
     for variant, number in (("base", 0), ("base", 1), ("base", 2), ("v", 0)):
         run_command(process, variant, number, decode=[(0, {1: 50_000}, True)] * 2)
-    moved, _ = by_command(open_evidence(collect(process)), {"v": range(1, 3)})
-    assert {(row["program"], row["clock_pct"], row["change_us"]) for row in moved} == {
-        ("replay", -9.09, 5), ("A", -9.09, 5),
-    }  # fmt: skip
+    query = "SELECT program, round(clock_pct, 2), change_us FROM program_changes"
+    moved = rows(open_flight(variants(process)), query)
+    assert moved == [("replay", -9.09, 5), ("A", -9.09, 5)]
 
 
 def test_a_changing_clock_widens_the_error_of_a_slow_chip(process: Process) -> None:
@@ -661,7 +626,7 @@ def test_the_error_of_an_op_covers_both_ends(process: Process) -> None:
     process.capture(1, "AOperation")
     process.replay([Op(1, 32_000_000, 2_000_000, replay=1)])  # the clock halves before it ends
     process.replay([Op(1, 99_999_000, 2_000, replay=2)])  # no clock reading came after it
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     changed, unknown = rows(db, "SELECT clock_error_ns FROM ops ORDER BY start_ns")
     assert changed[0] == pytest.approx(67_000_000, rel=0.01)
     assert unknown == (None,)
@@ -670,15 +635,15 @@ def test_the_error_of_an_op_covers_both_ends(process: Process) -> None:
 
 def test_a_moved_recording_gives_the_same_answers(process: Process, tmp_path: Path) -> None:
     workload(process, step(1, 10_000, 500, 500), step(2, 20_000, 500, 500))
-    recording = collect(process)
+    flight = collect(process)
     query = (
         "SELECT track, name, start_ns, end_ns, clock_error_ns, detail FROM timeline ORDER BY ALL"
     )
-    before = rows(open_evidence(recording), query)
+    before = rows(open_flight(flight), query)
     moved = tmp_path / "elsewhere"
-    shutil.copytree(recording.path, moved)
+    shutil.copytree(flight.path, moved)
     assert [file.name for file in moved.glob("cache-*")]
-    assert rows(open_evidence(Recording.load(moved / "run.json")), query) == before
+    assert rows(open_flight(Flight.load(moved)), query) == before
     assert len(list(moved.glob("cache-*"))) == 1  # the copied cache named the old path
 
 
@@ -693,10 +658,10 @@ def test_startup_counts_overlapping_parts_once(process: Process) -> None:
     for name, start, end, args in spans:
         process.event(name, start * ms, end * ms, args)
     process.event("trace.begin", 2000 * ms, args=(0,))
-    recording = collect(process)
-    recording.started_ns = 0
-    recording.save()
-    db = open_evidence(recording)
+    flight = collect(process)
+    flight.started_ns = 0
+    flight.save()
+    db = open_flight(flight)
     assert rows(db, "SELECT activity, events, busy_s, first_s, last_s, gb FROM startup") == [
         ("whole", None, 3.0, 0.0, 3.0, None),
         ("warm up", 1, 1.8, 1.2, 3.0, None),
@@ -710,10 +675,10 @@ def test_startup_counts_overlapping_parts_once(process: Process) -> None:
         ("other", None, 0.2, None, None, None),
     ]
     db.close()
-    recording.dropped["events"] = 1  # so the oldest events may be gone
-    recording.save()
+    flight.dropped["events"] = 1  # so the oldest events may be gone
+    flight.save()
     found = rows(
-        open_evidence(recording), "SELECT activity, busy_s FROM startup WHERE busy_s IS NOT NULL"
+        open_flight(flight), "SELECT activity, busy_s FROM startup WHERE busy_s IS NOT NULL"
     )
     assert found == [("whole", 3.0)]
 
@@ -729,15 +694,15 @@ def test_an_op_on_several_chip_ranges_takes_the_widest_program_with_the_lowest_n
         for number in numbers:
             process.event("op", runtime, runtime + 1, (runtime, number, 1, 0), stream="captures")
     process.replay([Op(7, 10_000, 500), Op(8, 11_000, 500)])
-    recording = collect(process)
+    flight = collect(process)
     for _ in range(3):
-        assert ask_built(recording) == [(7, 3, 2, "Same"), (8, None, None, "unknown")]
+        assert ask_built(flight) == [(7, 3, 2, "Same"), (8, None, None, "unknown")]
 
 
-def ask_built(recording: Recording) -> list[tuple[object, ...]]:
-    for old in recording.path.glob("cache-*"):
+def ask_built(flight: Flight) -> list[tuple[object, ...]]:
+    for old in flight.path.glob("cache-*"):
         old.unlink()
-    db = open_evidence(recording)
+    db = open_flight(flight)
     try:
         return rows(
             db,
@@ -749,7 +714,7 @@ def ask_built(recording: Recording) -> list[tuple[object, ...]]:
 
 def test_help_has_a_question_for_every_name(process: Process) -> None:
     process.open_chip()
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     found = rows(db, "SELECT name, question FROM help")
     assert {"health", "costs", "ops"} <= {name for name, _ in found}
     assert [name for name, question in found if not str(question).endswith("?")] == []
@@ -757,7 +722,7 @@ def test_help_has_a_question_for_every_name(process: Process) -> None:
 
 def test_every_column_has_a_meaning(process: Process) -> None:
     process.open_chip()
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     arguments = {
         "core_times": "0, 1",
         "op_cores": "1",
@@ -777,9 +742,8 @@ def test_every_column_has_a_meaning(process: Process) -> None:
 
 def test_columns_explains_a_query_without_running_it(process: Process) -> None:
     process.open_chip()
-    db = open_evidence(collect(process))
-    found = columns(db, "SELECT own_ns, chip + 1 AS other FROM ops")
-    assert [(row["column"], row["meaning"] is None) for row in found] == [
+    found = describe(collect(process), "SELECT own_ns, chip + 1 AS other FROM ops")
+    assert [(name, meaning is None) for name, _, meaning in found["rows"]] == [
         ("own_ns", False),
         ("other", True),
     ]
@@ -789,11 +753,11 @@ def test_query_reads_sql_from_stdin(
     process: Process, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     process.open_chip()
-    recording = collect(process)
+    flight = collect(process)
     sql = """-- quotes and $1 need no escaping here
 SELECT 'it''s' AS "a b" """
     monkeypatch.setattr("sys.stdin", io.StringIO(sql))
-    assert main(["query", str(recording.path), "-", "--json"]) == 0
+    assert main(["query", str(flight.path), "-", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == [{"a b": "it's"}]
 
 
@@ -805,7 +769,7 @@ def test_resumed_prefill_waits_for_output_tokens_already_known(process: Process)
     process.event("request.scheduled", 6, args=(0, 10, 0, 11), text="a")
     process.event("model.execute", 7, 8, (1, 0, 1, 10), "0:0-10")
     process.event("model.execute", 9, 10, (2, 0, 1, 1), "0:10-11")
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     assert rows(db, "SELECT ready_ns FROM tokens ORDER BY engine_step") == [(4,), (None,), (10,)]
     assert rows(db, "SELECT output FROM requests") == [(2,)]
 
@@ -825,7 +789,121 @@ def test_capture_gaps_leave_real_stalls_visible(process: Process):
         process.replay(step(i, at, 500), trace=int(i > 12))
     process.event("trace.begin", 1300000)
     process.event("trace.end", 5000000)
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     assert rows(db, "SELECT period_ns FROM replays WHERE replay=12") == [(5100000,)]
     assert rows(db, "SELECT replay FROM slow_replays()") == [(16,)]
     assert rows(db, "SELECT ms FROM moments ORDER BY ms DESC LIMIT 1") == [(1.1,)]
+
+
+# -- the measurements of the command, and what one may ask -----------------------------------------
+
+
+def test_a_command_brings_tables_that_join_ours(process: Process) -> None:
+    workload(process, step(1, 10_000, 500), step(2, 20_000, 700))
+    flight = collect(process)
+    (flight.tables / "losses.jsonl").write_text(
+        '{"replay": 1, "loss": 0.5}\n{"replay": 2, "loss": 0.25}\n'
+    )
+    for part in ("000001", "000002"):  # each part has a file per table, as shuai writes its rounds
+        folder = flight.tables / "rounds" / part
+        folder.mkdir(parents=True)
+        duckdb.sql(f"COPY (SELECT {int(part)} AS round, 1 AS samples) TO '{folder}/games.parquet'")
+    (flight.tables / "ops.csv").write_text("a,b\n1,2\n")  # a name of ours
+    db = open_flight(flight)
+    assert rows(db, "SELECT loss, ns FROM losses JOIN replays USING (replay) ORDER BY 1") == [
+        (0.25, 700),
+        (0.5, 500),
+    ]
+    assert rows(db, "SELECT round FROM games ORDER BY 1") == [(1,), (2,)]
+    assert rows(db, "FROM workload_ops") == [(1, 2)]
+    # tt-pilot knows what its own columns mean, and claims nothing about others with the same name.
+    assert ask_flight(flight, "SELECT samples FROM games")["meanings"] == [None]
+    assert ask_flight(flight, "SELECT samples FROM costs()")["meanings"] != [None]
+    # All flights together say which one a row comes from.
+    assert ask_flight(None, "SELECT flight, loss FROM losses ORDER BY 2")["rows"] == [
+        (1, 0.25),
+        (1, 0.5),
+    ]
+
+
+def test_a_table_that_is_not_complete_breaks_no_other(process: Process) -> None:
+    flight = collect(process)
+    (flight.tables / "bad.parquet").write_bytes(b"PAR1")
+    (flight.tables / "empty.jsonl").touch()
+    db = open_flight(flight)
+    assert "bad.parquet" in str(rows(db, "SELECT problem FROM bad"))
+    assert rows(db, "SELECT question FROM help WHERE name = 'bad'") == [
+        ("Why can nobody read bad?",)
+    ]
+
+
+def test_a_flight_remembers_its_questions(process: Process) -> None:
+    flight = collect(process)
+    ask_flight(flight, "SELECT 1 AS x")
+    with pytest.raises(duckdb.Error):
+        ask_flight(flight, "SELECT nothing")
+    ask_flight(flight, "SELECT 2", keep=False)
+    asked = ask_flight(flight, "SELECT sql, row_count, error IS NULL FROM queries", keep=False)
+    assert asked["rows"] == [("SELECT 1 AS x", 1, True), ("SELECT nothing", 0, False)]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "COPY (SELECT 1) TO 'x.csv'",
+        "SELECT 1; SELECT 2",
+        "FROM read_text('/etc/hostname')",
+        "SET threads = 1",
+    ],
+)
+def test_the_browser_can_only_read_flights(process: Process, query: str) -> None:
+    flight = collect(process)
+    with pytest.raises((LookupError, duckdb.Error)):
+        ask_flight(flight, query, readonly=True)
+    assert ask_flight(flight, "SELECT 1", readonly=True)["rows"] == [(1,)]
+    with ThreadPoolExecutor(4) as pool:  # one page asks several questions at once
+        assert (
+            len([*pool.map(partial(ask_flight, readonly=True), [flight] * 8, ["health"] * 8)]) == 8
+        )
+
+
+def test_a_flight_without_records_answers_every_question() -> None:
+    flight = new_flight()
+    flight.finish(0)
+    for item in catalog(flight):
+        if not item["parameters"]:
+            ask_flight(flight, item["name"], keep=False)
+
+
+def test_the_summary_tells_the_busiest_trace_first(
+    process: Process, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workload(process, *(step(n, n * 10_000, 3000, 1000) for n in (1, 2, 3)))
+    found = summary(collect(process))
+    (replay, *_) = found["facts"]
+    assert (replay["fact"], replay["ms"], replay["read_more"]) == ("One replay", 0.004, "traces")
+    assert "3 replays" in replay["context"]
+    assert "starts every 0.01 ms" in replay["context"]
+    assert [(row["what"], row["us"]) for row in found["where a replay goes"]] == [
+        ("Op1", 3.0),
+        ("Op2", 1.1),
+    ]
+    assert main(["show"]) == 0
+    assert "One replay" in capsys.readouterr().out
+    empty = Flight.create(["nothing"])
+    empty.finish(0)
+    assert "facts" not in summary(empty)
+
+
+def test_a_hang_is_a_table_with_a_row_per_core() -> None:
+    flight = Flight.create(["hangs"])
+    (flight.path / "hang").mkdir()
+    wait = Wait("reader", "brisc", "reader.cpp:12", "cb_wait_front(0, 9);", ["0:1-2", "1:3-4"])
+    report = {"summary": "s", "waits": [vars(wait)]}
+    (flight.path / "hang/report.json").write_text(json.dumps(report, indent=1))
+    flight.finish(70)
+    found = ask_flight(flight, "SELECT chip, core, kernel, place, line FROM stuck")["rows"]
+    assert found == [
+        (0, "1-2", "reader", "reader.cpp:12", "cb_wait_front(0, 9);"),
+        (1, "3-4", "reader", "reader.cpp:12", "cb_wait_front(0, 9);"),
+    ]

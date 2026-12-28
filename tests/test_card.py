@@ -2,6 +2,7 @@
 
 import multiprocessing
 import os
+import pwd
 import shutil
 import signal
 import subprocess
@@ -12,11 +13,11 @@ from multiprocessing.process import BaseProcess
 from pathlib import Path
 
 import pytest
-from conftest import Process
+from conftest import account
 
-from tt_pilot import client, turn
+from tt_pilot import card
 from tt_pilot.cli import main
-from tt_pilot.recording import Recording
+from tt_pilot.flight import Flight, home
 
 SPAWN = multiprocessing.get_context("spawn")
 # Opens the card, writes when it began and ended, and closes the card on Ctrl-C but not on SIGTERM. `Desk.finish` ends it early.
@@ -45,8 +46,8 @@ finally:
 
 
 def pilot(cards: Path, argv: list[str]) -> None:
-    client.CARDS = cards
-    client.account = lambda: cards.parent / "account"
+    card.DRIVER = cards
+    pwd.getpwuid = account(cards.parent)  # ty: ignore
     # As in a shell script that starts it with `&`.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     sys.exit(main(argv))
@@ -76,7 +77,7 @@ class Desk:
         return process
 
     def flights(self) -> list[Path]:
-        return [f.parent for f in Path(os.environ["XDG_STATE_HOME"]).glob("tt-pilot/flights/*/run.json")]  # fmt: skip
+        return [f.parent for f in home().glob("flights/*/flight.json")]
 
     def lines(self) -> list[str]:
         return self.log.read_text().splitlines() if self.log.exists() else []
@@ -107,17 +108,22 @@ def test_flights_run_one_at_a_time_in_order(desk: Desk):
     first = desk.pilot("run", *desk.job("a", 30))
     until(lambda: desk.lines() == ["a began"])
     others = [desk.pilot("run", *desk.job(name, 0)) for name in "bcd"]
-    until(lambda: [r["state"] for r in turn.status()] == ["running"] + ["waiting"] * 3)
-    assert [r["flight"] for r in turn.status()] == [1, 2, 3, 4]
+    until(lambda: [r["state"] for r in card.status()] == ["running"] + ["waiting"] * 3)
+    assert [r["flight"] for r in card.status()] == [1, 2, 3, 4]
     desk.finish("a")
     assert [end(p) for p in (first, *others)] == [0] * 4
     assert desk.lines() == [f"{name} {what}" for name in "abcd" for what in ("began", "ended")]
-    assert turn.status() == []
+    assert card.status() == []
 
 
 @pytest.mark.parametrize(
     ("variable", "value"),
-    [("XDG_RUNTIME_DIR", "other"), ("XDG_RUNTIME_DIR", None), ("XDG_STATE_HOME", "other")],
+    [
+        ("XDG_RUNTIME_DIR", "other"),
+        ("XDG_RUNTIME_DIR", None),
+        ("XDG_STATE_HOME", "other"),
+        ("HOME", "other"),
+    ],
 )
 def test_an_account_has_one_queue_in_every_environment(
     desk: Desk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str, value: str | None
@@ -134,17 +140,17 @@ def test_an_account_has_one_queue_in_every_environment(
     else:
         monkeypatch.delenv(variable)
     waiting = desk.pilot("run", *quick)
-    until(lambda: [r["state"] for r in turn.status()] == ["running", "waiting"])
+    until(lambda: [r["state"] for r in card.status()] == ["running", "waiting"])
     desk.finish("a")
     assert [end(running), end(waiting)] == [0, 0]
     assert desk.lines() == ["a began", "a ended", "b began", "b ended"]
 
 
 def test_the_queue_must_be_private(tmp_path: Path):
-    client.home()
-    (tmp_path / "account/.local/state/tt-pilot/run").chmod(0o770)
+    card.run_folder()
+    (tmp_path / ".local/state/tt-pilot/run").chmod(0o770)
     with pytest.raises(LookupError, match="only you"):
-        client.home()
+        card.run_folder()
 
 
 def test_killed_waiter_leaves_the_queue(desk: Desk):
@@ -176,7 +182,7 @@ def test_leftover_daemon_does_not_keep_the_turn(desk: Desk):
 def test_waits_for_a_program_without_a_turn(desk: Desk):
     with subprocess.Popen(desk.job("outside", 2)):
         until(lambda: desk.lines() == ["outside began"])
-        (row,) = turn.status()
+        (row,) = card.status()
         assert row["state"] == "no turn"
         assert end(desk.pilot("run", *desk.job("b", 0))) == 0
     assert desk.lines() == ["outside began", "outside ended", "b began", "b ended"]
@@ -188,10 +194,10 @@ def test_stop_reaches_the_process_with_the_card(desk: Desk):
     running = desk.pilot("run", *launcher, *desk.job("a", 30))
     until(lambda: desk.lines() == ["a began"])
     waiting = desk.pilot("run", *desk.job("b", 30))
-    until(lambda: Recording.find("2").status == "waiting")
+    until(lambda: Flight.find("2").state == "waiting")
     assert main(["stop", "2"]) == 0
     assert end(waiting) == 128 + signal.SIGINT
-    assert Recording.find("2").status == "stopped"
+    assert Flight.find("2").state == "stopped"
     assert main(["stop", "1"]) == 0
     assert end(running) == main(["wait", "1"]) == 3
     assert desk.lines() == ["a began", "a closed"]
@@ -215,22 +221,20 @@ while time.monotonic() < end:
 """
 
 
-@pytest.mark.parametrize("kind", ["run", "record"])
-def test_only_a_second_stop_ends_a_command_that_ignores_the_first(desk: Desk, kind: str):
+@pytest.mark.parametrize("level", ["0", "1"])
+def test_only_a_second_stop_ends_a_command_that_ignores_the_first(desk: Desk, level: str):
     code = [sys.executable, "-c", STUBBORN, str(desk.cards), str(desk.log)]
-    running = desk.pilot(kind, "--", *code)
+    running = desk.pilot("run", "--record", level, *code)
     until(lambda: desk.lines() == ["began"])
-    collector = Recording.find().collector
-    assert collector
-    assert collector.signal(signal.SIGTERM)  # as `stop` does, without the wait for the end
+    pilot = Flight.find().process
+    assert pilot
+    assert pilot.signal(signal.SIGTERM)  # as `stop` does, without the wait for the end
     until(lambda: desk.lines() == ["began", "interrupted"])
-    assert Recording.find().status == "running"
+    assert Flight.find().state == "running"
     assert main(["stop", "latest"]) == 0
     assert end(running) == 128 + signal.SIGTERM
-    assert Recording.find().status == "stopped"
-    assert (
-        Recording.find().exit_code == 128 + signal.SIGTERM
-    )  # in run.json and history as `wait` returns it
+    assert Flight.find().state == "stopped"
+    assert Flight.find().exit_code == 128 + signal.SIGTERM  # as `wait` returns it
     assert desk.lines() == ["began", "interrupted"]
 
 
@@ -259,16 +263,16 @@ def test_timeout_starts_with_the_turn(desk: Desk):
     until(lambda: desk.lines() == ["a began"])
     quick = desk.pilot("run", "--timeout", "1", *desk.job("b", 0.1))
     slow = desk.pilot("run", "--timeout", "0.7", *desk.job("c", 30))
-    assert [end(quick), end(slow)] == [0, client.LATE]
+    assert [end(quick), end(slow)] == [0, card.LATE]
     assert desk.lines()[2:] == ["b began", "b ended", "c began", "c closed"]
 
 
 def test_a_script_in_a_turn_can_use_tt_pilot(desk: Desk):
     inner = (
-        "import sys; from pathlib import Path; from test_turn import pilot; "
+        "import sys; from pathlib import Path; from test_card import pilot; "
         f"pilot(Path({str(desk.cards)!r}), ['run', *sys.argv[1:]])"
     )
-    path = os.pathsep.join([str(Path(__file__).parent), str(Path(client.__file__).parents[1])])
+    path = os.pathsep.join([str(Path(__file__).parent), str(Path(card.__file__).parents[1])])
     outer = ["env", f"PYTHONPATH={path}", sys.executable, "-c", inner, *desk.job("a", 0)]
     assert end(desk.pilot("run", *outer)) == 0
     assert desk.lines() == ["a began", "a ended"]
@@ -281,7 +285,7 @@ def service(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{os.getuid()}/bus")
 
 
-@pytest.mark.usefixtures("no_card", "service")
+@pytest.mark.usefixtures("child_folders", "service")
 def test_detached_flight_outlives_its_shell(
     monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ):
@@ -290,21 +294,58 @@ def test_detached_flight_outlives_its_shell(
     assert main(["run", "-d", sys.executable, "-c", code]) == 0
     number = capfd.readouterr().out.strip()
     assert main(["wait", number]) == 5
-    assert main(["log", number]) == 0
+    assert main(["logs", number]) == 0
     assert "from me\n" in capfd.readouterr().out
 
 
-@pytest.mark.usefixtures("no_card", "service")
+@pytest.mark.usefixtures("child_folders", "service")
 def test_detached_setup_error_reaches_the_shell(capfd: pytest.CaptureFixture[str]):
     assert main(["run", "-d", "no-such-command-for-tt-pilot"]) == 2
     assert "no command no-such-command-for-tt-pilot" in capfd.readouterr().err
 
 
-@pytest.mark.usefixtures("no_card", "service")
-def test_detached_attach_announces_its_flight(process: Process, capfd: pytest.CaptureFixture[str]):
-    spool = process.path.parent
-    process.path.rename(spool / "999999999")
-    assert main(["record", "-d", "--attach", str(spool)]) == 0
-    number = capfd.readouterr().out.strip()
-    assert number == Recording.find().path.name
-    until(lambda: Recording.find(number).status == "ended")
+@pytest.mark.usefixtures("child_folders")
+def test_a_service_that_cannot_start_ends_the_flight(
+    monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], tmp_path: Path
+):
+    fake = tmp_path / "systemd-run"
+    fake.write_text("#!/bin/sh\nexit 1\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    assert main(["run", "-d", "true"]) == 2
+    assert "could not detach" in capfd.readouterr().err
+    assert (Flight.find().state, card.status()) == ("failed", [])
+
+
+def test_a_command_prints_to_the_shell_and_to_the_flight(capfd: pytest.CaptureFixture[str]):
+    code = "import sys; print('out'); print('err', file=sys.stderr); sys.exit(4)"
+    assert main(["run", sys.executable, "-c", code]) == 4
+    shown = capfd.readouterr()
+    assert shown.out == "out\n"
+    assert "err\n" in shown.err
+    assert sorted(Flight.find().output.read_text().split()) == ["err", "out"]
+    assert main(["logs", "latest", "-n", "1"]) == 0
+    assert capfd.readouterr().out in {"out\n", "err\n"}
+
+
+def test_an_error_during_the_turn_ends_the_flight_and_frees_the_card():
+    flight = Flight.create(["test"])
+
+    def fail() -> None:
+        with card.turn(flight):
+            assert os.environ["TT_PILOT_FLIGHT"] == card.holder() == str(flight.path)
+            raise ValueError("why")
+
+    with pytest.raises(ValueError, match="why"):
+        fail()
+    assert (Flight.find().state, Flight.find().result) == ("failed", "why")
+    assert card.holder() == ""
+    assert "TT_PILOT_FLIGHT" not in os.environ
+
+
+def test_a_flight_hears_that_the_one_before_it_was_killed(capsys: pytest.CaptureFixture[str]):
+    assert main(["run", "sh", "-c", "kill -9 $$"]) == 128 + signal.SIGKILL
+    assert main(["run", "true"]) == 0
+    assert "flight 1 before this one was killed" in capsys.readouterr().err
+    assert main(["run", "true"]) == 0
+    assert "was killed" not in capsys.readouterr().err

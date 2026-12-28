@@ -1,8 +1,8 @@
--- Answers questions about one recording. evidence.py runs this once, keeps the result as a DuckDB file beside the
--- recording, and puts the recording's path in place of $RUN. Nothing here changes the recording.
+-- Answers questions about one flight. database.py runs this once, keeps the result as a DuckDB file in the folder of the
+-- flight, and puts the files of the flight in place of $STREAM and $LINES.
 --
 -- The first line of a comment is the question that the view answers, and the lines after it say how to read the answer.
--- `tt-pilot query RECORDING` lists the questions, and the view `help` has both.
+-- `tt-pilot query FLIGHT` lists the questions, and the view `help` has both.
 CREATE VIEW help AS
 WITH commented AS (
   SELECT function_name AS name, parameters, comment, 0 AS rank FROM duckdb_functions()
@@ -21,19 +21,20 @@ SELECT * FROM (SELECT NULL::UTINYINT AS brisc0, NULL::UTINYINT AS brisc1, NULL::
   NULL::UTINYINT AS ncrisc0, NULL::UTINYINT AS ncrisc1, NULL::UTINYINT AS ncrisc2,
   NULL::UTINYINT AS mark0, NULL::UTINYINT AS mark1, NULL::UTINYINT AS mark2, NULL::UTINYINT AS mark3, NULL::UTINYINT AS mark4,
   NULL::UTINYINT AS mark5, NULL::UTINYINT AS mark6, NULL::UTINYINT AS mark7, NULL::UTINYINT AS mark8, NULL::UTINYINT AS mark9 WHERE false)
-UNION ALL BY NAME SELECT * RENAME (stretch AS segment, program AS call) FROM read_parquet('$RUN/records/*.parquet');
-CREATE VIEW raw_events AS FROM read_parquet(['$RUN/events/*.parquet', '$RUN/captures/*.parquet']);
-CREATE VIEW telemetry AS FROM read_parquet('$RUN/telemetry/*.parquet');
-CREATE VIEW run AS FROM read_json('$RUN/run.json', columns = {kind: 'VARCHAR', command: 'VARCHAR[]', note: 'VARCHAR', level: 'INTEGER',
-  disk_mb: 'BIGINT', started_ns: 'BIGINT', ended_ns: 'BIGINT', exit_code: 'INTEGER', collector_pid: 'BIGINT', collector_cpu_s: 'DOUBLE',
-  collector_peak_mb: 'BIGINT', dropped: 'MAP(VARCHAR, BIGINT)'});
-COMMENT ON VIEW run IS
-'What command was recorded, when, and what did recording cost?
+UNION ALL BY NAME SELECT * RENAME (stretch AS segment, program AS call) FROM $STREAM(records);
+CREATE VIEW raw_events AS SELECT * FROM $STREAM(events) UNION ALL BY NAME SELECT * FROM $STREAM(captures);
+CREATE VIEW telemetry AS SELECT * FROM $STREAM(telemetry);
+CREATE VIEW flight AS SELECT * EXCLUDE (process, collector_pid), coalesce(process.pid, collector_pid) AS collector_pid
+FROM read_json($FLIGHT, columns = {command: 'VARCHAR[]', note: 'VARCHAR', "by": 'VARCHAR', directory: 'VARCHAR', repository: 'VARCHAR',
+  branch: 'VARCHAR', "commit": 'VARCHAR', dirty: 'BOOLEAN', level: 'INTEGER', disk_mb: 'BIGINT', started_ns: 'BIGINT', ended_ns: 'BIGINT', exit_code: 'INTEGER',
+  process: 'STRUCT(pid BIGINT)', collector_pid: 'BIGINT', collector_cpu_s: 'DOUBLE', collector_peak_mb: 'BIGINT', dropped: 'MAP(VARCHAR, BIGINT)', expired: 'BOOLEAN'});
+COMMENT ON VIEW flight IS
+'What command ran, from which code, and what did recording it cost?
 Has one row. Every time in seconds of the flight counts from its started_ns.';
 
 CREATE TEMP TABLE definitions AS
 SELECT parse_filename(filename, true)::UINTEGER AS pid, * EXCLUDE (filename)
-FROM read_ndjson('$RUN/definitions/*.jsonl', filename = true, columns = {kind: 'VARCHAR', id: 'UINTEGER', text: 'VARCHAR',
+FROM read_ndjson($LINES(definitions/*.jsonl), filename = true, columns = {kind: 'VARCHAR', id: 'UINTEGER', text: 'VARCHAR',
   time_ns: 'BIGINT', opening: 'UTINYINT', chip: 'UTINYINT', cores: 'INTEGER', aiclk_mhz: 'INTEGER', program: 'UBIGINT',
   last_ns: 'BIGINT', name: 'VARCHAR', inputs: 'VARCHAR', outputs: 'VARCHAR', kernels: 'VARCHAR[][]', attributes: 'VARCHAR',
   "group": 'VARCHAR', period_ns: 'BIGINT', x: 'INTEGER', y: 'INTEGER', noc: 'INTEGER', channel: 'INTEGER', queue: 'INTEGER', bank: 'INTEGER',
@@ -77,7 +78,7 @@ JOIN texts body ON body.pid = e.pid AND body.id = e.text
 UNION ALL BY NAME
 SELECT parse_filename(filename, true)::UINTEGER AS pid, coalesce(thread, 0)::UINTEGER AS thread, name, start_ns,
   coalesce(end_ns, start_ns) AS end_ns, args[1] AS a, args[2] AS b, args[3] AS c, args[4] AS d, text
-FROM read_ndjson('$RUN/events/*.jsonl', filename = true, ignore_errors = true, columns = {name: 'VARCHAR',
+FROM read_ndjson($LINES(events/*.jsonl), filename = true, ignore_errors = true, columns = {name: 'VARCHAR',
   thread: 'BIGINT', start_ns: 'BIGINT', end_ns: 'BIGINT', args: 'BIGINT[]', text: 'VARCHAR'});
 COMMENT ON TABLE events IS
 'What did the host do?
@@ -132,7 +133,7 @@ windows AS (
   SELECT pid, start_ns AS begin_ns, end_ns AS until_ns, variant, round, 'command' AS until FROM commands
   UNION ALL
   SELECT pid, started_ns, coalesce(warm, replayed, ended_ns), NULL, NULL, CASE WHEN warm IS NOT NULL THEN 'warmup' WHEN replayed IS NOT NULL THEN 'first replay' ELSE 'end' END
-  FROM (SELECT DISTINCT pid FROM chips) JOIN ready USING (pid), run WHERE NOT commands),
+  FROM (SELECT DISTINCT pid FROM chips) JOIN ready USING (pid), flight WHERE NOT commands),
 captured AS (
   SELECT b.pid, b.start_ns, e.end_ns FROM (FROM events WHERE name = 'trace.begin') b
   ASOF JOIN (FROM events WHERE name = 'trace.end') e ON e.pid = b.pid AND e.thread = b.thread AND e.a = b.a AND e.start_ns >= b.start_ns),
@@ -144,7 +145,7 @@ parts AS (
   SELECT pid, activity, start_ns, end_ns, if(name IN ('queue.write', 'queue.read'), b, NULL) AS bytes
   FROM events JOIN names USING (name)
   UNION ALL SELECT pid, 'capture traces', start_ns, end_ns, NULL FROM captured
-  UNION ALL SELECT pid, 'open chips', (SELECT started_ns FROM run), min(time_ns), NULL FROM chips GROUP BY pid),
+  UNION ALL SELECT pid, 'open chips', (SELECT started_ns FROM flight), min(time_ns), NULL FROM chips GROUP BY pid),
 known AS (SELECT DISTINCT pid, activity FROM parts),
 clipped AS (
   SELECT w.*, p.activity, greatest(p.start_ns, w.begin_ns) AS start_ns, least(p.end_ns, w.until_ns) AS end_ns, p.bytes
@@ -160,8 +161,8 @@ rows AS (
   UNION ALL SELECT w.*, 'other', NULL, w.until_ns - w.begin_ns - coalesce((SELECT sum(any_ns) FROM merged m WHERE m.pid = w.pid AND m.begin_ns = w.begin_ns), 0), NULL, NULL, NULL FROM windows w
   UNION ALL SELECT w.*, 'whole', NULL, w.until_ns - w.begin_ns, w.begin_ns, w.until_ns, NULL FROM windows w),
 -- Removed events leave the start of a window without them.
-cut AS (SELECT (SELECT coalesce(dropped['events'], 0) > 0 FROM run) AS removed, min(start_ns) AS oldest FROM events)
-SELECT pid, round((begin_ns - (SELECT started_ns FROM run)) / 1e9, 2) AS at_s, variant, round, until, activity, n AS events,
+cut AS (SELECT (SELECT coalesce(dropped['events'], 0) > 0 FROM flight) AS removed, min(start_ns) AS oldest FROM events)
+SELECT pid, round((begin_ns - (SELECT started_ns FROM flight)) / 1e9, 2) AS at_s, variant, round, until, activity, n AS events,
   if(removed AND begin_ns < oldest AND activity <> 'whole', NULL, round(busy / 1e9, 3)) AS busy_s,
   round((first_ns - begin_ns) / 1e9, 3) AS first_s, round((last_ns - begin_ns) / 1e9, 3) AS last_s, round(bytes / 1e9, 3) AS gb
 FROM rows, cut ORDER BY begin_ns, pid, CASE activity WHEN 'whole' THEN 0 WHEN 'other' THEN 2 ELSE 1 END, busy_s DESC NULLS LAST, activity;

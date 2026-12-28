@@ -1,61 +1,75 @@
 # Architecture
 
-A benchmark can answer "Did this edit make the model faster, and did the output change?" with the TTNN it already uses. To find which device programs account for a change, tt-pilot also needs a TTNN build with the flight recorder.
+tt-pilot has one concept, the flight. A flight is one command on the card and the folder with everything about it. The command line, the browser, the Python class [`Flight`](../src/tt_pilot/flight.py), the SQL tables and the files use the same names.
 
 ```text
-compare -> worker -> benchmark -> step times and outputs -> comparison
-              |
-              +-> optional flight recorder -> collector -> recording
-                                                              |
-                                       program times <--------+---> query
+tt-pilot run / compare
+   |
+   v
+ Flight.create      takes the next number and makes the folder
+   |
+ card.turn          waits in line, holds the card, and writes down the end whatever happens
+   |
+   +-- Collector    a thread that copies records from shared memory into the folder
+   |
+   +-- card.command      any program, as a child process
+   +-- warm.run          a Python script, in the worker that keeps the mesh open
+   |
+   v
+ database.open_flight    the folder as SQL tables  <--  tt-pilot query, show, serve
 ```
 
-## What does one decode step produce?
+| Module | What it does |
+| --- | --- |
+| [flight.py](../src/tt_pilot/flight.py) | the folder and `flight.json`, numbers, states, expiry |
+| [card.py](../src/tt_pilot/card.py) | the queue, the turn, and how a command starts and stops |
+| [warm.py](../src/tt_pilot/warm.py), [worker.py](../src/tt_pilot/worker.py) | our side and the worker's side of the warm card |
+| [collect.py](../src/tt_pilot/collect.py) | copies the streams of the flight recorder |
+| [database.py](../src/tt_pilot/database.py), [sql](../src/tt_pilot/sql) | tables, questions, and the meaning of columns |
+| [compare.py](../src/tt_pilot/compare.py) | edits of a source tree, and the order of trials |
+| [cli.py](../src/tt_pilot/cli.py), [server.py](../src/tt_pilot/server.py), [web](../src/tt_pilot/web) | the two interfaces, which ask `database.ask` the same questions |
+| [perfetto.py](../src/tt_pilot/perfetto.py), [hang.py](../src/tt_pilot/hang.py) | the timeline, and the report of a hang |
 
-In this example, a benchmark times one decode step. It runs a saved sequence of TTNN commands once on two chips.
+## The folder of a flight
 
-```text
-Time ------------------------------------------------------>
+| Path | Contents |
+| --- | --- |
+| `flight.json` | command, checkout, environment, times, exit code, note, result |
+| `output.log` | what the command printed, unless it had a terminal |
+| `tables/` | measurements of the command: one SQL table per file name |
+| `queries.jsonl` | the questions about the flight, who asked, and the start of each answer |
+| `trials/N.log` | the output of one trial of a comparison |
+| `records/`, `replays/` | ops on cores, and executions of traces on chips |
+| `events/`, `captures/` | host events, with those during a trace capture kept apart |
+| `clocks/`, `telemetry/`, `readings/` | clock samples, counters of the reader, and words from registers |
+| `definitions/` | strings, ops, chips and registers that the other files name by ID |
+| `hang/` | the report of a hang, and the raw output of tt-triage |
+| `cache-*`, `trace-*` | built from the rest. You can delete them at any time |
 
-Host    | feed tokens | submit trace | wait | read tokens |
-Chip 0                 | op A | op B | op C |
-Chip 1                   | op A | op B | op C |
-        <------------- one benchmark step ---------------->
-```
+A comparison writes `variants.jsonl`, `trials.jsonl` and `report/N.jsonl` into `tables/`. Its results are SQL views over these files, so nothing is computed twice or lost in a summary.
 
-The script reports one duration. SQL's `replays` table has two rows for this replay, one per chip. Adding the two chip times would count overlapping work twice and omit the work on the host. Other benchmark steps can include several replays or none.
+The device records go after three idle days. The cache of a finished flight has a name that covers the SQL, the flight and the version of DuckDB, so a change of any of them builds a new one.
 
 ## Which Python runs what?
 
-tt-pilot has its own environment, and the workload has another one with TTNN.
-
-| Process | Python | Packages |
-| --- | --- | --- |
-| Command line and collector | tt-pilot's | duckdb and numpy |
-| Page server | tt-pilot's | Starlette and Uvicorn, plus the query dependencies |
-| Worker, and the benchmark in it | The first `python` on `PATH` | The workload's |
-| tt-triage | tt-pilot's, through `uv run` | Those of the `requirements.txt` beside tt-triage |
-
-The worker imports the `tt_pilot` package from tt-pilot's environment and nothing else from there. Modules that run there can depend only on the standard library, `ttnn` and `torch`. Keep TTNN and PyTorch out of tt-pilot's dependencies. The workload chooses versions that match its native libraries.
-
-[hang.py](../src/tt_pilot/hang.py) uses only the standard library. It finds the matching tt-triage through the memory map of the process holding the card, even when a launcher started the server. Run tt-triage in isolation because it requires the package versions bundled in its own requirements file.
+tt-pilot has its own environment, and the workload has another one with TTNN. Only `worker.py` and what it imports run in the Python of the workload, the first `python` on `PATH`. That code may import TTNN and PyTorch, and nothing that the workload may lack, such as DuckDB. `hang.py` uses only the standard library. It finds the tt-triage of the program that has the card through the memory map of that program, and runs tt-triage with the packages in its own requirements file.
 
 ## Who has the card?
 
-[turn.py](../src/tt_pilot/turn.py) queues flights with file locks, so no service has to run. Each waiting flight locks a numbered ticket that names the flight. The lowest live ticket takes the lock of the card.
+File locks make the queue, so no service has to run. A waiting flight locks a ticket with its number. The lowest live ticket takes the lock of the card.
 
-- An account has one queue and one warm worker per boot, under `~/.local/state/tt-pilot/run`. The home folder comes from the user database, so a shell cannot leave the queue by changing `HOME` or an `XDG_*` variable. Logging out can delete `$XDG_RUNTIME_DIR` while a command still runs, so the queue cannot live there.
-- The kernel frees the locks of a process that dies. A killed waiter cannot block the queue.
-- A command inherits the lock of the card. If only tt-pilot is killed, the command keeps its turn.
-- tt-pilot unlocks the card when the command ends, even if a daemon from the command still has the file open.
-- The warm worker never holds the lock. A flight with another command closes the idle worker first.
-- A saved process has its number, its boot and the time it started, because the kernel reuses numbers. [process.py](../src/tt_pilot/process.py) checks all three behind a pidfd before it sends a signal. Without pidfd support, it checks them just before the signal. Older flights stored only a process number. Their results remain readable, but `stop` cannot verify who owns that number and refuses to signal it.
-- `run` and `record` handle requests to stop in the same [`Job`](../src/tt_pilot/turn.py).
-- `TT_PILOT_HELD` names the flight that a process belongs to. A tt-pilot inside that flight takes no second turn.
+- An account has one queue and one warm worker per boot, under `~/.local/state/tt-pilot/run`. The home folder comes from the user database, so a shell cannot leave the queue by changing `HOME` or an `XDG_*` variable.
+- The kernel frees the locks of a process that dies, so a killed waiter cannot block the queue.
+- A command inherits the lock of the card. If only tt-pilot is killed, the command keeps its turn. What it still records waits in shared memory until somebody opens the flight.
+- tt-pilot unlocks the card when the command ends, even if a daemon of the command still has the lock file open.
+- `card.turn` ends the flight on every way out: success, an error, Ctrl-C and `stop`. A flight whose tt-pilot was killed shows as `lost`.
+- `TT_PILOT_FLIGHT` names the flight that a process belongs to. A tt-pilot inside a flight starts a flight of its own with that `parent`, and shares the turn.
+- `-d` makes the flight first and starts a systemd user service that carries it out. If the service does not start, the flight ends as `failed`.
+- A saved process has its number, its boot and its start time, because the kernel reuses numbers. [process.py](../src/tt_pilot/process.py) checks all three behind a pidfd before it sends a signal.
 
 ## What survives between commands?
 
-The worker runs one Python command at a time. Each command gets its own arguments, environment and working directory. The worker imports project modules again on the next command. Saving a file has no effect on a command already running.
+The worker runs one Python command at a time. Each command gets its own arguments, environment and working directory, and imports the modules of the project again.
 
 | Resource | When the worker can reuse it |
 | --- | --- |
@@ -64,7 +78,7 @@ The worker runs one Python command at a time. Each command gets its own argument
 | Weights | The same file loads onto the open mesh with default options. The worker checks cached weights after each command. |
 | Compiled kernels | The source and local headers have the same contents, even in another copy of the project. |
 
-[client.run](../src/tt_pilot/client.py) must add recorder variables for each command after choosing the worker. TT-Metal reads the command's environment when it opens the mesh.
+`warm.run` adds the recorder variables to each command after it chose the worker, because TT-Metal reads them from the environment of the command when it opens the mesh.
 
 The worker intercepts TTNN calls, including private bindings. When updating TTNN, check that the workload still goes through those calls. A script that opens a device another way may need `run python SCRIPT`.
 
@@ -72,17 +86,15 @@ Programs and traces contain addresses that depend on earlier allocations. The wo
 
 ## What does a comparison establish?
 
-Each variant runs on a copy of the source tree. The first base run warms the worker. The measured base runs bracket each round of variants. Once a variant stops, later rounds cannot change its baseline.
+Each variant runs on its own copy of the source tree. The first run of the base warms the worker, and further runs of the base surround each round. The order of the variants alternates, so a slow drift favors nobody. The benchmark defines the inputs, the timing and the outputs, and does not import tt-pilot.
 
-The benchmark defines the inputs, timing boundaries and outputs. It appends [JSON lines](usage.md#use-your-own-benchmark) without importing tt-pilot. Validate reports when reading them. Keep earlier reports outside the benchmark input tree because one benchmark changed its work after reading them.
+`changes` shows means, a change per step, and the fastest and slowest run of each side. tt-pilot does not trim samples, and it does not say whether a change is real. A variant that fails once does not run again, and its failed trials do not count.
 
-With `--least`, `decide.py` chooses which variants to repeat. Its estimate of timing variation depends on the workload and host. The terminal shows a summary and points to the [benchmark reports](usage.md#read-the-measurements). The reports preserve the original samples, even those excluded from the estimate.
+`program_changes` matches replays by phase, trace and position. It uses only replays that every run recorded in full. A variant that replayed other traces is left out, and `health` says so.
 
 ## How does a recording explain a change?
 
-The [collector](../src/tt_pilot/collect.py) copies raw rows, tracks loss and samples host resource use. [SQL](../src/tt_pilot/sql) decodes the streams and computes metrics for one recording. Keep answers about one flight reproducible with `tt-pilot query`. [programs.py](../src/tt_pilot/programs.py) compares runs using those results and the baseline rounds selected by the benchmark driver.
-
-The host marks each command, variant and round. Within a named phase, tt-pilot matches replays by trace and position. A change in trace order can put different work at the same position. In that case tt-pilot withholds the program comparison.
+The collector copies raw rows and counts what it lost. SQL derives everything else, so a mistake in the analysis never damages a measurement, and old flights show the answer of new SQL.
 
 A core records its start time, duration, compute counters and NoC traffic. Level 2 adds data movement timing, waits and kernel marks. The device must keep working even if the host falls behind, so a full device buffer overwrites its oldest records.
 
@@ -136,36 +148,12 @@ engine_steps ---- step_work ----> events 'trace.submit' --------> replays
 
 A host call captured once can run in many replays. Join calls to programs by process and program number. Match submissions inside the model span on the same host thread to device work by ID. The device can finish after the span ends. Include the session and chip when matching ops to replays because a process can reopen the mesh and each chip records its own work.
 
-Use `tt-pilot query latest help` and `tt-pilot query latest ops --columns` for the [schema](decisions.md#name-a-table-after-its-rows).
+A column name means the same in every table, so equal names are the joins. The browser follows them from row to row. See [how tables get their names](decisions.md#name-a-table-after-its-rows).
 
-## Keep loss visible across file and flight boundaries
+## Keep loss visible
 
-TT-Metal writes separate streams per process under `/dev/shm`. A file boundary can split a stream anywhere. A segment changes when the reader skips work. More shared memory can help a slow collector but cannot recover records overwritten on a chip.
+TT-Metal writes one stream per kind of data and process under `/dev/shm`. The collector turns each finished file into one [Parquet file](decisions.md#keep-live-recordings-in-parts) with the same columns and the process ID. At the disk limit it removes the oldest core records first, then host events, and counts them in `flight.json`.
 
-The collector copies finished files to [separate Parquet files](decisions.md#keep-live-recordings-in-parts) with process IDs. Readers can query finished parts while collection continues. A replacement collector can recover them after a crash. At completion, merge only contiguous parts of smaller streams and preserve row numbers across gaps. At the disk limit discard the oldest core records first, then host events.
+The warm worker writes on into the same files while flights come and go. A flight therefore begins at the number of the next row of each stream. An `empty-*` file names the columns and that number, so SQL can tell a lost row from one of an earlier flight.
 
-A warm worker runs the commands of many flights, and one collector follows it. The collector writes to a folder of its own. When a flight ends, or a command of another flight begins, it copies all rows up to that moment and [moves the files](../src/tt_pilot/handover.py) to the flight. Each row therefore belongs to exactly one flight. If the worker dies, the flight that was running gets the rest. An `-empty` file names the columns of a stream and the number of the first row that the flight may have, so a query can tell a lost row from one of an earlier flight.
-
-DuckDB reads Parquet directly. The first query after a run builds a DuckDB cache for derived results so repeated queries can skip the work of combining cores into operations. Its name depends on the run, SQL and DuckDB version. Keep the original recording to apply new analysis to old data. The cache alone cannot replace the raw records or a hang report.
-
-[History](usage.md#query-local-history) has a separate lifetime. [history.py](../src/tt_pilot/history.py) stores query results and comparison reports outside the flight. Neither history nor a cache can recover missing device rows.
-
-## Layout of a flight
-
-| Path | Contents |
-| --- | --- |
-| `records/`, `replays/` | Per-core operations and per-chip trace executions |
-| `events/`, `captures/` | Host events, with events during trace capture kept separately |
-| `clocks/`, `telemetry/` | Clock samples and reader counters |
-| `readings/` | Words that the host read from registers, with the time of each read |
-| `definitions/<pid>.jsonl` | Strings, operations, chips and registers referenced by ID |
-| `events/<pid>.jsonl` | Events from processes without TTNN and from the collector |
-| `run.json` | Command, environment, outcome, longest waits, collection costs and deletion counts |
-| `reports.json` | What the benchmark reported to `compare` |
-| `hang/` | Timeout report and raw tt-triage output |
-| `cache-<hash>.duckdb` | Rebuildable query cache |
-| `trace-<hash>.pftrace.zst` | Rebuildable timeline for Perfetto |
-
-## Preserve evidence on a hang
-
-When a chip stops answering, keep reading the others. Save the observed waits and which chips answered before any reset. A wait identifies where progress stopped. Establishing the cause takes a separate investigation.
+When a chip stops answering, the recorder keeps reading the others.

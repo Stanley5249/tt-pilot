@@ -1,10 +1,10 @@
 # Cost of recording a server
 
-How much time and memory does `tt-pilot record` add to a long Gemma 4 server run?
+How much time and memory does recording add to a long Gemma 4 server run?
 
 ## Setup
 
-The server ran Gemma 4 26B-A4B on an N300 from [tt-models `c013738`](https://github.com/Stanley5249/tt-models/tree/c013738) with ttnn `0.83.0+conda.5`, vLLM `d865a269a` and tt-pilot 0.1.0. We ran it four times on 22 December 2026, in the order off, on, on, off. Each run started a new server. The recorded runs used level 1. To repeat the capture with the current CLI, prefix the command with `tt-pilot record --level 1 --`.
+The server ran Gemma 4 26B-A4B on an N300 from [tt-models `c013738`](https://github.com/Stanley5249/tt-models/tree/c013738) with ttnn `0.83.0+conda.5`, vLLM `d865a269a` and tt-pilot 0.1.0. We ran it four times on 22 December 2026, in the order off, on, on, off. Each run started a new server. The recorded runs used level 1. To repeat the capture with the current CLI, prefix the command with `tt-pilot run --record 1`.
 
 ```bash
 vllm serve google/gemma-4-26B-A4B-it --served-model-name gemma4 \

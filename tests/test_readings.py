@@ -1,9 +1,9 @@
 """What the recorder read from registers of the chips, and what nobody may conclude from it."""
 
 from conftest import Op, Process, ask, collect, rows, workload
-from test_evidence import step
+from test_database import step
 
-from tt_pilot.evidence import open_evidence
+from tt_pilot.database import open_flight
 
 MS = 1_000_000
 # fmt: off
@@ -35,7 +35,7 @@ def test_a_slipped_firmware_block_gives_no_values(process: Process) -> None:
     process.source(0, "firmware", FIRMWARE, 100 * MS)
     process.read_block(0, 20 * MS, [*SLIPPED[1:], SLIPPED[0]])
     process.read_block(0, 120 * MS, SLIPPED)
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     assert rows(
         db, "SELECT marker_at, aiclk_mhz, power_w, asic_c, core_mv FROM firmware ORDER BY before_ns"
     ) == [(0, 500, 11, 42.0625, 720), (1, None, None, None, None)]
@@ -93,10 +93,10 @@ def test_health_names_slipped_blocks_and_late_reads(process: Process) -> None:
 
 def test_a_recording_without_readings_still_opens(process: Process) -> None:
     workload(process, step(1, 10_000, 500))
-    recording = collect(process)
-    for file in recording.files("readings"):
+    flight = collect(process)
+    for file in flight.files("readings"):
         file.unlink()
-    db = open_evidence(recording)
+    db = open_flight(flight)
     assert rows(db, "SELECT count(*) FROM traffic") == [(0,)]
     assert rows(db, "SELECT readings FROM conditions") == [(0,)]
 
@@ -115,7 +115,7 @@ def test_the_timeline_shows_what_nobody_read(process: Process) -> None:
         for n, value in enumerate(values):
             process.read_block(bank, n * 20 * MS, [value])
     process.event("scheduler.schedule", 40 * MS, 41 * MS, (2, 1, 500_000, 1))
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     assert rows(
         db,
         "SELECT counter, start_ns, end_ns, value, clock_error_ns FROM counters WHERE counter NOT LIKE '%memory' AND counter NOT LIKE '%cpu' AND counter NOT LIKE '%clock' ORDER BY ALL",
@@ -128,7 +128,7 @@ def test_the_timeline_shows_what_nobody_read(process: Process) -> None:
     ]
     assert rows(
         db,
-        """SELECT chip, reason, start_ns, if(end_ns = (SELECT ended_ns FROM run), 'end', end_ns::VARCHAR), clock_error_ns
+        """SELECT chip, reason, start_ns, if(end_ns = (SELECT ended_ns FROM flight), 'end', end_ns::VARCHAR), clock_error_ns
         FROM unread ORDER BY ALL""",
     ) == [
         (0, "first op records missing", 0, str(10 * MS), 1),

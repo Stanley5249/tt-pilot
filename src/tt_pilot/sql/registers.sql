@@ -16,7 +16,7 @@ CREATE TABLE readings AS
 SELECT session, s.chip, s.kind, source, s.words[first + i + 1] AS metric, before_ns::BIGINT AS before_ns, after_ns::BIGINT AS after_ns, value::BIGINT AS value
 FROM (
   SELECT pid, source, first, before_ns, after_ns, unnest(range(8)) AS i, unnest([word0, word1, word2, word3, word4, word5, word6, word7]) AS value
-  FROM register_rows) r JOIN sources s USING (pid, source) WHERE first + i < len(s.words);
+  FROM $STREAM(readings)) r JOIN sources s USING (pid, source) WHERE first + i < len(s.words);
 
 -- Counters wrap at 32 bits. The fastest tile moves 32 bytes a cycle, so after 4 s a counter may have wrapped unseen.
 CREATE TABLE flows AS

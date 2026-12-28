@@ -1,18 +1,18 @@
 """The timeline in Perfetto: nothing missing, times right, and arrows that connect."""
 
-import json
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
 import pytest
 from conftest import Op, Process, ask, collect, rows
+from duckdb import DuckDBPyConnection as Connection
 from perfetto.trace_processor import TraceProcessor
 from starlette.testclient import TestClient
 
-from tt_pilot import cli, perfetto, server
-from tt_pilot.evidence import open_evidence
-from tt_pilot.history import Connection
+from tt_pilot import perfetto, server
+from tt_pilot.database import open_flight
+from tt_pilot.flight import Flight
 
 MS = 1_000_000
 type Event = dict[str, Any]
@@ -31,12 +31,14 @@ HIDDEN = {
     "raw_events": "events and calls",
     "readings": "raw words of the counters",
     "records": "cores",
-    "register_rows": "raw words of the counters",
+    "queries": "asked after the flight",
+    "replay_order": "trace submissions in events",
     "request_life": "arrival and scheduling times on the request tracks",
     "request_steps": "joins tokens and replays, which arrows connect",
     "reported": "a statistic, and `unread` has its time",
     "requests": "a statistic of the request tracks",
-    "run": "one row",
+    "flight": "one row",
+    "trials": "the commands of a comparison in events",
     "sources": "what the host reads",
     "step_work": "joins events and replays, which arrows connect",
     "steady_replays": "replays without capture gaps",
@@ -71,7 +73,7 @@ def served(process: Process) -> Connection:
     for at in (5, 10, 15):
         process.read_block(0, at * MS, [at * 1000])
     process.row("telemetry", time_ns=4 * MS, composed=5, read=5)
-    return open_evidence(collect(process))
+    return open_flight(collect(process))
 
 
 def read(file: Path) -> list[Event]:
@@ -153,7 +155,7 @@ def test_a_step_without_chip_times_is_not_called_decode(process: Process) -> Non
     process.event("model.execute", 2 * MS, 3 * MS, (1, 0, 1, 100), text="0:0-100")
     process.event("model.execute", 4 * MS, 5 * MS, (2, 1, 0, 0), text="0:100-101d")
     shown = "SELECT engine_step, waiting_for, start_ns, end_ns FROM request_waits ORDER BY start_ns"
-    assert rows(open_evidence(collect(process)), shown) == [
+    assert rows(open_flight(collect(process)), shown) == [
         (1, "no chip times", 1 * MS, 3 * MS),
         (2, "no chip times", 3 * MS, 5 * MS),
     ]
@@ -169,7 +171,7 @@ def test_a_step_with_other_prompts_shows_both_parts(process: Process) -> None:
     process.ops([Op(9, 10 * MS + 500, 700, replay=0)])
     process.replay([Op(1, 11 * MS, 900, replay=1)])
     process.event("runner.read_tokens", 40 * MS, 41 * MS, (2,))
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     shown = f"SELECT name, (start_ns - {10 * MS}) / 1e3, (end_ns - {10 * MS}) / 1e3 FROM timeline"
     assert rows(db, f"{shown} WHERE owner LIKE 'engine%' AND start_ns > {3 * MS} ORDER BY ALL") == [
         ("decode + prefill chunk", 0.5, 1000.9),
@@ -198,7 +200,7 @@ def test_a_request_that_lost_its_place_shows_it(process: Process) -> None:
         process.replay([Op(1, (at + 2) * MS, MS, replay=step)])
         process.event("runner.read_tokens", (at + 4) * MS, (at + 5) * MS, (step,))
     parts = "SELECT waiting_for, (start_ns / 1e6)::INT FROM request_waits ORDER BY start_ns"
-    assert rows(open_evidence(collect(process)), parts) == [
+    assert rows(open_flight(collect(process)), parts) == [
         ("wait for step", 1),
         ("prefill", 12),
         ("wait for read", 13),
@@ -218,7 +220,7 @@ def test_times_match_the_recording(served: Connection, tmp_path: Path) -> None:
     expected = sorted(
         rows(
             served,
-            """SELECT '' AS owner, 'flight' AS track, 'record test', 0, max(coalesce(end_ns, start_ns)) FROM
+            """SELECT '' AS owner, 'flight' AS track, 'test', 0, max(coalesce(end_ns, start_ns)) FROM
               (SELECT start_ns, end_ns FROM timeline UNION ALL SELECT start_ns, end_ns FROM counters)
             UNION ALL SELECT owner, track, name, start_ns, coalesce(end_ns, start_ns) - start_ns FROM timeline
             UNION ALL SELECT 'chip ' || chip || ' Tensix cores', 'core ' || x || ',' || y, label, start_ns, end_ns - start_ns
@@ -278,7 +280,7 @@ def test_a_core_that_ran_outside_the_part_is_left_out(process: Process, tmp_path
     process.open_chip()
     process.capture(1, "Op1DeviceOperation")
     process.replay([Op(1, 1 * MS, 1 * MS)])
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     # The op itself reaches into the part, but no core of it does.
     db.execute(f"CREATE TEMP TABLE longer AS SELECT * REPLACE (end_ns + {MS} AS end_ns) FROM ops")
     db.execute("CREATE TEMP VIEW ops AS FROM longer")
@@ -293,7 +295,7 @@ def test_ops_of_a_layer_lie_inside_it(process: Process) -> None:
         process.capture(program, "MatmulDeviceOperation", at=program * 100 + 10)
     for replay in (1, 2):
         process.replay([Op(p, replay * MS + p * 1000, 900, replay=replay) for p in (1, 2, 3)])
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     layers = f"""SELECT name, start_ns % {MS}, end_ns % {MS}, (detail->>'ops')::INT FROM timeline
         WHERE track = 'ops' AND name LIKE 'layer%' ORDER BY start_ns"""
     assert rows(db, layers) == [("layer 0", 1000, 2900, 2), ("layer 1", 3000, 3900, 1)] * 2
@@ -305,7 +307,7 @@ def test_use_of_a_chip_adds_ops_that_overlap(process: Process) -> None:
         process.capture(program, "MatmulDeviceOperation")
     process.replay([Op(1, 1000, 1000), Op(2, 1500, 1000)])
     use = "SELECT start_ns, value FROM chip_use WHERE counter = 'Tensix cores in use' ORDER BY 1"
-    shown = rows(open_evidence(collect(process)), use)
+    shown = rows(open_flight(collect(process)), use)
     assert shown == [(1000, 100), (1500, 200), (2000, 100), (2500, 0)]
 
 
@@ -314,7 +316,7 @@ def test_a_step_without_an_end_still_shows(process: Process, tmp_path: Path) -> 
     process.capture(1, "Op1DeviceOperation")
     process.replay([Op(1, 10_000, 500)])
     process.replay([Op(1, 20_000, 500, replay=2)], records=5, read=False)
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     events = load(db, tmp_path)
     assert sum(e.get("name") == "replay of trace 0" for e in events) == 2
 
@@ -328,16 +330,16 @@ def test_a_part_with_too_many_ops_becomes_an_overview(
         process.capture(program, "MatmulDeviceOperation", at=program * 100 + 10)
     process.replay([Op(1, 1 * MS, 1 * MS), Op(2, 3 * MS, 1 * MS)])
     monkeypatch.setattr(perfetto, "MOST", 1)
-    file = tmp_path / "trace.pftrace.zst"
-    db = open_evidence(collect(process))
-    trace = perfetto.export(db, file, from_s=0.001, to_s=0.005, link="http://here/1")
+    file = tmp_path / "user's trace.pftrace.zst"
+    db = open_flight(collect(process))
+    trace = perfetto.export(db, file, from_s=0.001, to_s=0.005, link="http://here/user's/1")
     assert trace.left_out == 4  # both on two cores
     assert set(trace.tables) == {"cores_overview", "layers", "host", "replays"}
     events = read(file)
     names = {e["name"] for e in events if "name" in e}
-    assert names == {"record test", "replay of trace 0", "layer 0"}
+    assert names == {"test", "replay of trace 0", "layer 0"}
     [step] = [e for e in events if e.get("name") == "replay of trace 0"]
-    assert step["args"]["open_this_part"] == "http://here/1?from=0.0000&to=0.0090"
+    assert step["args"]["open_this_part"] == "http://here/user's/1?from=0.0000&to=0.0090"
     assert sum(e["track"] == "core 0,0" for e in events) == 2000
     use = f"SELECT x, in_use_pct FROM core_use({1 * MS}, {5 * MS}, parts := 8) WHERE x = 0"
     assert [value for _, value in rows(db, f"{use} ORDER BY start_ns")] == [100, 100, 0, 0] * 2
@@ -371,7 +373,7 @@ def test_the_ops_tab_keeps_programs_of_one_name_apart(process: Process, tmp_path
         process.event("scope", program * 100, program * 100 + 50, text="layer 0")
         process.capture(program, "MatmulDeviceOperation", at=program * 100 + 10)
     process.replay([Op(1, 1 * MS, 10_000, fpu=5_000), Op(2, 2 * MS, 30_000, fpu=3_000)])
-    shown = tabs(open_evidence(collect(process)), tmp_path)
+    shown = tabs(open_flight(collect(process)), tmp_path)
     assert [(layer["layer"], layer["ops"]) for layer in shown["layers"]] == [("layer 0", 2)]
     ops = [
         (o["op"], o["outputs"], o["mean_us"], o["share_pct"], o["fpu_pct"]) for o in shown["ops"]
@@ -402,7 +404,7 @@ def test_period_ends_at_the_next_replay_on_this_chip(process: Process, tmp_path:
     ]:
         process.replay([Op(1, at, duration, replay=replay)], trace=replay % 2, sent=replay != 4)
     flight = collect(process)
-    db = open_evidence(flight)
+    db = open_flight(flight)
     assert rows(
         db,
         "SELECT period_ns, ns, next_trace, wait_for_host_ns, next_queued_ns FROM replays ORDER BY replay",
@@ -413,7 +415,6 @@ def test_period_ends_at_the_next_replay_on_this_chip(process: Process, tmp_path:
         (2 * MS, MS, 1, 999_501, 499),
         (None, MS, None, None, None),
     ]
-    assert "submission gap 1,308.200 ms" in flight.headline
     assert rows(
         db,
         "SELECT detail->>'next_replay', detail->>'wait_for_host_us' FROM timeline WHERE name = 'replay of trace 1' ORDER BY start_ns",
@@ -433,80 +434,71 @@ def test_long_replays_are_the_moments_without_requests(process: Process) -> None
     ]
 
 
-def test_only_serve_starts_the_page(served: Connection, monkeypatch: pytest.MonkeyPatch) -> None:
-    served.close()
-    paths: list[str] = []
-    monkeypatch.setattr(server, "serve", paths.append)
-    assert cli.main(["log"]) == 0
-    assert cli.main(["serve"]) == 0
-    assert cli.main(["serve", "latest", "--from", "0.1", "--to", "0.2"]) == 0
-    assert cli.main(["serve", "1", "--to", "0"]) == 2
-    assert paths == ["", "/1?from=0.1&to=0.2"]
-
-
 def test_serves_flights_and_nothing_else(served: Connection) -> None:
     served.close()
+    client = TestClient(server.app, base_url="http://127.0.0.1")
 
-    client = TestClient(server.app)
-
-    def get(path: str) -> bytes:
+    def get(path: str) -> Any:
         response = client.get(path)
         response.raise_for_status()
-        assert response.headers["cache-control"] == "no-store"
-        return response.content
+        return response.json() if "json" in response.headers["content-type"] else response.content
 
-    for asset in ("/history", "/1?timeline"):
-        assert get(asset)
-    [flight] = json.loads(get("/flights"))
-    assert (flight["flight"], flight["command"], flight["status"]) == (1, "record test", "complete")
-    assert flight["moments"][0]["what"] == "wait for step"
-    assert b"<title>" in get("/")
-    assert b"<title>" in get("/1")
+    listed = get("/api/flights")
+    assert listed["card"] == []
+    assert [(f["flight"], f["command"], f["state"]) for f in listed["flights"]] == [
+        (1, "test", "done")
+    ]
+    about = get("/api/1")
+    assert (about["title"], about["recorded"], about["started_ns"]) == ("test", True, 0)
+    for page in ("/", "/1", "/all", "/1/timeline"):
+        assert b"<title>" in get(page)
+    assert b"aside" in get("/static/style.css")
+
+    # The page asks what the command line asks, and a question that somebody typed stays.
+    result = get("/api/1/query?sql=replays&keep=1")
+    assert len(result["rows"]) == 4
+    assert result["meanings"][result["columns"].index("next_queued_ns")]
+    get("/api/1/query?sql=health")
+    assert get("/api/1/summary")["facts"][0]["fact"] == "First token"
+    assert [row[0] for row in get("/api/1/query?sql=SELECT sql FROM queries")["rows"]] == [
+        "replays"
+    ]
+    tables = {table["name"]: table for table in get("/api/1/tables")}
+    assert tables["requests"]["topic"] == "serving"
+    assert "ttft_ms" in tables["requests"]["columns"]
+    assert not tables["requests"]["empty"]
+    assert {table["name"] for table in get("/api/all/tables")} >= {"flights", "queries"}
+
+    assert client.put("/api/1/note", content="slow reads").json()["note"] == "slow reads"
+    another_site = {"sec-fetch-site": "cross-site"}
+    assert client.put("/api/1/note", content="x", headers=another_site).status_code == 400
+    question = "/api/1/query?sql=ops&keep=1"
+    assert client.get(question, headers=another_site).status_code == 400
+    assert Flight.find("1").note == "slow reads"
+    assert get("/api/1/query?sql=SELECT sql FROM queries")["rows"] == [["replays"]]
+
     viewer = client.get("/perfetto/")
     assert b"frontend_bundle.js" in viewer.content
     assert "connect-src 'self'" in viewer.headers["content-security-policy"]
-    assert client.get("/perfetto/..%2Frun.json").status_code == 404
-    result = json.loads(get("/1/query?view=replays"))
-    events = json.loads(get("/activity"))
-    assert events[0]["request"] == "replays"
-    assert events[0]["source"] == "Browser"
-    assert events[0]["agent"] is None
-    assert json.loads(get("/activity")) == events
-    saved = json.loads(get(f"/activity/{events[0]['id']}"))
-    assert saved["rows"] == result["rows"]
-    assert saved["columns"] == result["columns"]
-    overview = json.loads(get("/1/query?view=overview"))
-    assert overview["view"] == "first_token"
-    chips = [dict(zip(overview["columns"], row, strict=True)) for row in overview["rows"]]
-    assert [(r["chip"], r["ttft_ms"], r["prefill_ms"]) for r in chips] == [
-        (0, 8.009, 7.009),
-        (1, 8.009, 7.009),
-    ]
-    assert len(result["rows"]) == 4
-    assert "next_queued_ns" in result["columns"]
-    assert "limited_by" in json.loads(get("/1/query?view=limits"))["columns"]
-    part = json.loads(get("/1/download?from=0.004&to=0.0195"))
-    assert get(part["trace"]).startswith(b"\x28\xb5\x2f\xfd")
-    page = part["opener"]
-    assert f'location.replace("{perfetto.UI}/#!/?startupCommands=' in page
-    assert "RunQueryAndShowTab" in page
-    assert "&visStart=4000000&visEnd=19500000" in page
-    timeline = json.loads(get("/1/timeline?from=0.001&to=0.02"))
-    assert timeline["title"] == "1 record test"
+    timeline = get("/api/1/timeline?from=0.001&to=0.02")
+    assert timeline["title"] == "1 slow reads"
     assert timeline["address"].startswith("/perfetto/#!/")
     assert "&ts=" not in timeline["address"]
     assert "&visStart=1000000&visEnd=20000000" in timeline["address"]
     assert get(timeline["trace"]).startswith(b"\x28\xb5\x2f\xfd")  # zstd
-    assert json.loads(get("/1/timeline?from=0.001&to=0.02")) == timeline
+    assert get("/api/1/timeline?from=0.001&to=0.02") == timeline
     for path in (
-        "/2",
-        "/1/query?view=run.json",
-        "/1/run.json",
-        "/1/trace-0.pftrace.zst",
-        "/1/..%2Frun.json",
-        "/1/timeline?from=x",
+        "/api/2",
+        "/api/1/trace/flight.json",
+        "/api/1/trace/..%2Fflight.json",
+        "/api/1/timeline?from=x",
+        "/api/1/timeline?from=2&to=1",
+        "/api/1/query?sql=DROP VIEW health",
+        "/perfetto/..%2Fflight.json",
+        "/static/..%2Fserver.py",
     ):
-        assert client.get(path).status_code == 404
+        assert client.get(path).status_code in (400, 404), path
+    assert client.get("/api/flights", headers={"host": "example.com"}).status_code == 400
 
 
 def test_flight_label_uses_note_and_keeps_command(process: Process, tmp_path: Path) -> None:
@@ -515,9 +507,9 @@ def test_flight_label_uses_note_and_keeps_command(process: Process, tmp_path: Pa
     flight.note = "PPO R500"
     flight.command = ["train", "/a/long/path/model.safetensors"]
     flight.save()
-    with open_evidence(flight) as db:
+    with open_flight(flight) as db:
         events = load(db, tmp_path, from_s=0.004, to_s=0.006, link="http://here/1")
     [label] = [e for e in events if e["track"] == "flight"]
     assert label["name"] == flight.note
-    assert label["args"]["command"] == "record train /a/long/path/model.safetensors"
+    assert label["args"]["command"] == "train /a/long/path/model.safetensors"
     assert label["at"] + label["dur"] == 6 * MS

@@ -15,13 +15,22 @@ pixi run env PYTHONPATH="$TT_PILOT/src:$TT_PILOT/.venv/lib/python3.12/site-packa
 
 To try a change on a workload, install the checkout with `uv tool install --python 3.12 --editable .`. The `tt-pilot` command then always runs its files.
 
-## Change the flight browser
+## Change the browser
 
-Run `bun install` and `bun run --bun playwright install chromium --only-shell` before the first `just check`. Follow the [UI guide](docs/ui.md) and rebuild with `just build` after frontend changes. Run `uv run tt-pilot serve` to check the pages. `just lint` includes Stylelint through Bun.
+[web](src/tt_pilot/web) has plain HTML, CSS and one script. Run `uv run tt-pilot serve` and reload the page after a change.
+
+- A reader should find the result of a flight within five seconds. Put what everybody needs into the summary, and the rest behind a view.
+- The page asks what `tt-pilot query` can ask. Put a new measurement into SQL, and never compute it in the script.
+- The address holds the flight, the SQL and the row.
+- Show an unknown value as unknown, and a shortened number with every digit in the panel of its row.
+- Text from a flight goes through `h()`, which cannot create markup.
+- Look at a wide and a narrow window, in light and dark, with a long command and with a flight without records.
+
+To update Perfetto, replace [perfetto-ui.zip](src/tt_pilot/web/perfetto-ui.zip) with the unmodified [release archive](https://github.com/google/perfetto/releases) and update the [license](src/tt_pilot/web/perfetto-LICENSE) from the same tag. For v60.0 the SHA-256 is `394469790515812bf18f7aab2fa155dff529336e812a498d43257e13e9ed7469`. Keep the content security policy, because the upstream build loads analytics.
 
 ## Change a query
 
-Read the [architecture](docs/architecture.md) before changing collection, the worker or the views. Test a measurement with the [synthetic streams](tests/conftest.py). Use `uv run pytest tests/test_evidence.py` for recording queries and `uv run pytest tests/test_history.py` for saved results.
+Read the [architecture](docs/architecture.md) before changing collection, the worker or the views. Test a measurement with the [synthetic streams](tests/conftest.py). Use `uv run pytest tests/test_database.py`.
 
 Keep each question about one recording reproducible with `tt-pilot query`. Try a filter or group before adding a view. In the [SQL files](src/tt_pilot/sql), use `COMMENT ON` only for entries readers should see in `help`. Put the question on the first line and how to read the answer below it. Give helpers a `--` comment.
 

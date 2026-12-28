@@ -19,8 +19,8 @@ from typing import Any
 import ttnn
 
 from tt_pilot import CorruptError, kernels
+from tt_pilot.card import users
 from tt_pilot.checksum import Range, checksum
-from tt_pilot.client import users
 from tt_pilot.cores import step_core
 from tt_pilot.deadline import deadline
 

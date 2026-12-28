@@ -1,8 +1,8 @@
 # Agent instructions
 
-Use the [tenstorrent skill](https://github.com/Stanley5249/tt-skills/blob/main/skills/tenstorrent/SKILL.md) for hardware access, recovery and device performance. Keep [workflows](docs/usage.md) usable without the skill. Review recordings and query history for private data before sharing.
+Use the [tenstorrent skill](https://github.com/Stanley5249/tt-skills/blob/main/skills/tenstorrent/SKILL.md) for hardware access, recovery and device performance. Keep [workflows](docs/usage.md) usable without the skill. Review a flight for private data before sharing it.
 
-Follow the [UI guide](docs/ui.md) when changing the flight browser.
+Follow the [browser rules](CONTRIBUTING.md#change-the-browser) when changing the page.
 
 Before changing the worker, collection or views, read the [architecture](docs/architecture.md) and state which constraints the change must preserve. Follow the [contribution guide](CONTRIBUTING.md#change-a-query) for SQL and synthetic tests.
 

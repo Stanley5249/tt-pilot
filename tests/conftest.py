@@ -1,19 +1,20 @@
 """Write flight recorder files as tt-metal does, without a device."""
 
 import json
+import pwd
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 import pytest
+from duckdb import DuckDBPyConnection as Connection
 
-from tt_pilot import client
+from tt_pilot import card
 from tt_pilot.collect import DATA_OFFSET, HEADER, Collector
-from tt_pilot.evidence import open_evidence
-from tt_pilot.history import Connection
-from tt_pilot.recording import Recording
+from tt_pilot.database import open_flight
+from tt_pilot.flight import FLIGHT, Flight
 
 PID = 4242
 CHIP = "opening:1 chip:1"
@@ -187,21 +188,31 @@ class Process:
             self.row("readings", before_ns=at, after_ns=at + took, source=number, first=first, word=part)  # fmt: skip
 
 
+def account(folder: Path) -> Callable[[int], pwd.struct_passwd]:
+    """Return a user database whose accounts live in a folder."""
+    return lambda uid: pwd.struct_passwd(("me", "x", uid, uid, "", str(folder), ""))
+
+
 @pytest.fixture(autouse=True)
 def own_folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep tests away from the flights, the worker and the web page of this machine."""
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    monkeypatch.setattr(client, "account", lambda: tmp_path / "account")
-    monkeypatch.setattr(client, "CARDS", tmp_path / "cards")
+    """Keep tests away from the flights, the queue and the worker of this machine."""
+    monkeypatch.setattr(pwd, "getpwuid", account(tmp_path))
+    monkeypatch.setattr(card, "DRIVER", tmp_path / "cards")
+    monkeypatch.setattr("tt_pilot.collect.READ_SECONDS", 0)
+    for name in (FLIGHT, "TT_PILOT_REPORT", "CLAUDECODE", "CODEX_THREAD_ID"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture
-def no_card(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def child_folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Hide the card and the queue of this machine from child processes too. They would wait for whoever uses it."""
     folder = tmp_path / "site"
     folder.mkdir()
-    code = f"from pathlib import Path\nfrom tt_pilot import client\nclient.CARDS = Path({str(tmp_path)!r})\n"
-    code += f"client.account = lambda: Path({str(tmp_path / 'account')!r})\n"
+    code = "import pwd\nfrom pathlib import Path\nfrom tt_pilot import card\n"
+    code += (
+        f"pwd.getpwuid = lambda u: pwd.struct_passwd(('', '', u, u, '', {str(tmp_path)!r}, ''))\n"
+    )
+    code += f"card.DRIVER = Path({str(tmp_path / 'cards')!r})\n"
     (folder / "sitecustomize.py").write_text(code)
     monkeypatch.setenv("PYTHONPATH", str(folder))
 
@@ -211,9 +222,9 @@ def process(tmp_path: Path) -> Process:
     return empty_process(tmp_path)
 
 
-def empty_process(tmp_path: Path) -> Process:
+def empty_process(tmp_path: Path, folder: Path | None = None) -> Process:
     """Return a process that has written one empty file of each stream."""
-    process = Process(tmp_path / "spool" / str(PID))
+    process = Process(folder or tmp_path / "spool" / str(PID))
     process.path.mkdir(parents=True)
     process.string("")
     for stream in COLUMNS:
@@ -227,19 +238,21 @@ def empty_process(tmp_path: Path) -> Process:
     return process
 
 
-def new_flight(disk_mb: int = 0) -> Recording:
+def new_flight(disk_mb: int = 0) -> Flight:
     """Begin a flight at host time 0, as the rows of a test do."""
-    flight = Recording.create("record", ["test"], level=2, disk_mb=disk_mb)
+    flight = Flight.create(["test"], level=2, disk_mb=disk_mb)
     flight.started_ns = 0
     flight.save()
     return flight
 
 
-def collect(process: Process) -> Recording:
+def collect(process: Process) -> Flight:
     """Turn what a process wrote into a finished flight."""
-    recording = new_flight()
-    Collector(recording, process.path.parent).finish(exit_code=0)
-    return recording
+    flight = new_flight()
+    with Collector(flight) as collector:
+        collector.follow(process.path.parent)
+    flight.finish(0)
+    return flight
 
 
 def workload(process: Process, *steps: Sequence[Op]) -> None:
@@ -253,7 +266,7 @@ def workload(process: Process, *steps: Sequence[Op]) -> None:
 
 def ask(process: Process, query: str) -> list[tuple[object, ...]]:
     """Finish the recording and answer one query."""
-    db = open_evidence(collect(process))
+    db = open_flight(collect(process))
     try:
         return rows(db, query)
     finally:

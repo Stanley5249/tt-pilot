@@ -11,7 +11,7 @@ import re
 import tempfile
 from pathlib import Path
 
-INCLUDE = re.compile(rb'^[ \t]*#[ \t]*include[ \t]+(?:"([^"\n]+)"|(<)|(\S))', re.MULTILINE)
+INCLUDE = re.compile(rb'^[ \t]*#[ \t]*include\b[ \t]*(?:"([^"\n]+)"|(<)|(\S))', re.MULTILINE)
 
 
 def store() -> Path:
@@ -40,7 +40,8 @@ def closure(source: Path) -> dict[Path, bytes]:
 
 def freeze(source: Path) -> Path:
     """Copy a kernel with its local headers to the folder that its contents name."""
-    files = closure(_normal(source))
+    source = _normal(source)
+    files = closure(source)
     root = Path(os.path.commonpath([p.parent for p in files]))
     digest = hashlib.blake2b(digest_size=16)
     for path, data in sorted(files.items()):
@@ -48,8 +49,8 @@ def freeze(source: Path) -> Path:
             digest.update(len(part).to_bytes(8, "little") + part)
     target = store() / digest.hexdigest()
     if not target.exists():
-        store().mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=store()) as scratch:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=target.parent) as scratch:
             copy = Path(scratch) / "copy"
             for path, data in files.items():
                 file = copy / path.relative_to(root)
@@ -61,7 +62,7 @@ def freeze(source: Path) -> Path:
             except OSError:
                 if not target.exists():  # else another process was faster, with the same contents
                     raise
-    return target / _normal(source).relative_to(root)
+    return target / source.relative_to(root)
 
 
 def _normal(path: Path) -> Path:

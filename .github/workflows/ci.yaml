@@ -40,18 +40,7 @@ jobs:
             tombi
             zizmor
       - id: sync
-        run: |
-          uv sync --locked
-          bun install --frozen-lockfile
-      - name: Check bundled browser
-        run: |
-          just build
-          test -z "$(git status --porcelain src/tt_pilot/web/app)"
-      - name: Browser layout
-        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
-        run: |
-          bun run --bun playwright install chromium --only-shell
-          just layout
+        run: uv sync --locked
       - name: fmt-check
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: |
@@ -61,12 +50,6 @@ jobs:
       - name: lint ruff
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: uv run ruff check --output-format=github
-      - name: lint styles
-        if: ${{ !cancelled() && steps.pixi.outcome == 'success' }}
-        run: |
-          bun run --bun stylelint web/*.css
-          bun run --bun eslint web --max-warnings 0
-          bun run --bun svelte-check --fail-on-warnings
       - name: lint tombi
         if: ${{ !cancelled() && steps.pixi.outcome == 'success' }}
         run: tombi lint

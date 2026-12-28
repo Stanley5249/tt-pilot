@@ -9,7 +9,7 @@ CREATE MACRO grade(v, note, bad) AS CASE WHEN v > bad THEN 'bad' WHEN v > note T
 CREATE TABLE core_records AS
 SELECT session, chip, x, y, max("index")::BIGINT + 1 - if(any_value(time_ns < started_ns), min("index"), 0)::BIGINT AS written, count(*) AS stored, written - stored AS missing,
   if(any_value(time_ns < started_ns), 0, min("index"))::BIGINT AS first_index
-FROM records JOIN chips USING (pid, opening, chip), run GROUP BY ALL;
+FROM records JOIN chips USING (pid, opening, chip), flight GROUP BY ALL;
 COMMENT ON TABLE core_records IS
 'Which cores lost records?
 Counts up to the newest record of each core. A first_index above 0 means that the ones before are gone.';
@@ -22,7 +22,7 @@ CREATE VIEW reported AS
 SELECT t.pid, t.opening, t.chip, any_value(greatest(c.time_ns, started_ns)) AS from_ns, max(t.time_ns)::BIGINT AS seen_ns, any_value(c.cores) AS cores, any_value(c.aiclk_mhz) AS mhz,
   grown(composed, t.time_ns, c.time_ns, started_ns) AS written, grown("read", t.time_ns, c.time_ns, started_ns) AS "read", grown(invalid, t.time_ns, c.time_ns, started_ns) AS invalid,
   grown(overwritten, t.time_ns, c.time_ns, started_ns) AS overwritten, grown(busy_cycles, t.time_ns, c.time_ns, started_ns) AS busy_cycles, grown(read_ns, t.time_ns, c.time_ns, started_ns) AS read_ns
-FROM telemetry t JOIN chips c USING (pid, opening, chip), run GROUP BY t.pid, t.opening, t.chip;
+FROM telemetry t JOIN chips c USING (pid, opening, chip), flight GROUP BY t.pid, t.opening, t.chip;
 
 CREATE TABLE coverage AS
 WITH kept AS (SELECT chip, sum(stored)::BIGINT AS stored FROM core_records GROUP BY chip),
@@ -30,7 +30,7 @@ gone AS (SELECT chip, min(nullif(last_ns, 0)) AS last_ns, arg_min(text, time_ns)
 SELECT chip, round(sum(seen_ns - from_ns) / 1e9, 1) AS seconds, sum(written)::BIGINT AS written, coalesce(any_value(stored), 0) AS stored,
   sum(overwritten + invalid)::BIGINT AS lost, round(100 * sum(overwritten + invalid) / nullif(sum(written), 0), 2) AS lost_pct,
   -- While a command runs, the newest records are read but not in a file yet.
-  if((SELECT ended_ns IS NULL AND cardinality(dropped) = 0 FROM run), 0, sum("read")::BIGINT - coalesce(any_value(stored), 0)) AS removed, any_value(last_ns) AS unreadable_since_ns, any_value(error) AS error
+  if((SELECT ended_ns IS NULL AND cardinality(dropped) = 0 FROM flight), 0, sum("read")::BIGINT - coalesce(any_value(stored), 0)) AS removed, any_value(last_ns) AS unreadable_since_ns, any_value(error) AS error
 FROM chips c LEFT JOIN reported USING (pid, opening, chip) LEFT JOIN kept USING (chip) LEFT JOIN gone USING (chip) GROUP BY chip ORDER BY chip;
 COMMENT ON TABLE coverage IS
 'How many op records of each chip arrived, were lost or were removed?
@@ -45,17 +45,17 @@ WITH chip AS (
 -- A file's name has the number of its first row. An empty file has the number where a part of the stream begins.
 files AS (
   SELECT split_part(file_name, '/', -2) AS stream, replace(parse_filename(file_name, true), 'empty-', '') AS file, split_part(file, '-', 1) AS pid, split_part(file, '-', 2)::BIGINT AS first, num_rows
-  FROM parquet_file_metadata('$RUN/*/*.parquet')),
+  FROM $COUNTED),
 missing AS (SELECT coalesce(sum(n) FILTER (num_rows > 0), 0) AS n FROM (
   SELECT num_rows, first - lag(first + num_rows) OVER (PARTITION BY stream, pid ORDER BY first, num_rows) AS n FROM files)),
 -- A chip at its power limit can be slow for most of a run, so compare with its fastest readings and not with the median.
 speed AS (SELECT chip, 1e3 / rate AS mhz, ns, quantile_cont(1e3 / rate, 0.99) OVER (PARTITION BY chip) AS full_mhz FROM clock WHERE ns > 4e6),
 checks AS (
-  SELECT 0 AS rank, 'exit_code' AS "check", exit_code AS value, if(exit_code <> 0, 'note', 'ok') AS grade, coalesce('expected: ' || nullif(note, ''), '') AS meaning FROM run
-  UNION ALL SELECT 1, 'rows_lost', n - coalesce(list_sum(map_values(dropped)), 0), grade(n - coalesce(list_sum(map_values(dropped)), 0), 0, 0), 'rows whose files were gone before the collector came' FROM missing, run
-  UNION ALL SELECT 2, unnest(map_keys(dropped)) || '_removed', unnest(map_values(dropped)), 'note', 'rows that the disk limit removed, the oldest first' FROM run
+  SELECT 0 AS rank, 'exit_code' AS "check", exit_code AS value, if(exit_code <> 0, 'note', 'ok') AS grade, coalesce('expected: ' || nullif(note, ''), '') AS meaning FROM flight
+  UNION ALL SELECT 1, 'rows_lost', n - coalesce(list_sum(map_values(dropped)), 0), grade(n - coalesce(list_sum(map_values(dropped)), 0), 0, 0), 'rows whose files were gone before the collector came' FROM missing, flight
+  UNION ALL SELECT 2, unnest(map_keys(dropped)) || '_removed', unnest(map_values(dropped)), 'note', 'rows that the disk limit removed, the oldest first' FROM flight
   UNION ALL SELECT 3, 'chip' || chip || '_unreadable_s', round((unreadable_since_ns - started_ns) / 1e9, 1), 'bad', 'seconds into the recording at which the chip was last read: ' || error
-    FROM coverage, run WHERE unreadable_since_ns IS NOT NULL
+    FROM coverage, flight WHERE unreadable_since_ns IS NOT NULL
   UNION ALL SELECT 3, 'chip' || chip || '_unreadable', 1, 'bad', 'chip failed before its first clock reading: ' || error
     FROM coverage WHERE error IS NOT NULL AND unreadable_since_ns IS NULL
   UNION ALL SELECT 4, 'chip' || chip || '_lost_pct', lost_pct, grade(lost_pct, 0, 5), 'op records lost, most of them at busy moments, so averages lean towards quiet ones; core_records has the cores' FROM coverage
@@ -69,10 +69,19 @@ checks AS (
   UNION ALL SELECT 10, 'unnamed_op_time_pct', round(100 * sum(ns) FILTER (label = 'unknown') / sum(ns), 2), grade(100 * sum(ns) FILTER (label = 'unknown') / sum(ns), 0.5, 10), 'op time without a definition' FROM ops
   UNION ALL SELECT 11, 'chip' || chip || '_recorder_pct', round(100 * busy / core_cycles, 3), grade(100 * busy / core_cycles, 2, 10), 'core time spent on records, ' || round(busy / composed)::INTEGER || ' cycles each; most of it while the core would wait' FROM chip
   UNION ALL SELECT 12, 'chip' || chip || '_reader_pct', round(100 * read_ns / ns, 1), 'ok', 'time that a host thread spent reading this chip' FROM chip
-  UNION ALL SELECT 13, 'collector_cpu_pct', round(1e11 * collector_cpu_s / (ended_ns - started_ns), 1), grade(1e11 * collector_cpu_s / (ended_ns - started_ns), 25, 80), 'of one host core; peak memory ' || collector_peak_mb || ' MB' FROM run WHERE ended_ns IS NOT NULL
+  UNION ALL SELECT 12, 'other_replays_' || variant || coalesce('_' || nullif(phase, ''), ''), 1, 'note', 'the runs of the variant did not replay the same traces as the base in the same order, so program_changes leaves it out' FROM replay_orders WHERE NOT same
+  UNION ALL SELECT 13, 'collector_cpu_pct', round(1e11 * collector_cpu_s / (ended_ns - started_ns), 1), grade(1e11 * collector_cpu_s / (ended_ns - started_ns), 25, 80), 'of one host core; peak memory ' || collector_peak_mb || ' MB' FROM flight WHERE ended_ns IS NOT NULL
   UNION ALL SELECT 14, 'host_free_gb', round(min(d) / 1e9, 1), grade(-min(d) / 1e9, -4, -1), 'least available host memory; largest process ' || round(max(b) / 1e9, 1) || ' GB' FROM events WHERE name = 'process')
 SELECT "check", value, grade, meaning FROM checks WHERE value IS NOT NULL ORDER BY rank, "check";
 COMMENT ON VIEW health IS
 'Can this recording be trusted?
 Says what is missing, how exact the clock is and what recording cost. grade is a label for value.';
 
+
+CREATE TABLE stuck AS
+SELECT split_part(core, ':', 1)::INTEGER AS chip, split_part(core, ':', 2) AS core, kernel, risc, "where" AS place, line
+FROM (SELECT unnest(waits, recursive := true) FROM read_json($LINES(hang/report.json), format = 'unstructured',
+  columns = {waits: 'STRUCT(kernel VARCHAR, risc VARCHAR, "where" VARCHAR, line VARCHAR, cores VARCHAR[])[]'})), unnest(cores) AS c(core);
+COMMENT ON TABLE stuck IS
+'Where did each core wait when the program hung?
+One row per core and processor, from tt-triage. The folder hang has its raw output.';

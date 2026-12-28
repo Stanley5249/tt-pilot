@@ -1,23 +1,16 @@
 # Timeline in Perfetto
 
-Run `tt-pilot serve` and open the printed URL. Click a wait to see it on the timeline, or choose a [flight](usage.md#look-back-at-a-flight) and click **Open Perfetto**. The timeline opens at the slowest moment. Set **From** or **To** to inspect a shorter part.
+Run `tt-pilot serve N` and choose **Timeline**. It opens at the slowest moment of the flight. **Open this moment in the timeline** beside a row opens a short part around that row. The address has the part in seconds of the flight, as in `/42/timeline?from=31.4&to=32.6`.
 
-```sh
-tt-pilot serve latest                         # the latest flight
-tt-pilot serve 42 --from 31.4 --to 32.6       # the timeline for part of flight 42
-```
+Perfetto is bundled and works offline. If your browser runs on another machine, forward the port first, such as with `ssh -L 9002:127.0.0.1:9002 HOST`.
 
-The page opens the bundled Perfetto viewer locally. The viewer works offline. Keep `serve` running while opening links.
-
-To share a part, set the interval on the flight page, click **Prepare download** and download both files. Check the trace for private names and paths before sending it. The downloaded HTML uses the public [Perfetto viewer](https://ui.perfetto.dev) and needs internet access. The recipient opens the HTML file and drops the trace into Perfetto to see the [tables](#tables).
-
-If your browser runs on another machine, forward the port first. Any free local port works, such as `ssh -L 49002:127.0.0.1:9002 HOST` and then `http://127.0.0.1:49002`.
+To share a part, send the newest `trace-*.pftrace.zst` in the folder of the flight, which opens in the public [Perfetto viewer](https://ui.perfetto.dev). It holds names and paths of the workload, so read it first.
 
 ## Overview and parts
 
 Short parts show individual core slices. Near the [detail limit](../src/tt_pilot/perfetto.py), Perfetto needed about half a minute and 4 GB of memory in our tests.
 
-A longer part becomes an overview. It keeps the requests, engine steps, replays, layers and host events, but replaces the ops with the mean use of each core. The page tells you when this happens. To see the ops of one step, click it in `engine steps` or `replays` and then its link `open_this_part`. You can also read a time on the axis and use `--from` and `--to`. The time axis and command arguments count seconds from the start of the flight. SQL timestamps such as `ops.start_ns` use the host monotonic clock. Subtract `run.started_ns` before converting them to seconds.
+A longer part becomes an overview. It keeps the requests, engine steps, replays, layers and host events, but replaces the ops with the mean use of each core. The page tells you when this happens. To see the ops of one step, click it in `engine steps` or `replays` and then its link `open_this_part`. The time axis counts seconds from the start of the flight. SQL timestamps such as `ops.start_ns` use the host monotonic clock, so subtract `flight.started_ns` first.
 
 A whole flight opens at its slowest moment, which is the longest single wait of a request. Without requests it is the longest replay of a trace, up to the start of the next one. Perfetto selects that moment, so its arrows show, and pins the request to the top. `tt-pilot query 42 moments` lists the longest one for each reason, with the usual length.
 
@@ -92,9 +85,9 @@ The details of a core slice are in cycles of the chip clock, which is about 1000
 | `fpu`, `sfpu` | Time with a math instruction in flight. |
 | `unpacker`, `packer` | Time that the unpacker or packer was busy. |
 | `brisc`, `ncrisc` | Time of the two data movement kernels. |
-| `brisc_buffer`, `ncrisc_buffer` | Part of it that waited for circular buffers. Needs `--level 2`. |
-| `brisc_semaphore`, `ncrisc_semaphore` | Part of it that waited for semaphores. Needs `--level 2`. |
-| `marks` | Your own [marks inside a kernel](usage.md#look-inside-a-kernel). Needs `--level 2`. |
+| `brisc_buffer`, `ncrisc_buffer` | Part of it that waited for circular buffers. Needs `--record 2`. |
+| `brisc_semaphore`, `ncrisc_semaphore` | Part of it that waited for semaphores. Needs `--record 2`. |
+| `marks` | Your own [marks inside a kernel](usage.md#look-inside-a-kernel). Needs `--record 2`. |
 
 The recorder knows how long each kernel ran but not when, so these numbers have no slices of their own.
 
@@ -115,7 +108,7 @@ An arrow connects related events. Check the [clock alignment](architecture.md#al
 
 `Tensix cores in use`, `FPU use`, `SFPU use`, `NoC read` and `NoC write` come from the records of the ops, so every recording has them. 100% use means that all cores of the chip ran an op for the whole time.
 
-DRAM and Ethernet traffic, power, current and temperature need [registers](usage.md#read-the-chips-registers) in the recording. `NoC read` also counts what a core reads from other cores, so it can be higher than `dram read`.
+DRAM and Ethernet traffic, power, current and temperature need [registers](usage.md#read-the-registers-of-the-chips) in the recording. `NoC read` also counts what a core reads from other cores, so it can be higher than `dram read`.
 
 A counter shares the time with the op above it. That alone does not prove that the op caused it.
 

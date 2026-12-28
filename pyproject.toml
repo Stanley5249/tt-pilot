@@ -1,7 +1,7 @@
 [project]
 name = "tt-pilot"
-version = "0.2.0"
-description = "Compare the speed and output of Tenstorrent workloads between edits"
+version = "0.3.0"
+description = "Share a Tenstorrent card and find out why a workload on it is slow"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
 license-files = ["LICENSE-APACHE", "LICENSE-MIT"]
@@ -68,7 +68,7 @@ convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
 # A command line, a report and the worker's log
-"src/tt_pilot/{cli,compare,hang,interpreter,record,worker}.py" = ["T201"]
+"src/tt_pilot/{cli,hang,interpreter,worker}.py" = ["T201"]
 "tests/**" = ["ANN", "D", "INP001", "PLR2004", "S101", "S311", "S603", "SLF001"]
 
 [tool.ruff.format]

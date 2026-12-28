@@ -1,7 +1,7 @@
 """Say where the cores of a hung program wait, while they still wait.
 
 tt-metal raises when a wait for the device sees no progress for the operation timeout. Before it raises, it runs the
-command in `TT_METAL_DISPATCH_TIMEOUT_COMMAND_TO_EXECUTE`, which `run` and `record` set to this module. Here tt-triage, which
+command in `TT_METAL_DISPATCH_TIMEOUT_COMMAND_TO_EXECUTE`, which `run` sets to this module. Here tt-triage, which
 the ttnn wheel ships, reads the call stack of every core and the state of every circular buffer. The report groups the
 cores that wait at the same line, and prints that line from the source that the run used.
 
@@ -38,7 +38,7 @@ LOADED = re.compile(r"(/.*/ttnn)/_ttnn\b.*\.so$", re.MULTILINE)  # in the memory
 # Files of tt-metal that a kernel includes or that start it. Every other file in a call stack is a kernel's own.
 HEADERS = re.compile(r"(^|/)(tt_metal/(hw|api|impl|tt-llk|third_party)|sfpi)/|^\./[^/]+$")
 RAISED = re.compile(r"\b\w+(?:Error|Exception): .+")
-FRAME = re.compile(r"#\d+ (?:0x[0-9A-Fa-f]+ in )?(\S+) \(\) at (\S+) (\d+):\d+")
+FRAME = re.compile(r"#\d+ (?:0x[0-9A-Fa-f]+ in )?(\S+) \(\) at (.+?) (\d+):\d+")
 
 
 def command(folder: Path) -> str:
@@ -72,7 +72,7 @@ def origins(folder: Path) -> dict[str, tuple[str, str]]:
 
 def _key(path: str) -> str:
     """The part of a copy's path that names it. Debug info may hold it relative to the folder of the build."""
-    return path.rpartition(STORE)[2] if STORE in path else path
+    return path.rpartition(STORE)[2]
 
 
 @dataclass
@@ -93,10 +93,9 @@ def _sections(text: str) -> dict[str, list[dict[str, str]]]:
     for line in [*text.splitlines(), "end.py:"]:
         if re.fullmatch(r"\w+\.py:", line):
             if name:
-                table = [line for line in lines if not line.startswith("  ")]
-                out[name] = list(csv.DictReader(io.StringIO("\n".join(table))))
+                out[name] = list(csv.DictReader(io.StringIO("\n".join(lines))))
             name, lines = line[:-4], list[str]()
-        elif line.strip():
+        elif line.strip() and not line.startswith("  "):
             lines.append(line)
     return out
 
@@ -113,7 +112,7 @@ def waits(rows: list[dict[str, str]], sources: dict[str, tuple[str, str]]) -> li
         key = (kernel, risc, where)
         if key not in groups:
             groups[key] = Wait(kernel, risc, where, text)
-        groups[key].cores.append(f"{row.get('Dev', '?')}:{row.get('Loc', '?')}")
+        groups[key].cores.append(_core(row))
     return sorted(groups.values(), key=lambda w: (w.kernel, w.risc))
 
 
@@ -135,8 +134,10 @@ def _place(
 
 
 def _line(path: Path, number: int) -> str:
+    if number < 1:
+        return ""
     try:
-        return path.read_text().splitlines()[number - 1].strip()
+        return path.read_text(errors="replace").splitlines()[number - 1].strip()
     except (OSError, IndexError):
         return ""
 
@@ -149,14 +150,10 @@ def buffers(rows: list[dict[str, str]]) -> list[tuple[str, list[str]]]:
         pushed = row.get("Pushed", "0")
         if pushed in ("", "0") and held in ("", "0"):
             continue
-        core = f"{row.get('Dev', '?')}:{row.get('Loc', '?')}"
-        by_core[core].append(
+        by_core[_core(row)].append(
             f"CB {row.get('CB', '?')} holds {held} of {size} pages ({pushed} pushed, {row.get('Popped', '?')} popped)"
         )
-    patterns: dict[str, list[str]] = defaultdict(list)
-    for core, state in by_core.items():
-        patterns["; ".join(state)].append(core)
-    return sorted(patterns.items(), key=lambda p: -len(p[1]))
+    return _patterns(by_core)
 
 
 def _core(row: dict[str, str]) -> str:
@@ -178,9 +175,11 @@ def semaphores(rows: list[dict[str, str]]) -> list[tuple[str, list[str]]]:
         )
         start = row.get("Initial", "")
         known = f" (set to {start})" if start not in ("", "N/A", "None") else ""
-        by_core[f"{row.get('Dev', '?')}:{row.get('Loc', '?')}"].append(
-            f"{name} is {row.get('Value', '?')}{known}"
-        )
+        by_core[_core(row)].append(f"{name} is {row.get('Value', '?')}{known}")
+    return _patterns(by_core)
+
+
+def _patterns(by_core: dict[str, list[str]]) -> list[tuple[str, list[str]]]:
     patterns: dict[str, list[str]] = defaultdict(list)
     for core, state in by_core.items():
         patterns["; ".join(state)].append(core)
@@ -202,12 +201,13 @@ def summary(  # noqa: D103, the module says what a report holds
         out.append(f"  {w.kernel} {w.risc}, {_count(w.cores)}: {w.where}")
         if w.line:
             out.append(f"      {w.line}")
-    if buffer_list:
-        out.append("circular buffers that hold pages:")
-        out += [f"  {_count(cores)}: {state}" for state, cores in buffer_list[:6]]
-    if semaphore_list:
-        out.append("semaphores:")
-        out += [f"  {_count(cores)}: {state}" for state, cores in semaphore_list[:6]]
+    for title, patterns in (
+        ("circular buffers that hold pages", buffer_list),
+        ("semaphores", semaphore_list),
+    ):
+        if patterns:
+            out.append(f"{title}:")
+            out.extend(f"  {_count(cores)}: {state}" for state, cores in patterns[:6])
     return "\n".join(out)
 
 
@@ -238,7 +238,7 @@ LIMIT = 90  # seconds for each attempt
 # tt-triage asks the process that hung which programs it runs, so nothing can be read after that process has ended.
 ENDED = (
     "no program of tt-metal runs on this host, so nothing says what the card did. "
-    "Read a hang before its process ends: set TT_METAL_OPERATION_TIMEOUT_SECONDS, or start the process with tt-pilot record"
+    "Read a hang before its process ends: set TT_METAL_OPERATION_TIMEOUT_SECONDS, or start it with `tt-pilot run --record 1`"
 )
 
 
@@ -293,17 +293,10 @@ def _attempt(start: list[str], output: Path) -> tuple[str, str]:
         except subprocess.TimeoutExpired:
             late = f"no end after {LIMIT} s"
     text = output.with_suffix(".csv").read_text(errors="replace")
-    said = [
-        line.strip()
-        for line in [
-            *text.splitlines(),
-            *output.with_suffix(".err").read_text(errors="replace").splitlines(),
-        ]
-        if line.strip()
-    ]
+    said = text + "\n" + output.with_suffix(".err").read_text(errors="replace")
     # tt-triage prints an exception at the end of a table of frames, and may print more after it.
-    raised = [found[0] for line in said if (found := RAISED.search(line))]
-    return text, late or next(reversed(raised or said), "no output")
+    raised = RAISED.findall(said)
+    return text, late or (raised or said.strip().splitlines() or ["no output"])[-1].strip()
 
 
 def diagnostics(report: Path, started: float, flight: str) -> str:

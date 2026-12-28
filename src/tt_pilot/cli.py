@@ -4,564 +4,536 @@ import argparse
 import contextlib
 import json
 import os
-import re
+import shlex
 import shutil
 import signal
-import sqlite3
 import subprocess
 import sys
 import textwrap
 import time
 from collections import deque
 from collections.abc import Generator
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import duckdb
 
-from tt_pilot import client, detach, hang, turn
-from tt_pilot import history as journal
-from tt_pilot.compare import Comparison
-from tt_pilot.compare import __doc__ as compare_help
-from tt_pilot.decide import NOISE_PERCENT, Least
-from tt_pilot.evidence import open_evidence, open_recording, rows_from
-from tt_pilot.handover import hand_over
+from tt_pilot import card, compare, database, hang, warm
+from tt_pilot.card import say
+from tt_pilot.collect import Collector
+from tt_pilot.flight import FLIGHT, Flight, locked
 from tt_pilot.process import Process
-from tt_pilot.programs import by_command
-from tt_pilot.programs import compare as compare_recordings
-from tt_pilot.record import BUFFER_MB, attach, record
-from tt_pilot.recording import Recording, flights, history, state
-from tt_pilot.variants import EditError, Variant, grid
 
+ADOPT = "TT_PILOT_ADOPT"
+"""The number of the flight that a detached process carries out."""
 DISK_MB = 4096  # five minutes of a busy server
-FAIR = 95  # percent of the records below which averages may mislead
-LOG_ROWS = 20
+ROWS = 50
+START_SECONDS = 20
+RENAMED = {
+    "record": "run --record 1",
+    "log": "ls` for the list, or `logs N",
+    "diff": "compare",
+}
 type Rows = list[dict[str, Any]]
-
-LIST = """
-SELECT if(len(parameters) > 0, name || '(' || array_to_string(parameters, ', ') || ')', name) AS name, question FROM help"""
-FLIGHT_HELP = "number, latest, or the path of a copied flight"
 
 
 # -- output ------------------------------------------------------------------------------------
 
 
-def _statement(db: duckdb.DuckDBPyConnection | journal.Connection, query: str) -> str:
-    """Complete a query without SELECT, which names a view or a macro."""
-    try:
-        db.extract_statements(query)
-    except duckdb.ParserException:
-        if not re.match(r"\w+", query):
-            return query
-        macros = db.execute(
-            "SELECT function_name FROM duckdb_functions() WHERE NOT internal"
-        ).fetchall()
-        return f"FROM {query}()" if (query,) in macros else f"FROM {query}"
-    return query
+def _cell(value: object) -> str:
+    if isinstance(value, float):
+        return f"{value:.3f}" if abs(value) >= 0.001 or value == 0 else f"{value:.2g}"  # noqa: PLR2004
+    return "-" if value is None else str(value)
 
 
-def fetch(db: duckdb.DuckDBPyConnection | journal.Connection, query: str) -> Rows:
-    """Run a query and return plain rows. A query without SELECT names a view or a macro."""
-    return rows_from(db.execute(_statement(db, query)))
-
-
-def columns(db: duckdb.DuckDBPyConnection | journal.Connection, query: str) -> Rows:
-    """Say what each column of a query means, without running it."""
-    meanings = dict(db.execute("SELECT name, meaning FROM columns").fetchall())
-    described = db.execute(f"DESCRIBE {_statement(db, query)}").fetchall()
-    return [
-        {"column": name, "type": kind, "meaning": meanings.get(name)}
-        for name, kind, *_ in described
-    ]
-
-
-def show(rows: Rows, args: argparse.Namespace) -> None:
-    """Print rows as JSON, or as aligned columns with numbers to the right without clipping values."""
+def _table(rows: Rows, args: argparse.Namespace, *, more: bool = False) -> None:
+    """Print rows as JSON, or as aligned columns with numbers to the right."""
     if args.json:
         print(json.dumps(rows, default=str))
         return
-    shown = rows[: args.rows or None]
-    names = list(dict.fromkeys(name for row in shown for name in row))
-    if not names:
+    if not rows:
         print("no rows")
         return
+    names = list(rows[0])
     columns = []
     for name in names:
-        values = [row.get(name) for row in shown]
-        cells = [name, *("-" if v is None else str(v) for v in values)]
+        values = [row[name] for row in rows]
+        cells = [name, *map(_cell, values)]
         width = max(map(len, cells))
         align = str.rjust if any(type(v) in (int, float) for v in values) else str.ljust
         columns.append([align(cell, width) for cell in cells] if name != names[-1] else cells)
     for line in zip(*columns, strict=True):
         print("  ".join(line).rstrip())
-    if len(rows) > len(shown):
-        print(f"... {len(rows) - len(shown)} more rows; use --rows 0 for all")
+    if more:
+        print(f"... more than {len(rows)} rows. Use -n 0 for all, or LIMIT and ORDER BY")
 
 
-def _report(recording: Recording) -> None:
-    """Say what a flight shows first and what is wrong with it. The command's own exit code matters more."""
+def _answer(flight: Flight | None, query: str, args: argparse.Namespace) -> None:
+    found = database.ask(flight, query, limit=None if args.json else args.n or None)
+    _table(
+        [dict(zip(found["columns"], r, strict=True)) for r in found["rows"]],
+        args,
+        more=found["more"],
+    )
+
+
+# -- commands that take the card ---------------------------------------------------------------
+
+
+def _new_flight(args: argparse.Namespace, level: int) -> Flight:
+    """Take a number, or carry out the flight that `--detach` gave to us."""
+    if number := os.environ.pop(ADOPT, ""):
+        flight = Flight.find(number)
+        flight.process = Process.current()
+        flight.save()
+        args.detach = False
+        return flight
+    typed = args.typed[: len(args.typed) - len(args.argv)]
+    for option, words in (("-d", 1), ("--detach", 1), ("--note", 2)):  # they are about the flight
+        while option in typed:
+            at = typed.index(option)
+            del typed[at : at + words]
+    return Flight.create(
+        [*typed, *args.argv], note=args.note, level=level, disk_mb=DISK_MB if level else 0
+    )
+
+
+def _detach(flight: Flight, args: argparse.Namespace) -> int:
+    """Let a user service carry out a flight, because it outlives this shell and the agent in it."""
+    # systemd rejects names that a shell may export, such as those of functions.
+    names = [name for name in os.environ if name.isidentifier() and name != FLIGHT]
+    service = [
+        "systemd-run",
+        "--user",
+        "--quiet",
+        "--collect",
+        f"--unit=tt-pilot-{flight.number}-{flight.submitted_realtime_ns}",
+        f"--working-directory={Path.cwd()}",
+        "--property=KillSignal=SIGINT",
+        # A warm worker outlives the command that started it, and killing it would leave the card open.
+        "--property=KillMode=process",
+        f"--property=StandardOutput=append:{flight.output}",
+        f"--property=StandardError=append:{flight.output}",
+        *(f"--setenv={name}" for name in names),
+        f"--setenv={ADOPT}={flight.number}",
+    ]
+    flight.output.touch()
+    ours = flight.process
     try:
-        with open_evidence(recording) as db:
-            for row in fetch(db, "health WHERE grade <> 'ok'"):
-                client.say(f"{row['grade']}: {row['check']} = {row['value']}, {row['meaning']}")
-    except (LookupError, duckdb.Error) as error:
-        client.say(f"bad: {str(error).splitlines()[0]}")
-    slowest = f", slowest: {recording.headline}" if recording.headline else ""
-    client.say(f"flight {recording.path.name}, {recording.size() / 2**20:.1f} MB{slowest}")
-
-
-# -- commands ----------------------------------------------------------------------------------
-
-
-def _run(args: argparse.Namespace) -> int:
-    argv = args.argv[args.argv[:1] == ["--"] :]
-    if args.m or args.c:
-        # argparse gives the words after a `--` to `argv`, but they belong to the module or the code.
-        rest = ["--", *argv] if args.argv else []
-        argv = ["-m", *args.m, *rest] if args.m else ["-c", *args.c, *rest]
-    if not argv:
-        raise LookupError("nothing to run")
-    env = {}
-    if args.tree:  # as compare does for each variant
-        path = [str(args.tree.resolve() / "src"), os.environ.get("PYTHONPATH", "")]
-        env["PYTHONPATH"] = os.pathsep.join(filter(None, path))
-    options = ["--tree", str(args.tree.resolve())] if args.tree else []
-    warm = argv[0] in {"-m", "-c"} or argv[0].endswith(".py")
-    if not warm and not shutil.which(argv[0]):
-        raise LookupError(f"no command {argv[0]}")
-    with _flight("run", [*options, *argv], warm=warm) as flight:
-        if not warm:
-            client.stop()
-            flight.exit_code = turn.command(argv, env, args.timeout)
-        else:
-            flight.exit_code = client.run(argv, args.timeout, env, flight=flight.path).code
-    return flight.exit_code
+        subprocess.run([*service, sys.executable, "-P", "-m", "tt_pilot", *args.typed], check=True)  # noqa: S603
+        end = time.monotonic() + START_SECONDS
+        while Flight.load(flight.path).process == ours:
+            if time.monotonic() > end:
+                raise TimeoutError(f"see {flight.output}")
+            time.sleep(0.05)
+    except (LookupError, OSError, subprocess.CalledProcessError) as error:
+        flight.result = f"could not detach: {error}"
+        flight.finish(2)
+        raise LookupError(flight.result) from error
+    print(flight.number)
+    say(f"use `tt-pilot logs {flight.number}`, `wait {flight.number}` or `stop {flight.number}`")
+    return 0
 
 
 @contextlib.contextmanager
-def _flight(kind: str, argv: list[str], *, warm: bool = True) -> Generator[Recording]:
-    """Record one command of the worker, or only the outcome of one with its own process."""
-    if warm:
-        client.python()  # a command outside the workload's environment is not a flight
-    flight = Recording.create(
-        kind,
-        argv,
-        level=client.record_level() if warm else 0,
-        disk_mb=client.RECORD_DISK_MB if warm else 0,
-    )
-    detach.announce(flight)
-    turn.interruptible()
+def _in_turn(flight: Flight) -> Generator[Collector]:
+    """Record during the turn on the card, and say afterwards how to look at the flight."""
     try:
-        with turn.turn(flight):
-            try:
-                yield flight
-            finally:
-                if warm and (folder := client.recorder().get("folder")):
-                    try:
-                        hand_over(Path(folder), flight=flight.path)
-                    except LookupError as error:
-                        client.say(str(error))
-                    flight.dropped = Recording.load(flight.path / "run.json").dropped
-    except KeyboardInterrupt:
-        flight.exit_code = 128 + signal.SIGINT
-        raise
+        with card.turn(flight), Collector(flight) as collector:
+            yield collector
     finally:
-        flight.finish(1 if flight.exit_code is None else flight.exit_code)
-        client.say(f"flight {flight.path.name}")
+        say(f"flight {flight.number} {flight.state} after {flight.seconds:.1f} s")
 
 
-def _compare(args: argparse.Namespace) -> int:
-    argv = args.argv[args.argv[:1] == ["--"] :]
+def _command(args: argparse.Namespace) -> list[str]:
+    """Return what `run` shall run. A script, a module or code goes to the warm card."""
+    for flag, words in (("-m", args.m), ("-c", args.c)):
+        if words is not None:
+            if not words:
+                raise LookupError(f"{flag} needs an argument")
+            # argparse leaves the separator and everything after it in argv.
+            args.argv = [flag, *words, *args.argv]
+    argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
     if not argv:
-        raise LookupError("nothing to run: give -- SCRIPT ARGUMENTS")
-    least = replace(args.least, noise_percent=args.noise_percent)
-    rounds = least.rounds(args.rounds)
-    variants = [Variant(name, tuple(edits)) for name, *edits in args.tries]
-    variants += [v for edit, *values in args.grid for v in grid(edit, values)]
+        raise LookupError("nothing to run")
+    if _is_warm(argv):
+        warm.python()
+    elif not shutil.which(argv[0]):
+        raise LookupError(f"no command {argv[0]}")
+    return argv
 
-    def one(env: dict[str, str], log: Path, limit: float) -> client.Ran:
-        with log.open("wb") as file:
-            fds = (stdin.fileno(), file.fileno(), file.fileno())
-            return client.run(argv, limit, env, fds, flight.path)
 
-    comparison = Comparison(
-        args.tree.resolve(),
-        one,
-        least,
-        args.timeout,
-        args.trim_percent,
-        variants=variants,
-        tolerance=args.tolerance,
-    )
-    failed = False
-    try:
-        with _flight("compare", argv) as flight, Path(os.devnull).open("rb") as stdin:
-            failed = True
-            comparison.go(rounds)
-            artifact = comparison.save(flight.path, argv, rounds)
-            failed = any(t.error for t in (comparison.base, *comparison.tried))
-            flight.exit_code = int(failed)
-            rows, flight.result = comparison.results()
-            journal.measurements(comparison, rows)
-    finally:
-        if failed:
-            client.say(f"logs are in {comparison.folder}")
+def _is_warm(argv: list[str]) -> bool:
+    return argv[0] in {"-m", "-c"} or argv[0].endswith(".py")
+
+
+def _run(args: argparse.Namespace) -> int:
+    argv = _command(args)
+    if args.tree and not (args.tree / "src").is_dir():
+        raise LookupError(f"no source directory at {args.tree / 'src'}")
+    env = {"PYTHONPATH": compare.pythonpath(args.tree.resolve())} if args.tree else {}
+    flight = _new_flight(args, int(_is_warm(argv)) if args.record is None else args.record)
+    if args.detach:
+        return _detach(flight, args)
+    with _in_turn(flight) as collector:
+        env |= compare.report(flight)
+        if _is_warm(argv):
+            with card.output(flight) as (out, err):
+                flight.exit_code = warm.run(collector, argv, args.timeout, env, (0, out, err)).code
         else:
-            comparison.close()
-    client.say(f"benchmark reports in {artifact}")
-    seconds = time.monotonic() - comparison.started
-    beside = {
-        tried.name: comparison.base_rounds(tried) for tried in comparison.tried if not tried.error
-    }
-    moved, withheld, note = _programs(flight, {} if comparison.base.error else beside)
-    if args.json:
-        report = {
-            "flight": int(flight.path.name),
-            "artifact": str(artifact),
-            "variants": rows,
-            "programs": moved,
-            "withheld": withheld,
-            "note": note,
-        }
-        print(json.dumps(report, default=str))
-    else:
-        print(
-            f"Benchmark summary (all steps in mean, --trim-percent {args.trim_percent} per tail for change):"
-        )
-        show(rows, args)
-        if any(row.get("output") == "unchecked" for row in rows):
-            print("Nothing says whether the output is the same: the benchmark reports no `output`.")
-        print(
-            f"{len(comparison.history)} runs in {seconds:.0f} s. Stopping: {least.options()} --rounds {rounds}"
-        )
-        if moved:
-            print("\nDevice time per replay and program label:")
-            show(moved, args)
-        if withheld:
-            print("\nProgram times that could not be compared:", *withheld, sep="\n  ")
-        client.say(note)
-    if comparison.base.error:
-        client.say(f"the base failed, {comparison.base.error}")
+            warm.stop()
+            flight.exit_code = card.command(collector, argv, env, args.timeout)
+            if flight.exit_code and flight.hang:
+                say(flight.hang)
     return flight.exit_code
 
 
-def _programs(recording: Recording, base_rounds: dict[str, range]) -> tuple[Rows, list[str], str]:
-    """What changed per program in a comparison, what cannot be told, and a note about the recording."""
-    if not base_rounds:
-        return [], [], "no successful comparison for program times"
-    path = recording.path
-    if not recording.level:
-        return [], [], f"no recording, so no program times: {client.RECORD}=0"
-    if not (path / "definitions").is_dir():
-        return [], [], "this TTNN has no flight recorder, so no program times"
+def _compare(args: argparse.Namespace) -> int:
+    sides = args.argv
+    if sides and not (args.edits or args.grid) and "--" not in args.typed:
+        if len(sides) != 2:  # noqa: PLR2004, a base and what it is compared with
+            raise LookupError("give two flights, or edits and `-- SCRIPT`")
+        base, new = ([Flight.find(name) for name in side.split(",")] for side in sides)
+        _table(compare.flights(base, new, chip=args.chip, by=args.by), args)
+        return 0
+    argv = sides[1:] if sides[:1] == ["--"] else sides
+    if not argv:
+        raise LookupError("nothing to run: give `-- SCRIPT ARGUMENTS`, or two flights")
+    warm.python()
+    variants = [compare.Variant(name, tuple(edits)) for name, *edits in args.edits]
+    variants += [v for edit, *values in args.grid for v in compare.grid(edit, values)]
+    flight = _new_flight(args, 1 if args.record is None else args.record)
+    if not (flight.tables / "variants.jsonl").exists():  # else `--detach` did it
+        try:
+            compare.prepare(flight, args.tree.resolve(), variants)
+        except (LookupError, OSError):
+            shutil.rmtree(flight.path)
+            raise
+    if args.detach:
+        return _detach(flight, args)
     try:
-        with open_evidence(recording) as db:
-            moved, withheld = by_command(db, base_rounds)
-    except (LookupError, duckdb.Error) as error:
-        return [], [], f"no program times: {str(error).splitlines()[0]}"
-    note = f"program times are in flight {path.name}"
-    if lost := ", ".join(f"{n} {stream}" for stream, n in recording.dropped.items()):
-        note += f". The disk limit removed {lost}, the oldest first, so it may lack early runs. Check the benchmark reports separately"
-    return moved, withheld, note
-
-
-def _diff(args: argparse.Namespace) -> int:
-    base, new = (
-        [open_recording(name) for name in side.split(",")] for side in (args.base, args.new)
+        with _in_turn(flight) as collector:
+            worked = compare.go(collector, argv, args.rounds, args.timeout)
+            flight.exit_code = int(not worked)
+    finally:
+        shutil.rmtree(flight.path / "sources", ignore_errors=True)
+    with database.open_flight(flight) as db:
+        moved = db.execute(
+            'SELECT variant, "case", change_ms, change_pct, output FROM changes'
+        ).fetchall()
+    result = ", ".join(
+        f"{' '.join(filter(None, [v, c]))} {ms:+.3f} ms{'' if pct is None else f' ({pct:+.1f}%)'} {out}"
+        for v, c, ms, pct, out in moved
     )
-    show(compare_recordings(base, new, chip=args.chip, by=args.by), args)
+    with locked(flight.path):
+        flight.revise(result=result)
+    _show(args, flight)
+    return flight.exit_code or 0
+
+
+# -- commands that look at flights -------------------------------------------------------------
+
+
+def _show(args: argparse.Namespace, flight: Flight | None = None) -> int:
+    flight = flight or Flight.find(args.flight)
+    questions = database.summary(flight)
+    if args.json:
+        about = flight.summary() | {
+            "directory": flight.directory,
+            "commit": flight.commit,
+            "path": str(flight.path),
+        }
+        print(json.dumps(about | questions, default=str))
+        return 0
+    where = " ".join(
+        filter(None, [flight.branch, flight.commit, "with edits" if flight.dirty else ""])
+    )
+    code = f" with exit code {flight.exit_code}" if flight.exit_code else ""
+    print(
+        f"flight {flight.number}  {flight.state}{code}  {flight.seconds:.1f} s\n{shlex.join(flight.command)}"
+    )
+    print(
+        f"in {flight.directory}{f' ({where})' if where else ''}{f' by {flight.by}' if flight.by else ''}"
+    )
+    for label, text in (
+        ("note", flight.note),
+        ("result", flight.result if "changes" not in questions else ""),
+    ):
+        if text:
+            print(f"{label}: {text}")
+    if flight.expired:
+        print("Its device records expired. The rest stays.")
+    if flight.state == "hung":
+        print(f"\nwhere it hung\n{flight.hang}")
+    if facts := questions.pop("facts", []):
+        print()
+    for fact in facts:
+        print(f"{fact['fact']:<28}{fact['ms']:>10.3f} ms  {fact['context']}")
+    for title, rows in questions.items():
+        print(f"\n{title}")
+        _table(rows, args)
+    print(
+        f"\nfiles in {flight.path}\nask with `tt-pilot query {flight.number}`, or `tt-pilot serve {flight.number}` for a browser"
+    )
     return 0
 
 
-def _record(args: argparse.Namespace) -> int:
-    if args.attach:
-        if args.command:
-            raise LookupError("choose either --attach or a command")
-        return _attach(args.attach, args)
-    command = args.command[1:] if args.command[:1] == ["--"] else args.command
-    if not command:
-        raise LookupError("give a command after --, or --attach FOLDER")
-    recording = _create(command, args)
-    detach.announce(recording)
-    client.say(f"flight {recording.path.name}")
-    turn.interruptible()
-    try:
-        with turn.turn(recording):
-            client.stop()
-            code = record(recording, command, args.buffer)
-    except KeyboardInterrupt:
-        recording.finish(128 + signal.SIGINT)
-        raise
-    if (report := recording.path / "hang" / hang.REPORT).exists():
-        client.say(f"a program hung, see {report}")
-        print(json.loads(report.read_text())["summary"], file=sys.stderr)
-    _report(recording)
-    return code
-
-
-def _hang(args: argparse.Namespace) -> int:
-    print(hang.write(args.folder))
+def _ls(args: argparse.Namespace) -> int:
+    rows = [f.summary() for f in Flight.all() if args.project in ("", f.project)]
+    shown = rows[: None if args.json else args.n or None]
+    if not args.json:
+        for row in shown:
+            row["submitted"] = time.strftime("%m-%d %H:%M", time.localtime(row["submitted"]))
+            row["command"] = textwrap.shorten(row["command"], 90, placeholder=" ...")
+            row["result"] = textwrap.shorten(
+                row.pop("note") or row["result"], 60, placeholder=" ..."
+            )
+            row["command"] = row.pop("command")
+    _table(shown, args, more=len(rows) > len(shown))
     return 0
 
 
-def _create(command: list[str], args: argparse.Namespace) -> Recording:
-    return Recording.create("record", command, note=args.note, level=args.level, disk_mb=args.disk)
-
-
-def _attach(folder: Path, args: argparse.Namespace) -> int:
-    previous = Recording.load(folder / "run.json") if (folder / "run.json").is_file() else None
-    if previous and previous.status != "collector died":
-        raise LookupError(f"{folder} is {previous.status}, only a dead collector can be replaced")
-    spool = (folder / "spool" if previous else folder).resolve()
-    if not any(spool.glob("[0-9]*/definitions.jsonl")):
-        raise LookupError(f"{spool} holds no flight recorder files")
-    recording = previous or _create(["attach", str(spool)], args)
-    if previous:
-        recording.collector = Process.current()
-        recording.save()
+def _status(args: argparse.Namespace) -> int:
+    rows = card.status()
+    if rows or args.json:
+        for row in rows if not args.json else []:
+            row["command"] = textwrap.shorten(str(row["command"]), 100, placeholder=" ...")
+        _table(rows, args)
     else:
-        (recording.path / "spool").symlink_to(spool)
-    turn.interruptible()
-    detach.announce(recording)
-    attach(recording, spool)
-    _report(recording)
+        held = (
+            " A warm worker keeps the mesh open and makes room for any command"
+            if card.worker()
+            else ""
+        )
+        say(f"the card is free.{held}")
+    return 0
+
+
+def _logs(args: argparse.Namespace) -> int:
+    flight = Flight.find(args.flight)
+    file = flight.output if args.trial is None else flight.path / "trials" / f"{args.trial}.log"
+    if not file.exists():
+        trials = sorted((flight.path / "trials").glob("*.log"), key=lambda f: int(f.stem))
+        hint = f"Use --trial 1 to {len(trials)}" if trials else "It printed to a terminal"
+        raise LookupError(f"flight {flight.number} has no such output. {hint}")
+    with file.open(errors="replace") as lines:
+        sys.stdout.writelines(deque(lines, args.n) if args.n else lines)
+        while args.follow:
+            ended = not Flight.load(flight.path).active
+            sys.stdout.writelines(lines)
+            sys.stdout.flush()
+            if ended:
+                break
+            time.sleep(card.POLL_SECONDS)
+    return 0
+
+
+def _wait(args: argparse.Namespace) -> int:
+    return card.wait(Flight.find(args.flight))
+
+
+def _stop(args: argparse.Namespace) -> int:
+    if args.flight:
+        card.stop(Flight.find(args.flight))
+    elif now := card.holder():
+        raise LookupError(f"flight {Path(now).name} has the card. Name it to stop it")
+    else:
+        warm.stop()
+    return 0
+
+
+def _note(args: argparse.Namespace) -> int:
+    flight = Flight.find(args.flight)
+    if flight.active:
+        raise LookupError(f"flight {flight.number} is {flight.state}. Write the note when it ended")
+    with locked(flight.path):
+        flight.revise(note=" ".join(args.text))
+    return 0
+
+
+def _add(args: argparse.Namespace) -> int:
+    flight = Flight.find(args.flight)
+    flight.tables.mkdir(exist_ok=True)
+    for path in args.path:
+        target = path.resolve(strict=True)
+        if target.is_file() and target.suffix not in database.READERS:
+            raise LookupError(f"{path} is no folder or file of {', '.join(database.READERS)}")
+        (flight.tables / target.name).symlink_to(target)
+    with database.open_flight(flight) as db:
+        found = db.execute(database.SUMMARY["tables of the command"]).fetchall()
+    say(f"flight {flight.number} now has the tables {', '.join(name for (name,) in found)}")
     return 0
 
 
 def _query(args: argparse.Namespace) -> int:
-    raw = sys.stdin.read() if args.query == "-" else args.query
-    query = raw.strip() if raw else ""
-    if args.flight == "history":
-        recent = args.rows if not (query or args.columns or args.json) else 0
-        with journal.open_history(recent=recent) as db:
-            statement = (
-                query
-                or "SELECT id, started, kind, flight, sql, row_count, error FROM history ORDER BY id DESC"
-            )
-            if args.columns:
-                statement = "DESCRIBE " + _statement(db, query or "history")
-            show(fetch(db, statement), args)
-        return 0
-    journal.request(raw)
-    db = open_recording(args.flight)
+    query = sys.stdin.read() if args.query == "-" else args.query
+    flight = None if args.flight == "all" else Flight.find(args.flight)
     if args.columns:
-        show(columns(db, query or "columns"), args)
+        found = database.describe(flight, query or "columns")
+        _table([dict(zip(found["columns"], r, strict=True)) for r in found["rows"]], args)
         return 0
-    show(fetch(db, query or LIST), args)
-    lost = "SELECT chip, lost_pct FROM coverage WHERE lost_pct > ? ORDER BY chip"
-    for chip, pct in db.execute(lost, [100 - FAIR]).fetchall() if query else ():
-        print(
-            f"tt-pilot: chip {chip} lost {pct}% of its op records, most of them at busy moments, so averages may mislead",
-            file=sys.stderr,
-        )
+    _answer(flight, query or "SELECT name, question FROM help", args)
+    if flight and query:
+        with database.open_flight(flight) as db:
+            for chip, lost in db.execute(
+                "SELECT chip, lost_pct FROM coverage WHERE lost_pct > 5"
+            ).fetchall():
+                say(
+                    f"chip {chip} lost {lost}% of its op records, most of them at busy moments, so averages may mislead"
+                )
     return 0
 
 
 def _serve(args: argparse.Namespace) -> int:
     from tt_pilot import server
 
-    path = ""
-    if args.flight:
-        flight = Recording.find(args.flight)
-        if flight.path not in flights():
-            raise LookupError(f"copy {flight.path} to {state() / 'flights'}/NUMBER to open it")
-        path = f"/{flight.path.name}"
-    server.check_range(args.begin, args.to)
-    part = "&".join(
-        f"{key}={value}"
-        for key, value in (("from", args.begin), ("to", args.to))
-        if value is not None
-    )
-    if part:
-        if not path:
-            raise LookupError("choose a flight for --from or --to")
-        path += "?" + part
-    server.serve(path)
+    server.serve(f"/{Flight.find(args.flight).number}" if args.flight else "/", args.port)
     return 0
 
 
-def _log(args: argparse.Namespace) -> int:
-    if args.flight:
-        flight = Recording.find(args.flight)
-        output = flight.path / detach.OUTPUT
-        if not output.exists():
-            raise LookupError(f"flight {flight.path.name} wrote to the terminal that started it")
-        ended = "" if flight.exit_code is None else f" with exit code {flight.exit_code}"
-        client.say(f"{flight.status}{ended}, {output}")
-        with output.open(errors="replace") as lines:
-            sys.stdout.writelines(deque(lines, args.rows or None))
-        return 0
-    rows: Rows = []
-    items, other = history()
-    for flight in items:
-        row = flight.listing()
-        row["started"] = time.strftime("%m-%d %H:%M", time.localtime(row["started"] / 1000))
-        row["seconds"] = round(row["seconds"], 1) if flight.ended_ns is not None else None
-        if not args.json:
-            del row["repository"], row["directory"]
-            row["command"] = flight.short_title
-        rows.append(row)
-    show(rows, args)
-    if other:
-        client.say(f"{other} more flights are from another version")
-    return 0
-
-
-def _status(args: argparse.Namespace) -> int:
-    rows = turn.status()
-    if args.json:
-        print(json.dumps(rows))
-        return 0
-    if rows:
-        for row in rows:
-            row["command"] = textwrap.shorten(str(row["command"]), 100, placeholder=" ...")
-        show(rows, args)
-    elif client.connect():
-        client.say(
-            "the card is free. A warm worker keeps it open and closes it for the next command"
-        )
-    else:
-        client.say("the card is free")
-    return 0
-
-
-def _wait(args: argparse.Namespace) -> int:
-    return turn.wait(Recording.find(args.flight))
-
-
-def _stop(args: argparse.Namespace) -> int:
-    if args.flight:
-        turn.stop(Recording.find(args.flight))
-    else:
-        client.stop()
+def _hang(args: argparse.Namespace) -> int:
+    print(hang.write(args.folder or Path(card.holder() or card.run_folder()) / "hang"))
     return 0
 
 
 # -- the command line --------------------------------------------------------------------------
 
 
-def _least(text: str) -> Least:
-    least = Least(text)
-    if text != "off" and not 0 <= least.ms(1) < float("inf"):
-        raise argparse.ArgumentTypeError("use a nonnegative threshold, e.g. 0.3% or 0.1ms")
-    return least
-
-
 def _seconds(text: str) -> float:
-    seconds = float(text)
-    if not 0 < seconds < float("inf"):
+    if not 0 < (seconds := float(text)) < float("inf"):
         raise argparse.ArgumentTypeError("use a positive number of seconds")
     return seconds
 
 
 def _count(text: str) -> int:
-    count = int(text)
-    if count < 1:
-        raise argparse.ArgumentTypeError("use a positive number")
+    if (count := int(text)) < 0:
+        raise argparse.ArgumentTypeError("use zero or a positive number")
     return count
-
-
-def _nonnegative(text: str) -> int:
-    value = int(text)
-    if value < 0:
-        raise argparse.ArgumentTypeError("use zero or a positive integer")
-    return value
-
-
-def _noise(text: str) -> float:
-    value = float(text)
-    if not 0 <= value < float("inf"):
-        raise argparse.ArgumentTypeError("use a finite, nonnegative percentage")
-    return value
-
-
-def _tolerance(text: str) -> float:
-    error = float(text)
-    if not 0 <= error < 1:
-        raise argparse.ArgumentTypeError("use a relative error from 0 up to 1, e.g. 0.001")
-    return error
 
 
 GUIDE = """Share one Tenstorrent card, and find out why a workload on it is slow.
 
-Every run, compare and record is a flight. It gets a number and waits for its turn on the card.
+Everything that runs on the card is a flight. A flight has a number, waits for its turn, and keeps what it did.
 
-Run on the card
-  run       run a script in a warm worker, or any other command
-  compare   time edits against the current code
-  record    run any command, such as a server, and record what the chips do
+Fly
+  run COMMAND         run a script on the warm card, or any other command
+  compare -- SCRIPT   time edits against the unchanged code; or compare two flights
 
-Follow a flight
-  status    show who has the card and who waits for it
-  log       list the flights, or show the output of a detached one
-  wait      wait until a flight ends, and exit with its exit code
-  stop      interrupt or cancel a flight; without a number, close the warm worker
+Follow
+  status              who has the card, and who waits
+  ls                  the flights, newest first
+  show [N]            one flight: where it came from, what it found, what is wrong with it
+  logs [N]            what it printed
+  wait N              wait for its end, and exit with its exit code
+  stop N              interrupt it, or take it out of the queue; without N, close the warm card
 
-Look into a recording
-  query     ask one flight with SQL
-  serve     browse flights, queries and timelines in a browser
-  diff      compare two flights
+Investigate
+  query N [SQL]       ask one flight, or `all` of them; without SQL, list the questions
+  serve [N]           the same in a browser, with the timeline
+  note N TEXT         write down what you found
+  add N FILE          put your own Parquet, JSON lines or CSV beside the records of a flight
+  hang                say where the program on the card hangs, while it still does
 
-`tt-pilot COMMAND --help` explains a command."""
+N is a number, `latest`, or the folder of a copied flight. `tt-pilot COMMAND --help` explains more."""
 
 RUN = """Run a command when its turn on the card comes.
 
-  tt-pilot run bench.py            in the warm worker, which keeps the mesh and weights for the next run
-  tt-pilot run -m package.bench    the same for a module, or for code with -c
-  tt-pilot run python bench.py     in a new process, as for every command that is not a .py file
-  tt-pilot run -d ./train job.toml in the background; then use log, wait and stop with its number
-  tt-pilot run tt-smi -r           reset the card, but not under the job of someone else
+  tt-pilot run bench.py              on the warm card, which keeps the mesh and weights for the next run
+  tt-pilot run -m package.bench      the same for a module, or for code with -c
+  tt-pilot run python bench.py       in a new process, like every command that is not a .py file
+  tt-pilot run -d ./train job.toml   in the background; prints a number for logs, wait and stop
+  tt-pilot run --record 1 vllm serve MODEL     record what the chips do
+  tt-pilot run tt-smi -r             reset the card, but not under the job of someone else
 
-Your command keeps the card until it ends, and the others wait. In a script with several steps, put `tt-pilot run` before each step instead of the
-script, so that others can run in between."""
+The command finds a folder in $TT_PILOT_FLIGHT. What it writes to tables/NAME.parquet, .jsonl or .csv there becomes the
+table NAME of the flight. The card is its until it ends, so in a script with several steps, put `tt-pilot run` before each
+step and let others run in between."""
+
+COMPARE = """Time edits of a source tree against the unchanged code, or compare two flights.
+
+  tt-pilot compare --edit deep 'reader.cpp:kDepth = 1=>kDepth = 4' -- bench.py
+  tt-pilot compare --grid 'reader.cpp:kDepth = 1=>kDepth = {}' 2 4 --rounds 3 -- bench.py
+  tt-pilot compare 41 42                  two flights
+  tt-pilot compare 41,43 42,44            several per side, which shows how far equal runs are apart
+
+An edit is FILE:OLD=>NEW, a patch file or another checkout. A variant without an edit shows how much equal code varies.
+The variants are copies of TREE/src, so you can go on editing. The base runs before and after each round. The benchmark
+appends lines such as {"name": "4 users", "ms": [31.2, 31.4], "output": [1, 2]} to $TT_PILOT_REPORT."""
 
 
-def _output(rows: int = 0) -> argparse.ArgumentParser:
-    output = argparse.ArgumentParser(add_help=False)
-    output.add_argument("--json", action="store_true", help="print JSON")
-    output.add_argument(
-        "--rows",
-        type=_nonnegative,
-        default=rows,
-        help=f"limit table rows (default: {rows or 'all'})",
-    )
-    return output
-
-
-def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915, one place for the whole command line
+def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915
+    raw = argparse.RawDescriptionHelpFormatter
     parser = argparse.ArgumentParser(
         prog="tt-pilot",
         usage="tt-pilot COMMAND ...",
         description=GUIDE,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        formatter_class=raw,
         add_help=False,
     )
     parser.add_argument("-h", "--help", action="help", help=argparse.SUPPRESS)
     commands = parser.add_subparsers(
         required=True, metavar="COMMAND", prog="tt-pilot", help=argparse.SUPPRESS
     )
-    output = _output()
-    background = argparse.ArgumentParser(add_help=False)
-    background.add_argument(
-        "-d",
-        "--detach",
-        action="store_true",
-        help="print the flight number and return; the flight outlives this shell",
+
+    def options(*texts: tuple[Any, ...], **more: Any) -> argparse.ArgumentParser:
+        found = argparse.ArgumentParser(add_help=False)
+        for names, about in texts:
+            found.add_argument(*names, **about)
+        found.set_defaults(**more)
+        return found
+
+    output = options((["--json"], {"action": "store_true", "help": "print all rows as JSON"}))
+    rows = options(
+        (
+            ["-n"],
+            {
+                "type": _count,
+                "default": ROWS,
+                "metavar": "ROWS",
+                "help": f"rows to print, 0 for all (default: {ROWS})",
+            },
+        )
+    )
+    which = {"metavar": "N", "help": "number, latest, or the folder of a copy"}
+    one = options((["flight"], which))
+    any_one = options((["flight"], which | {"nargs": "?", "default": "latest"}))
+    fly = options(
+        (
+            ["-d", "--detach"],
+            {
+                "action": "store_true",
+                "help": "print the number and return; the flight outlives this shell",
+            },
+        ),
+        (
+            ["--note"],
+            {"default": "", "metavar": "TEXT", "help": "what you changed, and what you expect"},
+        ),
+        (
+            ["--record"],
+            {
+                "type": int,
+                "choices": (0, 1, 2),
+                "help": "what the flight recorder keeps: 0 nothing, 1 every op, 2 also waits and marks of kernels (default: 1 on the warm card, else 0)",
+            },
+        ),
     )
 
-    sub = commands.add_parser(
-        "run",
-        usage="tt-pilot run [-d] [--timeout SECONDS] [--tree DIR] COMMAND ...",
-        parents=[background],
-        description=RUN,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
+    def command(
+        name: str, action: Any, about: str, *parents: argparse.ArgumentParser, **more: Any
+    ) -> argparse.ArgumentParser:
+        sub = commands.add_parser(
+            name, parents=parents, description=about, formatter_class=raw, **more
+        )
+        sub.set_defaults(action=action)
+        return sub
+
+    sub = command("run", _run, RUN, fly, usage="tt-pilot run [OPTIONS] COMMAND ...")
     sub.add_argument(
         "--timeout",
         type=_seconds,
         metavar="SECONDS",
-        help="interrupt the command after running this long; the wait for the card does not count",
+        help="interrupt it after this time on the card",
     )
     sub.add_argument(
         "--tree",
@@ -572,28 +544,23 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915, one place for the wh
     sub.add_argument("-m", nargs=argparse.REMAINDER, metavar="MODULE", help="run a module")
     sub.add_argument("-c", nargs=argparse.REMAINDER, metavar="CODE", help="run code")
     sub.add_argument("argv", nargs=argparse.REMAINDER, metavar="COMMAND ...")
-    sub.set_defaults(action=_run)
 
-    sub = commands.add_parser(
+    sub = command(
         "compare",
-        parents=[output, background],
-        description=compare_help,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        _compare,
+        COMPARE,
+        fly,
+        output,
+        usage="tt-pilot compare [OPTIONS] -- SCRIPT ...\n       tt-pilot compare BASE NEW",
     )
     sub.add_argument(
-        "--tree",
-        type=Path,
-        default=Path(),
-        help="the checkout whose code the variants change (default: this folder)",
-    )
-    sub.add_argument(
-        "--try",
-        dest="tries",
+        "--edit",
+        dest="edits",
         nargs="+",
         action="append",
         default=[],
         metavar=("NAME", "EDIT"),
-        help="a variant. An edit is FILE:OLD=>NEW, a patch file or another checkout",
+        help="a variant with its edits, or without any",
     )
     sub.add_argument(
         "--grid",
@@ -603,189 +570,121 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915, one place for the wh
         metavar=("EDIT", "VALUE"),
         help="a variant per value, which replaces {} in the edit",
     )
-    sub.add_argument(
-        "--least",
-        type=_least,
-        default=Least("off"),
-        help="enable adaptive stopping, e.g. 0.3%% or 0.1ms (default: off)",
-    )
-    sub.add_argument(
-        "--noise-percent",
-        type=_noise,
-        default=NOISE_PERCENT,
-        metavar="N",
-        help=f"with --least: how much two runs of the same code usually differ (default: {NOISE_PERCENT})",
-    )
-    sub.add_argument(
-        "--trim-percent",
-        type=int,
-        choices=range(50),
-        default=0,
-        metavar="0-49",
-        help="percent to omit at each end of benchmark step differences (default: 0)",
-    )
-    sub.add_argument(
-        "--tolerance",
-        type=_tolerance,
-        default=0.0,
-        metavar="ERROR",
-        help="call an output close if no floating-point number is further off, e.g. 0.001 (default: 0)",
-    )
-    sub.add_argument(
-        "--rounds",
-        type=_count,
-        help="rounds per variant (default: 1), or maximum with --least (default: 4)",
-    )
+    sub.add_argument("--rounds", type=_count, default=1, help="runs per variant (default: 1)")
     sub.add_argument(
         "--timeout",
         type=_seconds,
-        help="seconds that a run may take (three times the base's and 45 more)",
-    )
-    sub.add_argument("argv", nargs=argparse.REMAINDER, help="-- SCRIPT ARGUMENTS")
-    sub.set_defaults(action=_compare)
-
-    sub = commands.add_parser(
-        "record",
-        parents=[background],
-        description="Record any command, such as a server. It needs a TTNN with the flight recorder.",
-        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
-    )
-    sub.add_argument("--note", default="", help="what you changed, and what you expect")
-    sub.add_argument(
-        "--level",
-        type=int,
-        choices=(1, 2),
-        default=1,
-        help="2 also times what data movement kernels wait for, and the marks in your kernels",
+        metavar="SECONDS",
+        help="limit of one run (default: three times the base and 45 more)",
     )
     sub.add_argument(
-        "--disk",
-        type=_nonnegative,
-        metavar="MB",
-        default=DISK_MB,
-        help="what it may use. At the limit the oldest op records go. 0 for no limit",
-    )
-    sub.add_argument(
-        "--buffer", type=_count, metavar="MB", default=BUFFER_MB, help="shared memory per process"
-    )
-    sub.add_argument(
-        "--attach",
+        "--tree",
         type=Path,
-        metavar="FOLDER",
-        help="collect from a process that already records or died: its TT_METAL_FLIGHT_RECORDER, or the folder of a flight whose collector died",
+        default=Path(),
+        metavar="DIR",
+        help="the checkout to change (default: this folder)",
     )
-    sub.add_argument("command", nargs=argparse.REMAINDER, help="-- COMMAND [ARGS...]")
-    sub.set_defaults(action=_record)
-
-    sub = commands.add_parser(
-        "log",
-        parents=[_output(LOG_ROWS)],
-        description="List the flights, the newest first, or print the state, exit code and last lines of a detached one.",
+    sub.add_argument("--chip", type=int, default=0, help="for two flights: the chip (default: 0)")
+    sub.add_argument(
+        "--by",
+        choices=("op", "label", "scope"),
+        default="op",
+        help="for two flights: what a row is (default: op)",
     )
-    sub.add_argument("flight", nargs="?", help="number or latest, to show its output")
-    sub.set_defaults(action=_log)
+    sub.add_argument("argv", nargs="*", metavar="-- SCRIPT ... | BASE NEW")
 
-    sub = commands.add_parser("query", parents=[output], description="Ask one flight with SQL.")
-    sub.add_argument("flight", help=FLIGHT_HELP + ", or history")
+    command(
+        "status",
+        _status,
+        "Show who has the card and who waits. The seconds count from the start, or from the submission of a waiting flight.\nA process with `no turn` was started without tt-pilot.",
+        output,
+    )
+    sub = command("ls", _ls, "List the flights, newest first.", output, rows)
+    sub.add_argument(
+        "--project", default="", metavar="NAME", help="only flights of this repository"
+    )
+    command(
+        "show",
+        _show,
+        "Show one flight, or else the latest: where it came from, what it found, and what is wrong with it.",
+        any_one,
+        output,
+    )
+    sub = command(
+        "logs",
+        _logs,
+        "Print what a flight printed, or else the latest one. A command that had a terminal has no copy.",
+        any_one,
+    )
+    sub.add_argument("-n", type=_count, default=0, metavar="LINES", help="only the last lines")
+    sub.add_argument("-f", "--follow", action="store_true", help="go on until it ends")
+    sub.add_argument("--trial", type=int, metavar="T", help="one run of a comparison")
+    command("wait", _wait, "Wait until a flight ends, and exit with its exit code.", one)
+    sub = command(
+        "stop",
+        _stop,
+        "Interrupt a flight so that it can close the card, or take it out of the queue. A second `stop` sends SIGTERM to the command.\nWithout a flight, close the warm card.",
+    )
+    sub.add_argument("flight", nargs="?", metavar="N", help="number or latest")
+    sub = command(
+        "note", _note, "Write down what you found. `ls`, `show` and the browser show it.", one
+    )
+    sub.add_argument("text", nargs="+", metavar="TEXT")
+    sub = command(
+        "add",
+        _add,
+        "Put your own measurements beside the records of a flight. The files stay where they are, and FILE.parquet, .jsonl or\n.csv becomes the table FILE. A folder can hold several tables, and parts of a table in numbered files or subfolders.",
+        one,
+    )
+    sub.add_argument("path", nargs="+", type=Path, metavar="FILE")
+    sub = command(
+        "query",
+        _query,
+        "Ask a flight with SQL. It remembers the question for the next reader.",
+        output,
+        rows,
+    )
+    sub.add_argument("flight", metavar="N", help="number, latest, the folder of a copy, or all")
     sub.add_argument(
         "query",
         nargs="?",
-        help="a view, a macro such as costs(per := 'label'), or SQL; - reads it from stdin, none lists the views, and help explains them",
+        metavar="SQL",
+        help="SQL, or just a table or a macro such as \"costs(per := 'label')\"; - reads it from stdin; none lists the questions",
     )
     sub.add_argument(
-        "--columns", action="store_true", help="print what each column of the query means instead"
+        "--columns", action="store_true", help="explain the columns of the query instead"
     )
-    sub.set_defaults(action=_query)
-
-    sub = commands.add_parser(
-        "serve", description="Browse flights on localhost. Ctrl+C stops the server."
-    )
-    sub.add_argument("flight", nargs="?", help="number or latest. Omit to list flights")
-    sub.add_argument(
-        "--from", dest="begin", type=float, metavar="S", help="start the timeline at this second"
-    )
-    sub.add_argument("--to", type=float, metavar="S", help="end the timeline at this second")
-    sub.set_defaults(action=_serve)
-
-    sub = commands.add_parser(
-        "diff", parents=[output], description="Compare the replays of two flights."
-    )
-    sub.add_argument("base", help="number of a flight, or several with commas")
-    sub.add_argument("new", help="number of a flight, or several with commas")
-    sub.add_argument("--chip", type=int, default=0, help="the chip (default: 0)")
-    sub.add_argument(
-        "--by", choices=("op", "label", "scope"), default="op", help="what a row is (default: op)"
-    )
-    sub.set_defaults(action=_diff)
-
-    sub = commands.add_parser(
-        "hang", description="Say where a program hangs, while its process still runs."
-    )
-    sub.add_argument("folder", type=Path, help="where the report goes")
-    sub.set_defaults(action=_hang)
-
-    sub = commands.add_parser(
-        "status",
-        parents=[output],
-        description="Show who has the card and who waits for it. The seconds count from the start, or from the submission of a waiting flight. A process with `no turn` was started without tt-pilot.",
-    )
-    sub.set_defaults(action=_status)
-
-    sub = commands.add_parser(
-        "wait",
-        description="Wait until a flight ends and exit with its exit code, at once if it ended already.",
-    )
-    sub.add_argument("flight", help="number or latest")
-    sub.set_defaults(action=_wait)
-
-    sub = commands.add_parser(
-        "stop",
-        description="Interrupt a flight so that it can close the card, or cancel one that still waits. Without a flight, close the idle warm worker.",
+    sub = command("serve", _serve, "Browse flights on localhost until Ctrl-C.")
+    sub.add_argument("flight", nargs="?", metavar="N", help="number or latest")
+    sub.add_argument("--port", type=int, default=9002)
+    sub = command(
+        "hang",
+        _hang,
+        "Say where the program on the card hangs, while its process still runs. Some checks halt cores, so use it only when you\nare ready to end the program.",
     )
     sub.add_argument(
-        "flight",
+        "folder",
         nargs="?",
-        help="number or latest. Omit to close the warm worker after its command",
+        type=Path,
+        help="where the report goes (default: the flight with the card)",
     )
-    sub.set_defaults(action=_stop)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     """Run one command."""
-    args = _parser().parse_args(argv)
-    if getattr(args, "detach", False) and not detach.detached():
-        return _submit(sys.argv[1:] if argv is None else argv)
-    if args.action == _query and args.flight == "history":
-        return _dispatch(args)
-    with journal.command(
-        sys.argv[1:] if argv is None else argv, getattr(args, "tree", None)
-    ) as info:
-        code = _dispatch(args)
-        info["exit_code"] = code
-        return code
-
-
-def _submit(argv: list[str]) -> int:
-    try:
-        number = detach.submit(argv)
-    except (LookupError, OSError, subprocess.CalledProcessError) as error:
-        print(f"tt-pilot: {error}", file=sys.stderr)
+    typed = sys.argv[1:] if argv is None else argv
+    if typed[:1] and (new := RENAMED.get(typed[0])):
+        print(f"tt-pilot: `{typed[0]}` is now `{new}`", file=sys.stderr)
         return 2
-    print(number)
-    client.say(f"use `tt-pilot log {number}`, `wait {number}` or `stop {number}`")
-    return 0
-
-
-def _dispatch(args: argparse.Namespace) -> int:
+    args = _parser().parse_args(typed or ["--help"])
+    args.typed = list(typed)
     try:
         return args.action(args)
     except BrokenPipeError:
         return 0
     except KeyboardInterrupt:
         return 128 + signal.SIGINT
-    except (LookupError, EditError, OSError, duckdb.Error, sqlite3.Error) as error:
-        journal.failure(error)
+    except (LookupError, OSError, duckdb.Error) as error:
         print(f"tt-pilot: {error}", file=sys.stderr)
-        detach.refused(error)
         return 2

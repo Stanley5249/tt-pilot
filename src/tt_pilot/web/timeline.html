@@ -58,7 +58,7 @@
     }
 
     async function open() {
-      const made = await (await answer(`${location.pathname}/timeline${location.search}`)).json();
+      const made = await (await answer(`/api${location.pathname}${location.search}`)).json();
       document.title = made.title;
       state.textContent = made.left_out
         ? "Opening an overview. Choose a shorter interval to see individual ops."

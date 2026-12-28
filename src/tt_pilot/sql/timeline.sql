@@ -14,7 +14,7 @@ rounds AS (
   SELECT chip, tile, direction, min(p.begin_ns) AS start_ns, max(p.end_ns) AS last_ns, max(p.begin_ns) - min(p.begin_ns) + max(p.end_ns) - min(p.end_ns) AS spread,
     if(count(rate) = any_value(places) AND spread < 0.5 * (last_ns - start_ns), sum(rate), NULL) AS value, max(p.clock_error_ns) + spread AS clock_error_ns
   FROM places p GROUP BY session, chip, tile, direction, round),
-used AS (SELECT if(a = (SELECT collector_pid FROM run), 'tt-pilot', 'process ' || a) AS owner, start_ns, b, c, d, lag(start_ns) OVER w AS before_ns, c - lag(c) OVER w AS cpu_ns FROM events WHERE name = 'process' WINDOW w AS (PARTITION BY a ORDER BY start_ns))
+used AS (SELECT if(a = (SELECT collector_pid FROM flight), 'tt-pilot', 'process ' || a) AS owner, start_ns, b, c, d, lag(start_ns) OVER w AS before_ns, c - lag(c) OVER w AS cpu_ns FROM events WHERE name = 'process' WINDOW w AS (PARTITION BY a ORDER BY start_ns))
 SELECT 'chip ' || chip || ' ' || if(tile = 'eth', 'ethernet', tile) || ' ' || direction AS counter, start_ns, last_ns AS end_ns, value, 'GB/s' AS unit, clock_error_ns::BIGINT AS clock_error_ns FROM rounds
 UNION ALL SELECT 'chip ' || chip || ' ' || unnest(['power', 'current', 'temperature', 'firmware clock']), before_ns, after_ns,
   unnest([power_w, current_a, asic_c, aiclk_mhz]::DOUBLE[]), unnest(['W', 'A', 'C', 'MHz']), NULL FROM firmware
@@ -47,7 +47,7 @@ SELECT chip, least(last_ns, first_ns) AS start_ns, first_ns AS end_ns, if(last_e
   'op records skipped' AS reason FROM pairs WHERE last_ns IS NOT NULL
 UNION ALL SELECT chip, c.time_ns, first_ns, first_error, 'first op records missing' FROM pairs p JOIN chips c USING (session, chip) SEMI JOIN late USING (session, chip) WHERE last_ns IS NULL
 UNION ALL SELECT chip, coalesce(unreadable_since_ns, opened_ns), ended_ns, 0, 'chip stopped answering'
-  FROM coverage JOIN (SELECT chip, max(time_ns) AS opened_ns FROM chips GROUP BY chip) USING (chip), run WHERE error IS NOT NULL
+  FROM coverage JOIN (SELECT chip, max(time_ns) AS opened_ns FROM chips GROUP BY chip) USING (chip), flight WHERE error IS NOT NULL
 UNION ALL SELECT regexp_extract(counter, '\d+')::UTINYINT, start_ns, end_ns, clock_error_ns, 'no rate of ' || regexp_replace(counter, '^chip \d+ ', '') FROM counters WHERE unit = 'GB/s' AND value IS NULL;
 COMMENT ON VIEW unread IS
 'When may a chip have worked although nothing here shows it?
@@ -94,7 +94,7 @@ periods AS (
     median(ms) OVER (PARTITION BY session, chip, trace) AS usual_ms, start_ns, start_ns + period_ns AS end_ns,
     session, chip, replay, next_replay, next_trace, ns AS execution_ns, wait_for_host_ns, next_queued_ns
   FROM steady_replays WHERE period_ns IS NOT NULL AND trace IS NOT NULL AND NOT EXISTS (FROM request_waits))
-SELECT what, track, round((start_ns - (SELECT started_ns FROM run)) / 1e9, 3) AS at_s, round(ms, 1) AS ms, round(usual_ms, 1) AS usual_ms,
+SELECT what, track, round((start_ns - (SELECT started_ns FROM flight)) / 1e9, 3) AS at_s, round(ms, 1) AS ms, round(usual_ms, 1) AS usual_ms,
   chip, replay, next_replay, execution_ns, wait_for_host_ns, next_queued_ns, next_trace, session, start_ns, end_ns
 FROM (FROM waits UNION ALL BY NAME FROM periods)
 QUALIFY row_number() OVER (PARTITION BY what, session, chip ORDER BY ms DESC, start_ns, track) = 1
@@ -315,11 +315,11 @@ drawn AS (
     if(link = '', from_ns, started_ns), to_ns - if(link = '', from_ns, started_ns), NULL, NULL,
     if(overview, {command: line, note: note, overview: 'The ops are left out. Click a slice of engine steps or replays and its link open_this_part to see them.'}::JSON,
       {command: line, note: note}::JSON)
-    FROM (SELECT started_ns, note, concat_ws(' ', kind, array_to_string(command, ' ')) AS line,
-      coalesce(nullif(trim(note), ''), line) AS label FROM run) JOIN groups ON owner = 'flight'
+    FROM (SELECT started_ns, note, array_to_string(command, ' ') AS line,
+      coalesce(nullif(trim(note), ''), line) AS label FROM flight) JOIN groups ON owner = 'flight'
   UNION ALL SELECT 'slice', id, name, start_ns, end_ns - start_ns, NULL, NULL, if(overview AND link <> '' AND track IN ('engine steps', 'replays'),
       json_merge_patch(detail, json_object('open_this_part', format('{}?from={:.4f}&to={:.4f}', link, greatest(0, (start_ns - started_ns) / 1e9 - 0.005), (end_ns - started_ns) / 1e9 + 0.005))), detail)
-    FROM shown JOIN tracks USING (owner, track), run
+    FROM shown JOIN tracks USING (owner, track), flight
   UNION ALL SELECT 'slice', id, replace(label, 'generic:', ''), start_ns, end_ns - start_ns, NULL, NULL,
     -- Level 1 has no times of kernels, and millions of empty fields would double the size.
     if(brisc IS NULL, activity::JSON, struct_concat(activity, struct_pack(brisc, brisc_buffer, brisc_semaphore, ncrisc, ncrisc_buffer,
@@ -327,4 +327,4 @@ drawn AS (
   UNION ALL SELECT 'value', id, name, start_ns, NULL, value, NULL, NULL FROM values v JOIN tracks t ON t.owner = v.owner AND t.track = v.name AND t.unit = v.unit
   UNION ALL SELECT 'arrow', id, kind, start_ns, NULL, NULL, arrow, NULL FROM joined
   UNION ALL SELECT 'arrow', to_id, kind, end_ns, NULL, NULL, arrow, NULL FROM joined)
-SELECT d.kind, track, name, at_ns - started_ns AS at_ns, dur_ns, value, arrow, args FROM drawn d, run;
+SELECT d.kind, track, name, at_ns - started_ns AS at_ns, dur_ns, value, arrow, args FROM drawn d, flight;

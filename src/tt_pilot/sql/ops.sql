@@ -10,7 +10,7 @@ CREATE TABLE clock AS
 WITH readings AS (
   SELECT DISTINCT ON (session, chip, cycles) session, chip, cycles::BIGINT AS cycle, ((before_ns + after_ns) // 2)::BIGINT AS ns,
     (after_ns - before_ns)::BIGINT AS latency
-  FROM read_parquet('$RUN/clocks/*.parquet') JOIN chips USING (pid, opening, chip)),
+  FROM $STREAM(clocks) JOIN chips USING (pid, opening, chip)),
 good AS (FROM readings QUALIFY latency <= 2 * median(latency) OVER (PARTITION BY session, chip)),
 lines AS (
   SELECT session, chip, cycle, ns, greatest(latency, lead(latency) OVER w) / 2 AS read_ns, lead(ns) OVER w - ns AS length,
@@ -95,7 +95,7 @@ WITH placed AS (
     host_time(f."end", l) AS end_ns, if(c.opens_trace, r.begin::BIGINT, NULL) AS arrived
   FROM folded f JOIN chips h USING (pid, opening, chip)
   LEFT JOIN calls c ON c.pid = f.pid AND c.call = f.call
-  LEFT JOIN read_parquet('$RUN/replays/*.parquet') r ON r.pid = f.pid AND r.opening = f.opening AND r.chip = f.chip AND r.replay = f.replay
+  LEFT JOIN $STREAM(replays) r ON r.pid = f.pid AND r.opening = f.opening AND r.chip = f.chip AND r.replay = f.replay
   ASOF LEFT JOIN clock k ON k.session = h.session AND k.chip = f.chip AND k.cycle <= f.start
   ASOF LEFT JOIN clock l ON l.session = h.session AND l.chip = f.chip AND l.cycle <= f."end"),
 marked AS (
@@ -143,7 +143,7 @@ seen AS (
     host_time(r.begin::BIGINT, k) AS start_ns,
     CASE WHEN r.begin <= k.last_cycle AND r."end" <= l.last_cycle THEN greatest(k.clock_error_ns, l.clock_error_ns) END AS clock_error_ns,
     host_time(r."end"::BIGINT, l) AS last_ns
-  FROM read_parquet('$RUN/replays/*.parquet') r JOIN chips h USING (pid, opening, chip)
+  FROM $STREAM(replays) r JOIN chips h USING (pid, opening, chip)
   LEFT JOIN sent t ON t.pid = r.pid AND t.opening = r.opening AND t.replay = r.replay
   ASOF LEFT JOIN clock k ON k.session = h.session AND k.chip = r.chip AND k.cycle <= r.begin
   ASOF LEFT JOIN clock l ON l.session = h.session AND l.chip = r.chip AND l.cycle <= r."end"

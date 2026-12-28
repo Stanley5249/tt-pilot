@@ -46,7 +46,7 @@ made AS (
   SELECT pid, request, sum(prefilled) AS prefilled, sum(made) FILTER (ready_ns IS NOT NULL) AS output,
     min(ready_ns) AS first, max(ready_ns) AS last, median(wait / made) AS token, max(wait) AS worst,
     sum(greatest(0, wait - usual)) FILTER (prefill_beside > 0) AS stalled FROM paced GROUP BY ALL)
-SELECT request, round((arrived_ns - (SELECT started_ns FROM run)) / 1e9, 2) AS at_s, prompt, cached, prefilled, coalesce(output, 0) AS output,
+SELECT request, round((arrived_ns - (SELECT started_ns FROM flight)) / 1e9, 2) AS at_s, prompt, cached, prefilled, coalesce(output, 0) AS output,
   round((scheduled_ns - arrived_ns) / 1e6, 1) AS queue_ms, round((first - scheduled_ns) / 1e6, 1) AS prefill_ms, round((first - arrived_ns) / 1e6, 1) AS ttft_ms,
   round((last - first) / 1e6, 1) AS decode_ms, round(token / 1e6, 2) AS token_ms, round(worst / 1e6, 1) AS worst_token_ms,
   round(coalesce(stalled, 0) / 1e6, 1) AS stalled_by_prefill_ms, round(1e9 * output / (last - arrived_ns), 1) AS tokens_per_s, preempted, released IS NOT NULL AS finished,

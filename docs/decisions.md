@@ -6,7 +6,7 @@ Unless linked separately, measurements come from Gemma 4 and Inkling 2 Mini on a
 
 Pinning tt-pilot in each project required lockfile updates across projects that shared one worker and flight store. A separate installation lets each workload keep its own TTNN build. The tradeoff is that projects share a tool version. Host tests alone cannot check the worker's private TTNN bindings.
 
-Keeping the mesh and weights saved 40% of task time in our trials. A worker must restart if it cannot isolate the next run. Servers start too rarely to justify the same hooks, which broke across vLLM changes. Use `record` for them.
+Keeping the mesh and weights saved 40% of task time in our trials. A worker must restart if it cannot isolate the next run. Servers start too rarely to justify the same hooks, which broke across vLLM changes. They run as other commands.
 
 ## Queue commands without a service
 
@@ -28,31 +28,19 @@ Keep every sample. If five of 100 steps each take an extra 50 ms, trimming the s
 
 Keep a heuristic off until requested or show its label beside the measurements. Let the reader change thresholds and see which applied. A label must never replace a measurement.
 
-An old margin assumed the same variation for every workload. With unchanged Gemma 4 code, `ff_compute` moved by 0.9 us against a margin of 12.9 us. Show the run range and reserve the margin for adaptive stopping.
+### Leave the verdict to the reader
+
+`compare` once chose how often to repeat a variant from an assumed noise, trimmed steps on request, and printed `margin_ms` and `faster_than_noise`. We removed all of it. An old margin assumed the same variation for every workload: with unchanged Gemma 4 code, `ff_compute` moved by 0.9 us against a margin of 12.9 us. In simulations with 1% spread between runs, the last rule still gave a wrong verdict in 8% of the cases, because it looked after every round. Now the result has the change beside the fastest and the slowest run of the base, and `--rounds` says how often to run.
 
 ## Compare server runs by their spread
 
-An option that paired two recordings replay by replay did the work of `compare` by hand, so we removed it. `diff` stays for servers, where no two runs take the same steps. It had a t test and a column that called a change real. Two starts of the same server often differ by more than that test allowed, so it now lists differences and the spread of each side.
-
-## How host noise affects adaptive stopping
-
-The margin decides whether a variant runs again. It once used the factor 2.6 for every spread. That is right for a spread that we know and too small for one that three runs estimate. We simulated equal code with a limit of 0.3%:
-
-| Spread between runs | Wrong before | Wrong now | Rounds before | Rounds now |
-| ------------------- | ------------ | --------- | ------------- | ---------- |
-| 0.06%               | 0%           | 0%        | 2.1           | 2.1        |
-| 0.1%                | 0%           | 0%        | 2.8           | 2.8        |
-| 1%                  | 20%          | 8%        | 3.4           | 3.8        |
-
-The warm worker usually stays below 0.1%. From twice the usual variance on, the factor now comes from Student's t. We also tried to refuse every verdict when the runs of the base differ by more than `--least`. That rule called a clear loss of 2% `unclear` in half of the cases at a spread of 0.3%.
-
-At 1% spread the revised rule still gave a wrong verdict in 8% of the simulations. Checking the result after each round gave the rule up to four chances to mistake noise for a change.
+An option that paired two recordings replay by replay did the work of `compare` by hand, so we removed it. Comparing two flights stays for servers, where no two runs take the same steps. It had a t test and a column that called a change real. Two starts of the same server often differ by more than that test allowed, so it now lists differences and the spread of each side.
 
 ## Keep collector threads off the benchmark core
 
 `compare` once called a change of 0.095 ms in Gemma 4 `slower` by 0.457 ms after one run. The recorder's threads and the collector had woken up on the core that runs the steps, and each time they took 1 to 3 ms from a step. Of 121 runs, 18 had such stretches. With the threads kept apart, none of 121 had one, and the same change measured 0.095 +/- 0.002 ms.
 
-We replayed the rule of `compare` on the disturbed runs before we changed it. Two runs for every variant cut the wrong `slower` verdicts for equal code from 3% to 0.5%, but doubled the cost of every clear change. The median of the steps was never fooled, but called a real loss of 3 ms in every tenth step `same`. Adding the gap between mean and median to the margin of a single run gave 0.1%, and costs a quiet run nothing.
+The median of the steps was never fooled, but it hides a real loss of 3 ms in every tenth step. So `changes` has both `change_ms` and `median_change_ms`.
 
 ## Record commands when TTNN supports it
 
@@ -162,17 +150,17 @@ We combined core records into ops in DuckDB and Polars on a server recording wit
 
 DuckDB lets readers query the same SQL views that the tool uses. Polars SQL accepted 8 of our 15 views as they are, so the other views would need a second language next to the SQL.
 
-We gave up predictable plans. DuckDB once guessed that a join had no rows, compared every pair, and needed four minutes. [The connection settings](../src/tt_pilot/evidence.py) disable nested loops for ASOF joins. The recording is plain Parquet, so any engine can read it today and the choice can change without new captures.
+We gave up predictable plans. DuckDB once guessed that a join had no rows, compared every pair, and needed four minutes. [The connection settings](../src/tt_pilot/database.py) disable nested loops for ASOF joins. The recording is plain Parquet, so any engine can read it today and the choice can change without new captures.
 
 ## Check waits before naming a bottleneck
 
 The first rule called a `gelu` limited by unpacking, because the unpacker was busy for 98% of the time. The unpacker counts as busy while it waits for the math engine to free registers. The rule now trusts the FPU and SFPU counters first. Check any change to the rule against ops with a known limit.
 
-## Answer questions about one flight in SQL
+## Answer questions in SQL
 
 Five older commands took 850 lines of Python over the same tables. Asking for another column still required SQL. Use a filter or a group first, then a view or macro if the question needs one. A review of about 1,170 commands found eight views whose answers readers could get with a filter or group. Keep helpers out of `help`.
 
-Keep `compare` and `diff` for comparisons across runs. Only `serve` starts a listener, so listing flights with `log` leaves no background process.
+The browser and the command line now call the same function with the same SQL. The browser takes a single SELECT that can read only flights, because other pages can send requests to a local port.
 
 ## Name a table after its rows
 
@@ -190,12 +178,28 @@ We gave a small model only the names in the schema and asked what one row was. I
 
 One Uvicorn process serves the local pages. Starlette runs synchronous handlers in its thread pool so DuckDB queries and trace exports leave the event loop free. Keep one process because the export lock lives in Python and one export can use 5 GB.
 
-The [flight page](perfetto.md) uses SQL to build the trace and a local page to open it in a frame. Direct file links failed behind a forwarded port. The page passes the trace to Perfetto and starts queries over the visible data.
-
-The browser offers named queries from DuckDB. Custom SQL stays in the CLI because it can read and write local files.
+SQL builds the trace, and a [local page](perfetto.md) opens it in a frame. Direct file links failed behind a forwarded port. The page passes the trace to Perfetto and starts queries over the visible data.
 
 JSON traces added process numbers to every chip name. [Perfetto's format](../src/tt_pilot/sql/protobuf.sql) preserves names, units and track order, but leaves the process minimap empty. Each million core slices took about 1 GB in the browser, so long recordings open as an overview.
 
-## Separate flights in a warm worker
+## Let the flight collect its own records
 
-A recording shared across commands required a time filter on every query. Handing files to one flight at a time cost about 0.7 s per command. Counters can span flights, so SQL subtracts the first value. Find long waits when building the cache because a background scan would disturb the next benchmark.
+One collector process used to follow the warm worker for its whole life, and handed the files over whenever a flight ended. That took about 0.7 s per command, a protocol between three processes, and a folder for records that belonged to nobody. Now each flight has a collector thread that starts at the next row of each stream. If the tt-pilot of a flight is killed, the command goes on and its records wait in shared memory. The next question to the flight collects them. A flight on the warm card loses them, because the worker goes on with other flights.
+
+Counters can span flights, so SQL subtracts the first value.
+
+## Keep the investigation in the flight
+
+A wrapped DuckDB connection used to save every statement, parameter and result of every process in one SQLite file, which grew without a limit and outlived the flights. The rows of a past answer only make sense beside the flight that they describe. So a flight keeps the questions that somebody typed, with the first 100 rows of each answer.
+
+## Take tables from any project
+
+Projects measure what we cannot know, such as the loss or the games of a round. A schema for them would need a change here for each project. A file in `tables/` becomes a table under its own name, DuckDB reads its columns, and equal column names relate it to ours. Nothing is copied or converted, so the original values and types stay.
+
+## Write the browser without a build step
+
+The Svelte app had 1,900 lines of source, a bundle in the repository, and tools of its own for types, styles and layout. The page now has one script that the browser loads as it is. It has no feature that needs a framework: a list, a table, a plot and a panel.
+
+## Open a flight with its answer
+
+The browser first opened with an SQL box and the names of thirty tables. That showed how tt-pilot stores a flight, and a reader could not find the result in it. Now the first page is a summary with a few numbers and one chart, and the tables are a view of their own, listed by the questions that they answer. The summary comes from [one function](../src/tt_pilot/database.py), which `show` prints too, and its first numbers are the view [`facts`](../src/tt_pilot/sql/summary.sql).
