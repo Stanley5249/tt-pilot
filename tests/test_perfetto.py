@@ -389,7 +389,8 @@ def test_serves_flights_and_nothing_else(served: Connection) -> None:
     tables = {table["name"]: table for table in get("/api/1/tables")}
     assert tables["requests"]["source"] == "serving"
     assert not tables["requests"]["empty"]
-    assert {row["kind"] for row in get("/api/1,2/compare")} == {"trace", "op"}
+    assert {row["kind"] for row in get("/api/1,1/compare")} == {"trace", "op"}
+    assert get("/api/1,2/compare") == []  # flight 2 recorded nothing
 
     assert client.put("/api/1/note", content="slow reads").json()["note"] == "slow reads"
     another_site = {"sec-fetch-site": "cross-site"}

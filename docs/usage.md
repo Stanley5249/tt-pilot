@@ -39,7 +39,7 @@ tt-pilot note 184 "reads wait for DRAM bank 3"
 tt-pilot serve                      # all of it in a browser, until Ctrl-C
 ```
 
-If the checkout differed from its commit, the flight keeps the difference of the tracked files as `source_diff`.
+`note` adds to what others wrote, and an empty text clears it. If the checkout differed from its commit, the flight keeps the difference of the tracked files as `source_diff`.
 
 In the browser, a row with a time has a link to that time in Perfetto. Tables shows the columns with their meanings and runs SQL. The address holds the query, the chart and the selected row, so you can send it or go back to it.
 
@@ -80,6 +80,7 @@ A command writes files into `$TT_PILOT_FLIGHT/tables`. You can also copy or link
 - `training.sql` is one SELECT and becomes the table `training`. It can join your tables with ours.
 - With a column `start_ns` in nanoseconds of the monotonic clock, such as from `time.monotonic_ns()`, the rows are in Perfetto too. With `end_ns` a row is a slice, `track` is its line and `name` its text. Without `end_ns`, every column of numbers is a counter.
 - A name that tt-pilot uses itself gets the prefix `workload_`.
+- tt-pilot adds the column `flight`, so leave it out of your files.
 
 This `training.sql` relates the updates of a training run to the work of the chips:
 

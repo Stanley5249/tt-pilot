@@ -443,7 +443,8 @@ def test_a_question_keeps_a_note_that_came_meanwhile() -> None:
     read_before = Flight.find("1")
     assert main(["note", "1", "slow", "reads"]) == 0
     open_flights([read_before]).close()
-    assert Flight.find("1").note == "slow reads"
+    assert main(["note", "1", "bank 3"]) == 0
+    assert Flight.find("1").note == "slow reads; bank 3"
 
 
 def test_an_unreadable_flight_does_not_block_the_others(capsys: pytest.CaptureFixture[str]) -> None:

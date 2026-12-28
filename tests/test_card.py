@@ -2,11 +2,13 @@
 
 import multiprocessing
 import os
+import pty
 import pwd
 import shutil
 import signal
 import subprocess
 import sys
+import termios
 import time
 from collections.abc import Callable, Iterator
 from multiprocessing.process import BaseProcess
@@ -393,3 +395,21 @@ def test_nobody_knows_how_long_a_lost_flight_ran(capsys: pytest.CaptureFixture[s
     flight.save()
     assert main(["show"]) == 0
     assert capsys.readouterr().out.startswith("flight     1\nstate      lost\n")
+
+
+def test_a_command_on_a_terminal_keeps_the_terminal_and_a_copy():
+    code = "import os; print(os.isatty(1), os.get_terminal_size().columns); print('last')"
+    flight = Flight.create(["test"], record="off")
+    ours, theirs = pty.openpty()
+    termios.tcsetwinsize(theirs, (30, 77))
+    before = [os.dup(1), os.dup(2)]
+    for number in (1, 2):
+        os.dup2(theirs, number)
+    try:
+        with card.output(flight) as (out, err):
+            subprocess.run([sys.executable, "-c", code], stdout=out, stderr=err, check=True)
+    finally:
+        for number, old in enumerate(before, start=1):
+            os.dup2(old, number)
+    assert flight.output.read_text() == "True 77\nlast\n"
+    assert os.read(ours, 1 << 16) == b"True 77\r\nlast\r\n"

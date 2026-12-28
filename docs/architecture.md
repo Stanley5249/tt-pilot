@@ -44,7 +44,7 @@ database.open_flights  one flight, several or all of them as SQL tables
 | --- | --- |
 | `flight.json` | command, checkout, environment, times, exit code, note |
 | `source.diff` | how tracked files differed from the commit |
-| `output.log` | what the command printed, unless it had a terminal |
+| `output.log` | what the command printed |
 | `tables/` | measurements of the command, one SQL table per file name |
 | `history.jsonl` | questions and commands about this flight, with their answers |
 | `records/`, `replays/` | ops on cores, and executions of traces on chips |

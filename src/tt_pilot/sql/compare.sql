@@ -27,4 +27,6 @@ paired AS (
     CASE WHEN len(b.outputs) > 1 THEN 'base varies' WHEN b.outputs = n.outputs THEN 'same' WHEN b.outputs <> n.outputs THEN 'different' END AS output
   FROM means n JOIN means b USING (rank, name) WHERE b.place = 0 AND n.place > 0)
 SELECT variant, ['report', 'trace', 'op'][rank] AS kind, name, base_us, new_us, change_us, 100 * change_us / nullif(base_us, 0) AS change_pct, spread_us, output
-FROM paired ORDER BY place, rank, abs(change_us) DESC NULLS LAST, name
+-- Without a recording on either side there is no trace to compare.
+FROM paired QUALIFY rank = 1 OR least(count(base_us) OVER (PARTITION BY place, rank), count(new_us) OVER (PARTITION BY place, rank)) > 0
+ORDER BY place, rank, abs(change_us) DESC NULLS LAST, name

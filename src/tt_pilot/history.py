@@ -69,7 +69,7 @@ def attach(db: duckdb.DuckDBPyConnection, flights: list[Flight], *, everything: 
         source = f"read_ndjson({paths!r}, filename = true, columns = {FIELDS}, maximum_object_size = {longest})"
     numbers = [flight.number for flight in flights]
     db.execute(f"""CREATE TEMP VIEW history AS
-SELECT coalesce(try_cast(regexp_extract(filename, '/flights/(\\d+)/[^/]*$', 1) AS INTEGER), if(len(flights) = 1, flights[1], NULL)) AS flight,
+SELECT * REPLACE (if(flight IS NOT NULL AND len(coalesce(flights, [])) = 0, [flight], flights) AS flights) FROM (SELECT coalesce(try_cast(regexp_extract(filename, '/flights/(\\d+)/[^/]*$', 1) AS INTEGER), if(len(flights) = 1, flights[1], NULL)) AS flight,
   make_timestamp(asked_realtime_ns // 1000 + {time.localtime().tm_gmtoff * 10**6}) AS asked, coalesce(command, 'query') AS command,
-  coalesce(agent, "by") AS agent, * EXCLUDE (filename, command, agent, "by") FROM {source}
-{"" if everything else f"WHERE filename NOT LIKE '{shared}' OR list_has_any(flights, {numbers!r}::INTEGER[])"}""")
+  coalesce(agent, "by") AS agent, * EXCLUDE (filename, command, agent, "by") FROM {source})
+{"" if everything else f"WHERE list_has_any(list_prepend(flight, flights), {numbers!r}::INTEGER[])"}""")

@@ -188,6 +188,8 @@ def _compare(args: argparse.Namespace) -> int:
         found = compare.compare({compare.BASE: base, args.argv[1]: new}, args.by)
         rows = _rows(found)
         _table(rows if args.json or not args.n else rows[: args.n], args)
+        if silent := [str(f.number) for f in (*base, *new) if not f.recorded]:
+            say(f"no recording of the chips in {', '.join(silent)}")
         return 0
     if not (argv := warm.script(args.argv)):
         raise LookupError("give a script after `--`, such as `-- bench.py` or `-- python -m bench`")
@@ -252,9 +254,9 @@ def _show(args: argparse.Namespace) -> int:
     # Flights before 0.4 kept no difference.
     kept = (flight.path / "source.diff").exists()
     edits = f"with edits{', see source_diff in the table flights' if kept else ''}"
-    row["branch"] = f"{flight.branch} {flight.commit} {edits if flight.dirty else ''}".strip()
+    row["commit"] = f"{flight.commit} {edits if flight.dirty else ''}".strip()
     row["worker"] = ", ".join(f"{k} {v}" for k, v in flight.worker.items() if v not in (None, []))
-    left_out = {"flight", "commit", "dirty", "session", "started_ns", "ended_ns", "project"}
+    left_out = {"flight", "dirty", "session", "started_ns", "ended_ns", "project"}
     inside = [str(f.number) for f in reversed(Flight.all()) if f.parent == flight.number]
     row |= {"flights": ", ".join(inside), "tables": ", ".join(tables)}
     for name, value in ({"flight": flight.number} | row).items():
@@ -311,7 +313,7 @@ def _logs(args: argparse.Namespace) -> int:
         # Before 0.4, a comparison kept the output of its runs in a folder.
         old = "" if not (runs := flight.path / "trials").is_dir() else f". Its runs are in {runs}"
         raise LookupError(
-            f"flight {flight.number} has no output: it printed to a terminal, or nothing yet{old}"
+            f"flight {flight.number} has no output. Before 0.4, a command on a terminal left none{old}"
         )
     with flight.output.open(errors="replace") as lines:
         sys.stdout.writelines(deque(lines, args.n) if args.n else lines)
@@ -352,7 +354,9 @@ def _note(args: argparse.Namespace) -> int:
     flight = Flight.find(args.flight)
     if flight.active:
         raise LookupError(f"flight {flight.number} is {flight.state}. Write the note when it ended")
-    flight.revise(note=" ".join(args.text))
+    text = " ".join(args.text)
+    flight.revise(note="; ".join(x for x in (flight.note, text) if x) if text else "")
+    print(flight.note)
     return 0
 
 
@@ -376,6 +380,7 @@ def _query(args: argparse.Namespace) -> int:
 
 
 def _tables(args: argparse.Namespace) -> int:
+    flights = Flight.select(args.flight)
     found = database.tables(args.flight)
     if args.name:
         chosen = [table for table in found if table["name"] == args.name]
@@ -396,8 +401,12 @@ def _tables(args: argparse.Namespace) -> int:
         print(json.dumps(found))
         return 0
     for table in found:
-        about = table["about"].splitlines() or [""]
-        print(f"{table['name']:<14} {'(empty) ' if table['empty'] else ''}{about[0]}")
+        if not table["empty"]:
+            print(f"{table['name']:<14} {(table['about'].splitlines() or [''])[0]}")
+    if empty := [table["name"] for table in found if table["empty"]]:
+        print(f"\nempty: {', '.join(empty)}")
+    if len(flights) == 1 and not flights[0].recorded:
+        print(f"Flight {flights[0].number} has no recording of the chips.")
     return 0
 
 
@@ -631,9 +640,7 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915 - a list of options
     add = command("show", _show, "Show one flight.")
     flight(add)
     add("--json", action="store_true", help="print JSON")
-    add = command(
-        "logs", _logs, "Print what a flight printed. A command that had a terminal has no copy."
-    )
+    add = command("logs", _logs, "Print what a flight printed.")
     flight(add)
     add("-n", type=_count, default=0, metavar="LINES", help="only the last lines")
     add("-f", "--follow", action="store_true", help="go on until it ends")
@@ -645,7 +652,11 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915 - a list of options
     command("stop", _stop, about)("flight", nargs="?", metavar="N", help="number or latest")
     command("reset", _reset, "Reset the card when its turn comes, and check that all chips answer.")
     commands.choices["reset"].set_defaults(argv=[], note="", detach=False, disk_mb=0)
-    add = command("note", _note, "Write down what you found. `ls`, `show` and the browser show it.")
+    add = command(
+        "note",
+        _note,
+        "Add what you found to the note of a flight. `ls`, `show` and the browser show it. An empty TEXT clears the note.",
+    )
     flight(add, optional=False)
     add("text", nargs="+", metavar="TEXT")
     add = command("query", _query, QUERY)

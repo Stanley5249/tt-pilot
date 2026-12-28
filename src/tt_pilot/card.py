@@ -8,10 +8,12 @@ tt-pilot cannot give the card away while the command still has it open.
 import contextlib
 import fcntl
 import os
+import pty
 import signal
 import stat as modes
 import subprocess
 import sys
+import termios
 import threading
 import time
 from collections.abc import Callable, Generator
@@ -405,36 +407,46 @@ def command(
         return LATE if late else code
 
 
+def _terminal() -> tuple[int, int]:
+    """Make a terminal that looks like ours, because many programs print less to a pipe."""
+    ours, theirs = pty.openpty()
+    mode = termios.tcgetattr(theirs)
+    mode[1] &= ~termios.OPOST  # the real terminal ends the lines
+    termios.tcsetattr(theirs, termios.TCSANOW, mode)
+    termios.tcsetwinsize(theirs, termios.tcgetwinsize(1))
+    return ours, theirs
+
+
 @contextlib.contextmanager
 def output(flight: Flight) -> Generator[tuple[int, int]]:
-    """Return where a command prints, so that `tt-pilot logs` shows it later as well.
-
-    A command on a terminal keeps the terminal, because many print less to a pipe. Then nothing is kept.
-    """
-    if os.isatty(1) or (
-        flight.output.exists() and os.path.samestat(os.fstat(1), flight.output.stat())
-    ):
-        yield 1, 2
+    """Return where a command prints, so that we show it and `tt-pilot logs` does so later."""
+    if flight.output.exists() and os.path.samestat(os.fstat(1), flight.output.stat()):
+        yield 1, 2  # a detached flight
         return
     log = os.open(flight.output, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
 
     def copy(source: int, target: int) -> None:
-        while data := os.read(source, 1 << 16):
-            os.write(log, data)
-            with contextlib.suppress(OSError):  # our reader may be gone, as after `| head`
-                os.write(target, data)
+        with contextlib.suppress(OSError):  # a terminal ends with an error
+            while data := os.read(source, 1 << 16):
+                os.write(log, data)
+                with contextlib.suppress(OSError):  # our reader may be gone, as after `| head`
+                    while data:
+                        data = data[os.write(target, data) :]
 
-    pipes = [os.pipe(), os.pipe()]
+    ends = {target: _terminal() if os.isatty(target) else os.pipe() for target in (1, 2)}
+    if os.isatty(1) and os.isatty(2):  # one terminal keeps the order of what the command prints
+        for end in ends.pop(2):
+            os.close(end)
     copies = [
         threading.Thread(target=copy, args=(source, target), daemon=True)
-        for (source, _), target in zip(pipes, (1, 2), strict=True)
+        for target, (source, _) in ends.items()
     ]
     for thread in copies:
         thread.start()
     try:
-        yield pipes[0][1], pipes[1][1]
+        yield ends[1][1], ends.get(2, ends[1])[1]
     finally:
-        for _, end in pipes:
+        for _, end in ends.values():
             os.close(end)
         for thread in copies:
             thread.join(1)  # a daemon that the command left may keep its end open
