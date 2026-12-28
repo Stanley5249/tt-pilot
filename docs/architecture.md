@@ -40,6 +40,16 @@ The worker imports the `tt_pilot` package from tt-pilot's environment and nothin
 
 [hang.py](../src/tt_pilot/hang.py) uses only the standard library. It finds the matching tt-triage through the memory map of the process holding the card, even when a launcher started the server. Run tt-triage in isolation because it requires the package versions bundled in its own requirements file.
 
+## Who has the card?
+
+[turn.py](../src/tt_pilot/turn.py) queues flights with file locks, so no service has to run. Each waiting flight locks a ticket named after its number. The lowest live ticket takes the lock of the card.
+
+- The kernel frees the locks of a process that dies. A killed waiter cannot block the queue.
+- A command inherits the lock of the card. If only tt-pilot is killed, the command keeps its turn.
+- tt-pilot unlocks the card when the command ends, even if a daemon from the command still has the file open.
+- The warm worker never holds the lock. A flight with another command closes the idle worker first.
+- `TT_PILOT_HELD` names the flight that a process belongs to. A tt-pilot inside that flight takes no second turn.
+
 ## What survives between commands?
 
 The worker runs one Python command at a time. Each command gets its own arguments, environment and working directory. The worker imports project modules again on the next command. Saving a file has no effect on a command already running.
@@ -53,7 +63,7 @@ The worker runs one Python command at a time. Each command gets its own argument
 
 [client.run](../src/tt_pilot/client.py) must add recorder variables for each command after choosing the worker. TT-Metal reads the command's environment when it opens the mesh.
 
-The worker intercepts TTNN calls, including private bindings. When updating TTNN, check that the workload still goes through those calls. A script that opens a device another way may need `run --fresh`.
+The worker intercepts TTNN calls, including private bindings. When updating TTNN, check that the workload still goes through those calls. A script that opens a device another way may need `run python SCRIPT`.
 
 Programs and traces contain addresses that depend on earlier allocations. The worker releases them between commands and checks for unexpected allocations. If cleanup fails, the next command gets a new process. A command that changes cached weights fails because its results could affect later runs.
 

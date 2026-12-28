@@ -74,7 +74,7 @@ def _open(recording: Recording) -> duckdb.DuckDBPyConnection:
     """Open the database while the caller owns the flight directory lock."""
     name = f"flight {recording.path.name}"
     if not (recording.path / "records").is_dir():
-        if recording.kind != "record" and recording.status == "running":
+        if recording.kind != "record" and recording.status in {"waiting", "running"}:
             raise LookupError(f"{name} still runs, and its records come at the end")
         raise LookupError(
             f"{name} holds no device records: the command never opened a chip, or its TTNN has no flight recorder"

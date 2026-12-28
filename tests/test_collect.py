@@ -145,12 +145,13 @@ log.parent.mkdir()
 def stop(*_):
     log.write_text('{"name":"clean.exit","start_ns":1}\\n')
     sys.exit(3)
-signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGINT, stop)
 print("ready", flush=True)
 time.sleep(30)
 """
 
 
+@pytest.mark.usefixtures("no_card")
 def test_a_signal_reaches_the_workload_and_its_last_events_survive() -> None:
     command = [
         sys.executable,
@@ -513,14 +514,15 @@ def test_failed_launch_finishes_without_spool():
 
 
 @pytest.mark.parametrize("code", [0, 7])
-def test_fresh_run_has_a_flight_without_a_worker(code: int, tmp_path: Path):
+def test_command_has_a_flight_without_a_worker(code: int, tmp_path: Path):
     assert (
-        main(["run", "--fresh", "--tree", str(tmp_path), "-c", f"raise SystemExit({code})"]) == code
+        main(["run", "--tree", str(tmp_path), sys.executable, "-c", f"raise SystemExit({code})"])
+        == code
     )
     flight = Recording.find()
     assert flight.exit_code == code
     assert flight.level == 0
-    assert flight.command[:3] == ["--tree", str(tmp_path), "--fresh"]
+    assert flight.command[:3] == ["--tree", str(tmp_path), sys.executable]
     assert flight.ended_ns
     assert not (flight.path / "records").exists()
 

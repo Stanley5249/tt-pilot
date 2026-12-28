@@ -50,6 +50,7 @@ PACKAGE = Path(__file__).resolve().parent
 WHERE = "so run this in the environment of the workload, such as with `pixi run tt-pilot`"
 # A run sets these for itself. TT_PILOT_RECORD decides how the worker starts, so it is not among them.
 PER_RUN = ("TT_PILOT_",)
+CARDS = Path("/proc/driver/tenstorrent")
 # The recorder level of new workers: 0 for none, or 1 or 2 as for `tt-pilot record --level`.
 RECORD = "TT_PILOT_RECORD"
 TOP_LEVEL = 2
@@ -136,7 +137,7 @@ def _answers(client: socket.socket) -> Iterator[Any]:
 def users() -> dict[int, str]:
     """Processes that have a card open, of all users."""
     found: dict[int, str] = {}
-    for file in Path("/proc/driver/tenstorrent").glob("*/pids"):
+    for file in CARDS.glob("*/pids"):
         for pid in file.read_text().split():
             try:
                 command = Path(f"/proc/{pid}/cmdline").read_bytes()
@@ -238,7 +239,10 @@ def worker() -> tuple[socket.socket, str]:
         with (home() / "log").open("a") as log:
             process = subprocess.Popen(  # noqa: S603
                 [python(), "-P", "-c", START, str(PACKAGE.parent), str(home() / "socket")],
-                env=os.environ | hang_env() | recorder_env,
+                # The worker outlives our turn, so it must not look like a part of it.
+                env={k: v for k, v in os.environ.items() if k != "TT_PILOT_HELD"}
+                | hang_env()
+                | recorder_env,
                 stdin=subprocess.DEVNULL,
                 stdout=log,
                 stderr=log,

@@ -162,7 +162,9 @@ class Resident:
     def _foreign(self, name: str, *_args: Any, **_kwargs: Any) -> Any:
         """Another way to open the card. It gets the card for itself."""
         self.shut()
-        raise UncleanError(f"ttnn {name} does not work in a warm process: use a mesh, or --fresh")
+        raise UncleanError(
+            f"ttnn {name} does not work in a warm process: use a mesh, or `tt-pilot run python SCRIPT`"
+        )
 
     def _load(self, file: Any, device: Any = None, **kwargs: Any) -> Any:
         if kwargs or device is None or device is not self.mesh:

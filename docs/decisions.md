@@ -8,6 +8,16 @@ Pinning tt-pilot in each project required lockfile updates across projects that 
 
 Keeping the mesh and weights saved 40% of task time in our trials. A worker must restart if it cannot isolate the next run. Servers start too rarely to justify the same hooks, which broke across vLLM changes. Use `record` for them.
 
+## Queue commands without a service
+
+Agents checked `fuser` in 59 of 257 sessions over three weeks, and four sessions wrote their own wait loops. Those loops have no order. Shuai evaluations also ran as one script of many short commands, so others waited for the whole script.
+
+We replayed five steps of such a script at 1/20 of their length, with nine short jobs submitted at random times. With one turn per step, a short job took 9.3 s from submission to result on average. With one turn for the script, it took 20.4 s. The script itself took 30.3 s instead of 29.5 s.
+
+[tt-device-mcp](https://github.com/tenstorrent/tt-device-mcp) also queues jobs and recovers the card. By default it ends a job after 300 s without output or disk access, and checks the card between jobs. Our training can stay quiet for longer, and some evaluations take 14 s. It also has no warm worker. Reconsider it for a machine with several users or cards.
+
+`run` once had a `--fresh` option. `run python bench.py` says the same and also covers binaries, servers and resets, so there is no separate command for a queue.
+
 ## Measure a change against unchanged code
 
 Read rates alone failed to predict which variant would win. A recording cannot show how many reads the new schedule will queue at a bank. We also tried saving every op's output. In blind tests, reverting a suspect line and rerunning the comparison found the change just as fast.

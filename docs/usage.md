@@ -4,6 +4,27 @@ Start with [installation and a first run](../README.md#install). Use `tt-pilot C
 
 The examples use a project with `bench.py` and a reader kernel in `src`. Substitute your paths and edits.
 
+## Share the card
+
+Every `run`, `compare` and `record` waits for its turn in the order of submission. A comparison keeps its turn until all its rounds end. The flight number identifies the job.
+
+```sh
+tt-pilot status                          # who has the card and who waits
+tt-pilot run -d ./train job.toml         # prints a number, such as 184, and outlives the shell
+tt-pilot log 184                         # the last lines of its output
+tt-pilot wait 184                        # exits with its exit code
+tt-pilot stop 184                        # interrupts it, or takes it out of the queue
+tt-pilot run tt-smi -r                   # resets the card between two jobs
+```
+
+In a script with several steps, put `tt-pilot run` before each step. Other jobs can then run in between. A script that runs as one flight keeps the card until its last step, and `tt-pilot` commands inside it share that turn.
+
+`stop` looks for the process that has the card open. It sends SIGTERM if that process, or a parent running the same program, handles it, as vLLM does. Otherwise it sends SIGINT, because SIGTERM ends Python before it can close the card. A second `stop` sends SIGTERM to the whole command.
+
+A program started without tt-pilot has no turn. Flights wait until it closes the card, and `status` lists it as `no turn`. It can still take the card between two flights, and a direct `tt-smi -r` can break a running flight.
+
+`run -d` needs a systemd user session. It copies your environment to the service.
+
 ## Compare changes
 
 ### Use your own benchmark
@@ -39,7 +60,7 @@ The first base run warms the worker. Each measured round runs between two base m
 ### Read the measurements
 
 1. Check failures and output first. `same` covers only reported values. Matching tokens can hide different logits. `close` uses the requested floating-point tolerance. Compare token IDs as integers. Apply your own quality test to changed results. With `unchecked`, the benchmark supplied no output to compare on at least one side.
-2. Compare the change in step time with the spread of run means and the unchanged variant. Negative changes mean shorter steps. If the control moves as much as the edit, repeat the comparison. For startup costs, alternate versions with `tt-pilot run --fresh bench.py`.
+2. Compare the change in step time with the spread of run means and the unchanged variant. Negative changes mean shorter steps. If the control moves as much as the edit, repeat the comparison. For startup costs, alternate versions with `tt-pilot run python bench.py`.
 3. Inspect the slow steps. Trimming step differences changes the estimate and adaptive stopping, but leaves the means, raw samples and device times intact. To stop early around a threshold, try `--least 0.3%`. The [margin](decisions.md#how-host-noise-affects-adaptive-stopping) depends on the assumed noise and observed variation. Repeated checks can mistake noise for a gain.
 
 The summary points to `reports.json`. Check the edits, run order and errors before using the samples. Set `path` to the printed path.
@@ -74,7 +95,7 @@ Use the workload's environment and a [recorder build](../README.md#install). Rep
 tt-pilot record -- vllm serve MODEL
 ```
 
-Send requests as usual. [Query the flight](#query) from another terminal while it runs. Each live query rebuilds the analysis in memory. Ctrl-C reaches the command. Collection continues until the command exits. If the recorder leaves too little device memory for the KV cache, try a shorter maximum sequence length.
+Send requests as usual. [Query the flight](#query) from another terminal while it runs. Each live query rebuilds the analysis in memory. Ctrl-C and [`stop`](#share-the-card) let the command close the card. Collection continues until the command exits. If the recorder leaves too little device memory for the KV cache, try a shorter maximum sequence length.
 
 Keep recording settings equal across runs. On two-chip cards, avoid early recorder builds that share UMD buffers with host queues. Reading chip 1 crashed an Inkling 2 Mini server on one such build. The reader shares bandwidth with the workload on a two-chip N300. [Overhead varies by model](decisions.md#record-commands-when-ttnn-supports-it). The [server experiment](experiments/2026-12-22-server-recording.md) separates serving time, memory and shutdown cost.
 

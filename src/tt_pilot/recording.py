@@ -39,6 +39,26 @@ def flights() -> list[Path]:
     return sorted((state() / "flights").glob("[0-9]*"), key=lambda path: int(path.name))
 
 
+def repository_of(directory: str) -> str:
+    """Return the Git folder that all worktrees of a project share, or nothing."""
+    with contextlib.suppress(OSError, subprocess.CalledProcessError):
+        return subprocess.check_output(
+            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],  # noqa: S607
+            cwd=directory,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+    return ""
+
+
+def project_of(directory: str, repository: str) -> str:
+    """Return the display name of a project."""
+    if not repository:
+        return Path(directory).name
+    common = Path(repository)
+    return common.parent.name if common.name == ".git" else common.name.removesuffix(".git")
+
+
 @contextlib.contextmanager
 def locked(path: Path, *, wait: bool = True) -> Generator[None]:
     """Serialize publishers across processes and threads, without creating a lock file."""
@@ -55,7 +75,7 @@ def expire() -> None:
     oldest = time.time() - IDLE_DAYS * 86400
     for path in flights()[:-1]:
         with contextlib.suppress(LookupError, OSError):  # another version may have written it
-            if Recording.load(path / "run.json").status == "running":
+            if Recording.load(path / "run.json").status in {"waiting", "running"}:
                 continue
         with contextlib.suppress(FileNotFoundError, BlockingIOError), locked(path, wait=False):
             if path.stat().st_mtime < oldest:
@@ -73,6 +93,8 @@ class Recording:
     directory: str = field(default_factory=lambda: str(Path.cwd()))
     repository: str = ""
     note: str = ""
+    waiting: bool = False
+    """Whether it still waits for its turn on the card. Its times then count from the submission."""
     level: int = 1
     disk_mb: int = 0
     started_realtime_ns: int = field(default_factory=time.time_ns)
@@ -106,12 +128,7 @@ class Recording:
             except FileExistsError:  # another flight began just now
                 number += 1
         recording = cls(path, kind, command, note=note, level=level, disk_mb=disk_mb)
-        with contextlib.suppress(OSError, subprocess.CalledProcessError):
-            recording.repository = subprocess.check_output(
-                ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],  # noqa: S607
-                stderr=subprocess.DEVNULL,
-                text=True,
-            ).strip()
+        recording.repository = repository_of(recording.directory)
         recording.environment = {
             key: value
             for key, value in sorted(os.environ.items())
@@ -148,6 +165,11 @@ class Recording:
         temporary.write_text(json.dumps(content, indent=2) + "\n", newline="\n")
         temporary.replace(self.path / "run.json")
 
+    def begin(self) -> None:
+        """Count the time from now, when the turn on the card begins."""
+        self.started_realtime_ns, self.started_ns = time.time_ns(), time.monotonic_ns()
+        self.save()
+
     def finish(self, code: int | None) -> None:
         """Publish completion only after all streams have arrived."""
         self.ended_ns = time.monotonic_ns()
@@ -170,10 +192,7 @@ class Recording:
     @property
     def project(self) -> str:
         """Display name of the repository shared by all its worktrees."""
-        if not self.repository:
-            return Path(self.directory).name
-        common = Path(self.repository)
-        return common.parent.name if common.name == ".git" else common.name.removesuffix(".git")
+        return project_of(self.directory, self.repository)
 
     def listing(self) -> dict[str, Any]:
         """The fields shared by the flight list and log."""
@@ -237,7 +256,9 @@ class Recording:
             if self.exit_code in {-SIGINT, -SIGTERM, 128 + SIGINT, 128 + SIGTERM}:
                 return "stopped"  # as a user ends a server
             return {0: "complete", None: "ended"}.get(self.exit_code, "failed")
-        return "running" if alive(str(self.collector_pid)) else "collector died"
+        if not alive(str(self.collector_pid)):
+            return "collector died"
+        return "waiting" if self.waiting else "running"
 
     def files(self, stream: str) -> list[Path]:
         """List a stream's Parquet files, oldest first."""

@@ -15,6 +15,7 @@ from tt_pilot.collect import Collector
 from tt_pilot.cores import leave_step_core
 from tt_pilot.handover import FLIGHT, REQUEST
 from tt_pilot.recording import Recording
+from tt_pilot.turn import interrupt
 
 POLL_SECONDS = 0.25
 
@@ -44,14 +45,16 @@ def record(recording: Recording, command: list[str], buffer_mb: int = BUFFER_MB)
     recorder |= hang.environment(recording.path.resolve() / "hang", HANG_SECONDS)
     # Its own group keeps a terminal's Ctrl-C from reaching the child twice.
     try:
-        child = subprocess.Popen(command, env=dict(os.environ) | recorder, process_group=0)  # noqa: S603
+        child = subprocess.Popen(  # noqa: S603
+            command, env=dict(os.environ) | recorder, process_group=0, close_fds=False
+        )
     except OSError:
         (recording.path / "spool").unlink()
         spool.rmdir()
         recording.finish(1)
         raise
     before = {
-        number: signal.signal(number, lambda number, _: child.send_signal(number))
+        number: signal.signal(number, lambda *_: interrupt(child))
         for number in (signal.SIGINT, signal.SIGTERM)
     }
     collector = Collector(recording, spool)

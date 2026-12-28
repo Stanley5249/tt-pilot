@@ -1,6 +1,6 @@
 # tt-pilot
 
-Find out why a TTNN workload is slow, and compare its speed and output between edits. The worker keeps the card open between commands so you can test another idea without loading the model from scratch.
+Share one Tenstorrent card between people and coding agents, find out why a TTNN workload is slow, and compare its speed and output between edits. The worker keeps the card open between commands so you can test another idea without loading the model from scratch.
 
 ## Install
 
@@ -23,7 +23,9 @@ tt-pilot run bench.py
 tt-pilot stop
 ```
 
-Use `tt-pilot run --fresh bench.py` for a new process or a script that calls `ttnn.open_device`. A fresh run skips worker profiling.
+Use `tt-pilot run python bench.py` for a new process or a script that calls `ttnn.open_device`. It skips worker profiling.
+
+`run` accepts any other command too, such as a training binary or `tt-smi -r`. If the card is busy, the command [waits for its turn](docs/usage.md#share-the-card). `tt-pilot status` shows who has the card.
 
 Each `run`, `compare` or `record` saves a numbered flight. Find it with `tt-pilot log`. If it has device records, run `tt-pilot query latest health` to check for loss. [Local history](docs/usage.md#query-local-history) keeps SQL, results and comparison reports even after flights expire. They can contain private data.
 

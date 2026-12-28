@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tt_pilot import client
 from tt_pilot.collect import DATA_OFFSET, HEADER, Collector
 from tt_pilot.evidence import open_evidence
 from tt_pilot.history import Connection
@@ -191,6 +192,17 @@ def own_folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep tests away from the flights, the worker and the web page of this machine."""
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setattr(client, "CARDS", tmp_path / "cards")
+
+
+@pytest.fixture
+def no_card(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hide the card of this machine from child processes too. They would wait for whoever uses it."""
+    folder = tmp_path / "site"
+    folder.mkdir()
+    code = f"from pathlib import Path\nfrom tt_pilot import client\nclient.CARDS = Path({str(tmp_path)!r})\n"
+    (folder / "sitecustomize.py").write_text(code)
+    monkeypatch.setenv("PYTHONPATH", str(folder))
 
 
 @pytest.fixture
