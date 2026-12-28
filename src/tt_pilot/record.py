@@ -1,21 +1,18 @@
 """Run a command under the flight recorder, or finish what another recorder left."""
 
-import os
 import shutil
-import signal
-import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
 
 from tt_pilot import hang
-from tt_pilot.client import alive
 from tt_pilot.collect import Collector
 from tt_pilot.cores import leave_step_core
 from tt_pilot.handover import FLIGHT, REQUEST
+from tt_pilot.process import Process
 from tt_pilot.recording import Recording
-from tt_pilot.turn import interrupt
+from tt_pilot.turn import Job
 
 POLL_SECONDS = 0.25
 
@@ -43,35 +40,38 @@ def record(recording: Recording, command: list[str], buffer_mb: int = BUFFER_MB)
     (recording.path / "spool").symlink_to(spool)
     recorder = environment(spool, level=recording.level, buffer_mb=buffer_mb)
     recorder |= hang.environment(recording.path.resolve() / "hang", HANG_SECONDS)
-    # Its own group keeps a terminal's Ctrl-C from reaching the child twice.
-    try:
-        child = subprocess.Popen(  # noqa: S603
-            command, env=dict(os.environ) | recorder, process_group=0, close_fds=False
-        )
-    except OSError:
-        (recording.path / "spool").unlink()
-        spool.rmdir()
-        recording.finish(1)
-        raise
-    before = {
-        number: signal.signal(number, lambda *_: interrupt(child))
-        for number in (signal.SIGINT, signal.SIGTERM)
-    }
-    collector = Collector(recording, spool)
-    while child.poll() is None:
-        collector.poll()
-        time.sleep(POLL_SECONDS)
-    _finish(collector, child.returncode)
-    for number, handler in before.items():
-        signal.signal(number, handler)
-    return child.returncode
+    # In a group of its own, a server hears Ctrl-C only through us, and can shut down its engine itself.
+    with Job(own_group=True) as job:
+        try:
+            job.start(command, recorder)
+        except OSError:
+            (recording.path / "spool").unlink()
+            spool.rmdir()
+            recording.finish(1)
+            raise
+        collector = Collector(recording, spool)
+        while not job.ended():
+            collector.poll()
+            time.sleep(POLL_SECONDS)
+        code = job.code()
+        _finish(
+            collector, code
+        )  # still inside, because a second stop must not cut the recording short
+        return code
+
+
+def _writes(folder: Path) -> bool:
+    """Whether the process still runs that TT-Metal named this folder of a spool after."""
+    definitions = folder / "definitions.jsonl"
+    file = definitions if definitions.exists() else folder
+    return Process.that_wrote(int(folder.name), file).runs()
 
 
 def attach(recording: Recording, spool: Path) -> None:
     """Collect from processes that another command started, live or after a crash."""
     collector = Collector(recording, spool)
     try:
-        while any(alive(process.name) for process in spool.iterdir() if process.name.isdecimal()):
+        while any(_writes(folder) for folder in spool.iterdir() if folder.name.isdecimal()):
             collector.poll()
             time.sleep(POLL_SECONDS)
     except KeyboardInterrupt:
@@ -86,7 +86,7 @@ def _finish(collector: Collector, exit_code: int | None) -> None:
     # Only writers already gone before the last poll are safe to remove.
     finished = []
     for definitions in collector.spool.glob("[0-9]*/definitions.jsonl"):
-        if alive(definitions.parent.name):
+        if _writes(definitions.parent):
             print(
                 f"tt-pilot: process {definitions.parent.name} is still recording in {collector.spool}",
                 file=sys.stderr,
@@ -109,14 +109,14 @@ def _finish(collector: Collector, exit_code: int | None) -> None:
 # -- a warm worker ---------------------------------------------------------------------------
 
 
-def follow(recording: Recording, pid: int) -> None:
+def follow(recording: Recording, worker: Process) -> None:
     """Collect from a warm worker until it ends, and give each flight its part."""
     leave_step_core()  # before DuckDB starts its threads
     collector = Collector(recording, (recording.path / "spool").resolve())
-    recording.collector_pid = os.getpid()
+    recording.collector = Process.current()
     recording.save()
     request = recording.path / REQUEST
-    while alive(str(pid)):
+    while worker.runs():
         if request.exists():
             _hand_over(collector)
             request.unlink()
@@ -138,4 +138,4 @@ def _hand_over(collector: Collector) -> None:
 
 
 if __name__ == "__main__":
-    follow(Recording.load(Path(sys.argv[1]) / "run.json"), int(sys.argv[2]))
+    follow(Recording.load(Path(sys.argv[1]) / "run.json"), Process(int(sys.argv[2]), sys.argv[3]))

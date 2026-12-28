@@ -1,7 +1,7 @@
 """Take turns on the card, in the order of submission.
 
-Two kinds of file locks do it, so no service has to run. Each waiting flight locks a ticket named after its number, and the
-kernel frees the ticket of a flight that dies. The lowest live ticket may take the lock of the card. A command inherits
+Two kinds of file locks do it, so no service has to run. Each waiting flight locks a numbered ticket, and the kernel
+frees the ticket of a flight that dies. The lowest live ticket may take the lock of the card. A command inherits
 that lock, so killing tt-pilot cannot give the card away while the command still has it open.
 """
 
@@ -13,12 +13,14 @@ import subprocess
 import time
 from collections.abc import Callable, Generator
 from pathlib import Path
+from typing import Any, Self
 
 from tt_pilot import client
-from tt_pilot.recording import Recording, locked, project_of, repository_of, state
+from tt_pilot.process import Process, age_ns, stat
+from tt_pilot.recording import Recording, locked, project_of, repository_of
 
 HELD = "TT_PILOT_HELD"
-"""The flight whose turn a process belongs to. A tt-pilot inside of it must not wait for that flight to end."""
+"""The folder of the flight whose turn a process belongs to. A tt-pilot inside of it must not wait for that flight to end."""
 POLL_SECONDS = 0.3
 STOPPING = 10  # seconds after which `stop` says that a flight still cleans up
 
@@ -41,9 +43,18 @@ def _lock(fd: int) -> bool:
     return True
 
 
-def _waiting() -> list[int]:
-    """Return the numbers of the flights that wait, the next one first."""
-    found = []
+def _write(fd: int, flight: str) -> None:
+    os.ftruncate(fd, 0)
+    os.pwrite(fd, flight.encode(), 0)
+
+
+def _read(fd: int) -> str:
+    return os.pread(fd, 4096, 0).decode()
+
+
+def _waiting() -> dict[int, str]:
+    """Return the tickets of the flights that wait, the next one first, and the folder of each flight."""
+    found = {}
     with locked(_queue()):  # a new ticket has no lock for a moment, and would look dead
         for file in _queue().glob("[0-9]*"):
             fd = os.open(file, os.O_RDWR)
@@ -51,17 +62,30 @@ def _waiting() -> list[int]:
                 if _lock(fd):  # its flight died
                     file.unlink(missing_ok=True)
                 else:
-                    found.append(int(file.name))
+                    found[int(file.name)] = _read(fd)
             finally:
                 os.close(fd)
-    return sorted(found)
+    return dict(sorted(found.items()))
+
+
+def _take_ticket(flight: str) -> tuple[int, int]:
+    """Join the end of the queue. Return the number of the ticket and its open file.
+
+    The numbers of flights cannot order the queue, because each $XDG_STATE_HOME counts its own.
+    """
+    with locked(_queue()):
+        last = max((int(file.name) for file in _queue().glob("[0-9]*")), default=0)
+        fd = _open(str(last + 1))
+        _lock(fd)
+        _write(fd, flight)
+    return last + 1, fd
 
 
 def holder() -> str:
-    """Return the number of the flight that has the turn, or nothing."""
+    """Return the folder of the flight that has the turn, or nothing."""
     fd = _open("card")
     try:
-        return "" if _lock(fd) else os.pread(fd, 32, 0).decode()
+        return "" if _lock(fd) else _read(fd)
     finally:
         os.close(fd)
 
@@ -75,16 +99,10 @@ def _flight_of(pid: int) -> str:
     return next((v[len(prefix) :].decode() for v in environ.split(b"\0") if v.startswith(prefix)), "")  # fmt: skip
 
 
-def _worker() -> int:
-    try:
-        return int((client.home() / "pid").read_text())
-    except (FileNotFoundError, ValueError):
-        return 0
-
-
 def outsiders() -> dict[int, str]:
     """Processes that have the card open without a turn."""
-    ours = {_worker(), os.getpid()}
+    worker = client.resident()
+    ours = {worker.pid if worker else 0, os.getpid()}
     now = holder()
     return {
         pid: command
@@ -99,30 +117,27 @@ def turn(flight: Recording) -> Generator[None]:
     if (outer := os.environ.get(HELD)) and outer == holder():
         yield
         return
-    number = flight.path.name
+    name = str(flight.path.resolve())
     flight.waiting = True
     flight.save()
     begin = time.monotonic()
-    with locked(_queue()):
-        ticket = _open(number)
-        _lock(ticket)
+    number, ticket = _take_ticket(name)
     card = _open("card")
     try:
         try:
-            _wait(lambda: _next(int(number), card), lambda: _blocker(int(number)))
-            os.ftruncate(card, 0)
-            os.pwrite(card, number.encode(), 0)
+            _wait(lambda: _next(number, card), lambda: _blocker(number, flight))
+            _write(card, name)
         finally:
-            (_queue() / number).unlink(missing_ok=True)
+            (_queue() / str(number)).unlink(missing_ok=True)
             os.close(ticket)
         # Programs that never asked for a turn may still have the card, and TT-Metal would wait for them in silence.
         _wait(lambda: not outsiders(), _outside)
         flight.waiting = False
         flight.begin()
         if (waited := time.monotonic() - begin) > 1:
-            client.say(f"flight {number} starts after {waited:.0f} s")
+            client.say(f"flight {flight.path.name} starts after {waited:.0f} s")
         os.set_inheritable(card, True)
-        os.environ[HELD] = number
+        os.environ[HELD] = name
         yield
     finally:
         os.environ.pop(HELD, None)
@@ -133,7 +148,7 @@ def turn(flight: Recording) -> Generator[None]:
 
 
 def _next(number: int, card: int) -> bool:
-    return _waiting()[:1] == [number] and _lock(card)
+    return next(iter(_waiting()), None) == number and _lock(card)
 
 
 def _wait(ready: Callable[[], bool], why: Callable[[], str]) -> None:
@@ -145,12 +160,12 @@ def _wait(ready: Callable[[], bool], why: Callable[[], str]) -> None:
         time.sleep(POLL_SECONDS)
 
 
-def _blocker(number: int) -> str:
-    ahead = [str(n) for n in _waiting() if n < number]
+def _blocker(number: int, flight: Recording) -> str:
+    ahead = [name for ticket, name in _waiting().items() if ticket < number]
     first = [now] if (now := holder()) else []
-    if not (names := first + ahead):
+    if not (names := [Path(name).name for name in first + ahead]):
         return ""
-    return f"flight {number} waits for {', '.join(names)}; see `tt-pilot status`"
+    return f"flight {flight.path.name} waits for {', '.join(names)}; see `tt-pilot status`"
 
 
 def _outside() -> str:
@@ -162,22 +177,18 @@ def _outside() -> str:
 
 
 def _elapsed(pid: int) -> float | None:
-    if not (fields := _stat(pid)):
-        return None
-    began = int(fields[19]) / os.sysconf("SC_CLK_TCK")
-    return round(time.clock_gettime(time.CLOCK_BOOTTIME) - began, 1)
+    return round(age_ns(fields) / 1e9, 1) if (fields := stat(pid)) else None
 
 
 def status() -> list[dict[str, object]]:
     """Return who has the card and who waits, in order. An empty list means that a command can start now."""
     rows: list[dict[str, object]] = []
     now = holder()
-    for number in [*([int(now)] if now else []), *_waiting()]:
-        path = state() / "flights" / str(number)
-        flight = Recording.load(path / "run.json")
+    for name in [*([now] if now else []), *_waiting().values()]:
+        flight = Recording.load(Path(name) / "run.json")
         rows.append(
             {
-                "flight": number,
+                "flight": int(flight.path.name),
                 # The one with the turn still waits while a program without a turn has the card.
                 "state": "waiting" if flight.waiting else "running",
                 "seconds": round((time.monotonic_ns() - flight.started_ns) / 1e9, 1),
@@ -204,85 +215,145 @@ def interruptible() -> None:
         signal.signal(number, signal.default_int_handler)
 
 
-def _stat(pid: int) -> list[str]:
-    """Return the fields of /proc/PID/stat from the state on, or nothing when the process is gone."""
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
-    except OSError:
-        return []
-
-
 def _handles_term(pid: int) -> bool:
     text = Path(f"/proc/{pid}/status").read_text()
     caught = next(line for line in text.splitlines() if line.startswith("SigCgt"))
     return bool(int(caught.split()[1], 16) >> (signal.SIGTERM - 1) & 1)
 
 
-def _whom(pid: int, number: str) -> tuple[int, signal.Signals]:
+def _whom(process: Process, flight: str) -> tuple[Process, signal.Signals]:
     """Choose the process and the signal that make the process with the card close it.
 
     SIGTERM ends Python at once and leaves the card open, unless the program handles it as vLLM does. The parent with the
     handler can be a level above the process with the card, but a launcher such as just or pixi is another program.
     """
-    chosen = (pid, signal.SIGINT)
+    chosen = (process, signal.SIGINT)
     with contextlib.suppress(OSError, IndexError):
-        program = Path(f"/proc/{pid}/exe").readlink()
-        while Path(f"/proc/{pid}/exe").readlink() == program and _flight_of(pid) == number:
-            if _handles_term(pid):
-                chosen = (pid, signal.SIGTERM)
-            pid = int(_stat(pid)[1])
+        program = Path(f"/proc/{process.pid}/exe").readlink()
+        above: Process | None = process
+        while (
+            above
+            and Path(f"/proc/{above.pid}/exe").readlink() == program
+            and _flight_of(above.pid) == flight
+        ):
+            if _handles_term(above.pid):
+                chosen = (above, signal.SIGTERM)
+            above = Process.find(int(stat(above.pid)[1]))
     return chosen
 
 
-def interrupt(child: subprocess.Popen[bytes]) -> None:
-    """Ask a command to close the card and end. Without the card, it gets what Ctrl-C sends."""
-    number = os.environ.get(HELD, "")
-    skip = {_worker(), os.getpid()}
-    found = {_whom(pid, number) for pid in client.users() if pid not in skip and _flight_of(pid) == number}  # fmt: skip
-    for pid, what in found or {(child.pid, signal.SIGINT)}:
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(pid, what)
+class Job:
+    """A command during our turn, and what `tt-pilot stop` and Ctrl-C do to it while the block runs.
+
+    The first request lets the command close the card. A second one sends SIGTERM to the whole command. Ctrl-C in a
+    terminal never counts, because impatient users press it twice and SIGTERM may leave the card open.
+    """
+
+    def __init__(self, *, own_group: bool) -> None:
+        """Choose whether the command gets its own process group. A terminal only talks to its foreground group."""
+        self.own_group = own_group
+        self._terminal = os.isatty(0)
+        self._child: subprocess.Popen[bytes] | None = None
+        self._early = False  # a request came before the command started
+        self._asked = False
+        self._over = False
+        self._before: dict[signal.Signals, Any] = {}
+
+    def __enter__(self) -> Self:
+        """Take over the signals first, so that none can end us and leave the command behind."""
+        for number in (signal.SIGINT, signal.SIGTERM):
+            self._before[number] = signal.signal(number, self._hear)
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        """Give the signals back."""
+        for number, handler in self._before.items():
+            signal.signal(number, handler)
+
+    def start(self, argv: list[str], env: dict[str, str]) -> None:
+        """Start the command, which inherits the lock of the card."""
+        self._child = subprocess.Popen(  # noqa: S603
+            argv, env=os.environ | env, close_fds=False, process_group=0 if self.own_group else None
+        )
+        if self._early:
+            self.ask()
+
+    def ended(self, *, block: bool = False) -> bool:
+        """Whether the command ended. Its number stays taken until `code`, so no signal can reach another process."""
+        if not self._over:
+            flags = os.WEXITED | os.WNOWAIT | (0 if block else os.WNOHANG)
+            self._over = os.waitid(os.P_PID, self._started.pid, flags) is not None
+        return self._over
+
+    def code(self) -> int:
+        """Wait for the end and return the exit code, which is negative after a signal."""
+        self.ended(block=True)
+        return self._started.wait()
+
+    def ask(self) -> None:
+        """Ask the command to end."""
+        if self._over:
+            return
+        if not self._asked:
+            self._asked = True
+            self._interrupt()
+        elif self.own_group:
+            os.killpg(self._started.pid, signal.SIGTERM)
+        else:
+            os.kill(self._started.pid, signal.SIGTERM)
+
+    @property
+    def _started(self) -> subprocess.Popen[bytes]:
+        if not self._child:
+            raise RuntimeError("the command did not start")
+        return self._child
+
+    def _hear(self, number: int, _: object) -> None:
+        if not self._child:
+            self._early = True
+        elif not (self._terminal and number == signal.SIGINT):
+            self.ask()
+        elif self.own_group and not self._over:  # otherwise, the terminal told the command too
+            self._interrupt()
+
+    def _interrupt(self) -> None:
+        """Ask the processes with the card to close it. Without the card, the command gets what Ctrl-C sends."""
+        flight = os.environ.get(HELD, "")
+        skip = {client.resident(), Process.current()}
+        found = {
+            _whom(process, flight)
+            for process in map(Process.find, client.users())
+            if process and process not in skip and _flight_of(process.pid) == flight
+        }
+        for process, number in found:
+            process.signal(number)
+        if not found:
+            os.kill(self._started.pid, signal.SIGINT)
 
 
 def command(argv: list[str], env: dict[str, str], timeout: float | None) -> int:
     """Run any command during our turn and return its exit code as a shell does."""
-    # Its own group lets us choose who hears a signal. A terminal only talks to its foreground group.
-    terminal = os.isatty(0)
-    child = subprocess.Popen(  # noqa: S603
-        argv, env=os.environ | env, close_fds=False, process_group=None if terminal else 0
-    )
-    asked = False
-
-    def end(number: int, _: object) -> None:
-        nonlocal asked
-        if terminal and number == signal.SIGINT:
-            return  # the terminal told the command too
-        if asked:
-            os.kill(child.pid, signal.SIGTERM) if terminal else os.killpg(child.pid, signal.SIGTERM)
-        else:
-            asked = True
-            interrupt(child)
-
-    before = {number: signal.signal(number, end) for number in (signal.SIGINT, signal.SIGTERM)}
-    try:
-        try:
-            code = child.wait(timeout)
-        except subprocess.TimeoutExpired:
-            client.say(f"no end after {timeout:g} s, so interrupt it")
-            end(signal.SIGTERM, None)
-            child.wait()
-            return client.LATE
-        return code if code >= 0 else 128 - code
-    finally:
-        for number, handler in before.items():
-            signal.signal(number, handler)
+    with Job(own_group=not os.isatty(0)) as job:
+        job.start(argv, env)
+        if timeout is not None:
+            end = time.monotonic() + timeout
+            while not job.ended() and time.monotonic() < end:
+                time.sleep(min(0.05, max(0, end - time.monotonic())))
+            if not job.ended():
+                client.say(f"no end after {timeout:g} s, so interrupt it")
+                job.ask()
+                job.code()
+                return client.LATE
+        code = job.code()
+    return code if code >= 0 else 128 - code
 
 
 def stop(flight: Recording) -> None:
     """Interrupt a flight, waiting or running, and wait until it ended."""
     if flight.status not in {"waiting", "running"}:
         raise LookupError(f"flight {flight.path.name} is {flight.status} already")
-    os.kill(flight.collector_pid, signal.SIGTERM)
+    if not (flight.collector and flight.collector.signal(signal.SIGTERM)):
+        raise LookupError(f"flight {flight.path.name} ended just now")
     told = time.monotonic() + STOPPING
     while Recording.load(flight.path / "run.json").status in {"waiting", "running"}:
         if time.monotonic() > told:

@@ -8,7 +8,6 @@ import contextlib
 import time
 from pathlib import Path
 
-from tt_pilot.client import alive
 from tt_pilot.recording import Recording, locked
 
 # Files in the folder of a worker's collector: the flight that gets what comes next, and a request to hand it over.
@@ -46,6 +45,6 @@ def _flush(folder: Path, timeout: float) -> None:
         request.touch()
         while request.exists():
             time.sleep(0.02)
-            pid = Recording.load(folder / "run.json").collector_pid  # 0 until the collector starts
-            if time.monotonic() > end or (pid and not alive(str(pid))):
+            collector = Recording.load(folder / "run.json").collector  # None until it starts
+            if time.monotonic() > end or (collector and not collector.runs()):
                 raise LookupError("the collector does not answer, so the flight lacks records")

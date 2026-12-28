@@ -19,7 +19,7 @@ from signal import SIGINT, SIGTERM
 from typing import Any, Self
 
 from tt_pilot import hang
-from tt_pilot.client import alive
+from tt_pilot.process import Process
 
 SECRET = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 
@@ -101,7 +101,8 @@ class Recording:
     started_ns: int = field(default_factory=time.monotonic_ns)
     ended_ns: int | None = None
     exit_code: int | None = None
-    collector_pid: int = field(default_factory=os.getpid)
+    collector: Process | None = field(default_factory=Process.current)
+    """The process that writes this folder. None until it starts. In run.json, it is `collector_pid` and `collector_started`."""
     collector_cpu_s: float = 0
     collector_peak_mb: int = 0
     environment: dict[str, str] = field(default_factory=dict)
@@ -153,14 +154,19 @@ class Recording:
     @classmethod
     def load(cls, file: Path) -> Self:
         """Read a run.json."""
+        content = json.loads(file.read_text())
+        pid, started = content.pop("collector_pid", 0), content.pop("collector_started", "")
+        collector = Process(pid, started) if pid and started else None
         try:
-            return cls(path=file.parent, **json.loads(file.read_text()))
+            return cls(path=file.parent, collector=collector, **content)
         except TypeError:
             raise LookupError(f"another version of tt-pilot made {file.parent}") from None
 
     def save(self) -> None:
         """Replace run.json in one step, so a reader never sees half of it."""
-        content = {name: value for name, value in asdict(self).items() if name != "path"}
+        content = {n: v for n, v in asdict(self).items() if n not in {"path", "collector"}}
+        content["collector_pid"] = self.collector.pid if self.collector else 0
+        content["collector_started"] = self.collector.started if self.collector else ""
         temporary = self.path / "run.json.tmp"
         temporary.write_text(json.dumps(content, indent=2) + "\n", newline="\n")
         temporary.replace(self.path / "run.json")
@@ -256,7 +262,7 @@ class Recording:
             if self.exit_code in {-SIGINT, -SIGTERM, 128 + SIGINT, 128 + SIGTERM}:
                 return "stopped"  # as a user ends a server
             return {0: "complete", None: "ended"}.get(self.exit_code, "failed")
-        if not alive(str(self.collector_pid)):
+        if not (self.collector and self.collector.runs()):
             return "collector died"
         return "waiting" if self.waiting else "running"
 

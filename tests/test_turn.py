@@ -18,7 +18,7 @@ from tt_pilot.cli import main
 from tt_pilot.recording import Recording
 
 SPAWN = multiprocessing.get_context("spawn")
-# Opens the card, writes when it began and ended, and closes the card on Ctrl-C but not on SIGTERM.
+# Opens the card, writes when it began and ended, and closes the card on Ctrl-C but not on SIGTERM. `Desk.finish` ends it early.
 JOB = """
 import os, sys, time
 from pathlib import Path
@@ -31,7 +31,9 @@ def say(what):
         file.write(f"{name} {what}\\n")
 say("began")
 try:
-    time.sleep(seconds)
+    end = time.monotonic() + seconds
+    while (left := end - time.monotonic()) > 0 and not log.with_name(f"{name}.done").exists():
+        time.sleep(min(left, 0.05))
     say("ended")
 except KeyboardInterrupt:
     say("closed")
@@ -43,6 +45,7 @@ finally:
 
 def pilot(cards: Path, argv: list[str]) -> None:
     client.CARDS = cards
+    client.account = lambda: cards.parent / "account"
     # As in a shell script that starts it with `&`.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     sys.exit(main(argv))
@@ -58,6 +61,9 @@ class Desk:
 
     def job(self, name: str, seconds: float) -> list[str]:
         return [sys.executable, str(self.script), name, str(seconds), str(self.cards), str(self.log)]  # fmt: skip
+
+    def finish(self, name: str) -> None:
+        self.log.with_name(f"{name}.done").touch()
 
     def pilot(self, *argv: str) -> BaseProcess:
         """Start it and wait until it has its flight."""
@@ -97,14 +103,47 @@ def desk(tmp_path: Path) -> Iterator[Desk]:
 
 
 def test_flights_run_one_at_a_time_in_order(desk: Desk):
-    first = desk.pilot("run", *desk.job("a", 1))
+    first = desk.pilot("run", *desk.job("a", 30))
     until(lambda: desk.lines() == ["a began"])
     others = [desk.pilot("run", *desk.job(name, 0)) for name in "bcd"]
     until(lambda: [r["state"] for r in turn.status()] == ["running"] + ["waiting"] * 3)
     assert [r["flight"] for r in turn.status()] == [1, 2, 3, 4]
+    desk.finish("a")
     assert [end(p) for p in (first, *others)] == [0] * 4
     assert desk.lines() == [f"{name} {what}" for name in "abcd" for what in ("began", "ended")]
     assert turn.status() == []
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [("XDG_RUNTIME_DIR", "other"), ("XDG_RUNTIME_DIR", None), ("XDG_STATE_HOME", "other")],
+)
+def test_an_account_has_one_queue_in_every_environment(
+    desk: Desk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str, value: str | None
+):
+    # A command that has not opened the card yet cannot be seen on it. Only the queue keeps the other one away.
+    seen, desk.cards = desk.cards, tmp_path / "unseen"
+    slow, quick = desk.job("a", 30), desk.job("b", 0)
+    desk.cards = seen
+    monkeypatch.setenv(variable, str(tmp_path / "one"))
+    running = desk.pilot("run", *slow)
+    until(lambda: desk.lines() == ["a began"])
+    if value:
+        monkeypatch.setenv(variable, str(tmp_path / value))
+    else:
+        monkeypatch.delenv(variable)
+    waiting = desk.pilot("run", *quick)
+    until(lambda: [r["state"] for r in turn.status()] == ["running", "waiting"])
+    desk.finish("a")
+    assert [end(running), end(waiting)] == [0, 0]
+    assert desk.lines() == ["a began", "a ended", "b began", "b ended"]
+
+
+def test_the_queue_must_be_private(tmp_path: Path):
+    client.home()
+    (tmp_path / "account/.local/state/tt-pilot/run").chmod(0o770)
+    with pytest.raises(SystemExit, match="only you"):
+        client.home()
 
 
 def test_killed_waiter_leaves_the_queue(desk: Desk):
@@ -155,6 +194,40 @@ def test_stop_reaches_the_process_with_the_card(desk: Desk):
     assert main(["stop", "1"]) == 0
     assert end(running) == main(["wait", "1"]) == 3
     assert desk.lines() == ["a began", "a closed"]
+
+
+# Has the card open, and says when somebody interrupts it, but goes on.
+STUBBORN = """
+import os, signal, sys, time
+from pathlib import Path
+cards, log = map(Path, sys.argv[1:])
+def say(what):
+    with log.open("a") as file:
+        file.write(what + "\\n")
+signal.signal(signal.SIGINT, lambda *_: say("interrupted"))
+(cards / "0").mkdir(parents=True)
+(cards / "0/pids").write_text(str(os.getpid()))
+say("began")
+end = time.monotonic() + 30
+while time.monotonic() < end:
+    time.sleep(0.1)
+"""
+
+
+@pytest.mark.parametrize("kind", ["run", "record"])
+def test_only_a_second_stop_ends_a_command_that_ignores_the_first(desk: Desk, kind: str):
+    code = [sys.executable, "-c", STUBBORN, str(desk.cards), str(desk.log)]
+    running = desk.pilot(kind, "--", *code)
+    until(lambda: desk.lines() == ["began"])
+    collector = Recording.find().collector
+    assert collector
+    assert collector.signal(signal.SIGTERM)  # as `stop` does, without the wait for the end
+    until(lambda: desk.lines() == ["began", "interrupted"])
+    assert Recording.find().status == "running"
+    assert main(["stop", "latest"]) == 0
+    assert end(running) == 128 + signal.SIGTERM
+    assert Recording.find().status == "stopped"
+    assert desk.lines() == ["began", "interrupted"]
 
 
 SERVER = """

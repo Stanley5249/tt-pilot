@@ -27,6 +27,7 @@ from tt_pilot.compare import __doc__ as compare_help
 from tt_pilot.decide import NOISE_PERCENT, Least
 from tt_pilot.evidence import open_evidence, open_recording, rows_from
 from tt_pilot.handover import hand_over
+from tt_pilot.process import Process
 from tt_pilot.programs import by_command
 from tt_pilot.programs import compare as compare_recordings
 from tt_pilot.record import BUFFER_MB, attach, record
@@ -309,7 +310,7 @@ def _attach(folder: Path, args: argparse.Namespace) -> int:
         raise LookupError(f"{spool} holds no flight recorder files")
     recording = previous or _create(["attach", str(spool)], args)
     if previous:
-        recording.collector_pid = os.getpid()
+        recording.collector = Process.current()
         recording.save()
     else:
         (recording.path / "spool").symlink_to(spool)

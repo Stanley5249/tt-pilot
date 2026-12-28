@@ -42,12 +42,15 @@ The worker imports the `tt_pilot` package from tt-pilot's environment and nothin
 
 ## Who has the card?
 
-[turn.py](../src/tt_pilot/turn.py) queues flights with file locks, so no service has to run. Each waiting flight locks a ticket named after its number. The lowest live ticket takes the lock of the card.
+[turn.py](../src/tt_pilot/turn.py) queues flights with file locks, so no service has to run. Each waiting flight locks a numbered ticket that names the flight. The lowest live ticket takes the lock of the card.
 
+- An account has one queue and one warm worker per boot, under `~/.local/state/tt-pilot/run`. The home folder comes from the user database, so a shell cannot leave the queue by changing `HOME` or an `XDG_*` variable. Logging out can delete `$XDG_RUNTIME_DIR` while a command still runs, so the queue cannot live there.
 - The kernel frees the locks of a process that dies. A killed waiter cannot block the queue.
 - A command inherits the lock of the card. If only tt-pilot is killed, the command keeps its turn.
 - tt-pilot unlocks the card when the command ends, even if a daemon from the command still has the file open.
 - The warm worker never holds the lock. A flight with another command closes the idle worker first.
+- A saved process has its number, its boot and the time it started, because the kernel reuses numbers. [process.py](../src/tt_pilot/process.py) checks all three behind a pidfd before it sends a signal. Without pidfd support, it checks them just before the signal. Older flights stored only a process number. Their results remain readable, but `stop` cannot verify who owns that number and refuses to signal it.
+- `run` and `record` handle requests to stop in the same [`Job`](../src/tt_pilot/turn.py).
 - `TT_PILOT_HELD` names the flight that a process belongs to. A tt-pilot inside that flight takes no second turn.
 
 ## What survives between commands?

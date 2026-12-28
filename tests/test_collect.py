@@ -14,11 +14,12 @@ import duckdb
 import pytest
 from conftest import PID, Op, Process, ask, collect, new_flight, rows, workload
 
-from tt_pilot import client
+from tt_pilot import client, process
 from tt_pilot.cli import main
 from tt_pilot.collect import Collector
 from tt_pilot.evidence import open_evidence
 from tt_pilot.handover import claim, hand_over
+from tt_pilot.process import Process as Identity
 from tt_pilot.record import record
 from tt_pilot.recording import Recording, expire, flights
 
@@ -299,10 +300,83 @@ def test_names_a_run_whose_collector_died() -> None:
     recording = new_flight()
     assert recording.status == "running"
     with subprocess.Popen([sys.executable, "-c", ""]) as gone:
-        recording.collector_pid = gone.pid
+        recording.collector = Identity.find(gone.pid)
         os.waitid(os.P_PID, gone.pid, os.WEXITED | os.WNOWAIT)
         assert recording.status == "collector died"  # a zombie, as long as `compare` runs
     assert recording.status == "collector died"
+
+
+@pytest.fixture
+def bystander() -> Iterator[subprocess.Popen[bytes]]:
+    """A program that got the number of a collector that died."""
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]) as process:
+        yield process
+        process.kill()
+
+
+@pytest.mark.parametrize("saved", ["identity", "other boot", "number"])
+def test_a_reused_number_is_not_the_collector(
+    saved: str, bystander: subprocess.Popen[bytes], capsys: pytest.CaptureFixture[str]
+) -> None:
+    flight = new_flight()
+    now = Identity.find(bystander.pid)
+    assert now
+    boot, _, tick = now.started.partition(":")
+    started = {"identity": f"{boot}:{int(tick) - 1}", "other boot": f"0:{tick}", "number": ""}
+    flight.collector = Identity(bystander.pid, started[saved])
+    flight.save()
+    os.utime(flight.path / "run.json", (1, 1))  # before the bystander started
+    assert Recording.find().status == "collector died"
+    assert main(["stop", "latest"]) == 2
+    assert "collector died" in capsys.readouterr().err
+    assert bystander.poll() is None
+
+
+def test_a_copied_legacy_flight_cannot_claim_a_live_process() -> None:
+    flight = new_flight()
+    file = flight.path / "run.json"
+    content = json.loads(file.read_text())
+    del content["collector_started"]
+    file.write_text(json.dumps(content))
+    assert Recording.find().collector is None
+    assert main(["stop", "latest"]) == 2
+
+
+@pytest.mark.parametrize("pidfd", [True, False])
+def test_a_signal_reaches_only_the_process_that_was_saved(
+    pidfd: bool,  # noqa: FBT001
+    bystander: subprocess.Popen[bytes],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(process, "PIDFD", pidfd)
+    found = Identity.find(bystander.pid)
+    assert found
+    assert not Identity(found.pid, "earlier").signal(signal.SIGKILL)
+    assert bystander.poll() is None
+    assert found.signal(signal.SIGKILL)
+    assert bystander.wait(timeout=20) == -signal.SIGKILL
+    assert not found.signal(signal.SIGKILL)
+
+
+def test_a_number_reused_after_the_check_gets_no_signal(
+    bystander: subprocess.Popen[bytes], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = Identity.find(bystander.pid)
+    assert found
+
+    def signaled(pid: int, _: int) -> None:
+        pytest.fail(f"signaled whatever has the number {pid} now")
+
+    def ends_after_the_check(_: Identity) -> bool:
+        bystander.kill()
+        bystander.wait(timeout=20)
+        monkeypatch.setattr(os, "kill", signaled)
+        return True
+
+    monkeypatch.setattr(Identity, "runs", ends_after_the_check)
+    ran = found.signal(signal.SIGTERM)
+    monkeypatch.undo()
+    assert not ran
 
 
 def test_each_flight_of_a_worker_gets_its_own_rows(process: Process, tmp_path: Path) -> None:
@@ -310,12 +384,21 @@ def test_each_flight_of_a_worker_gets_its_own_rows(process: Process, tmp_path: P
     folder = tmp_path / "state" / "worker"
     folder.mkdir(parents=True)
     (folder / "spool").symlink_to(process.path.parent)
-    Recording(folder, "worker", disk_mb=0, collector_pid=0).save()
+    Recording(folder, "worker", disk_mb=0, collector=None).save()
     process.open_chip()
     process.capture(1, "Op1DeviceOperation")
     with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]) as worker:
+        identity = Identity.find(worker.pid)
+        assert identity
         collector = subprocess.Popen(
-            [sys.executable, "-m", "tt_pilot.record", str(folder), str(worker.pid)]
+            [
+                sys.executable,
+                "-m",
+                "tt_pilot.record",
+                str(folder),
+                str(worker.pid),
+                identity.started,
+            ]
         )
         found: list[Path] = []
         for i in (1, 2):
@@ -403,7 +486,7 @@ def test_a_new_workers_first_command_records_into_its_own_recording(
 
 
 def test_a_collector_that_does_not_answer_is_reported(tmp_path: Path) -> None:
-    Recording(tmp_path, "worker", collector_pid=0).save()
+    Recording(tmp_path, "worker", collector=None).save()
     with pytest.raises(LookupError, match="does not answer"):
         hand_over(tmp_path, timeout=0.1)
 

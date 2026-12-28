@@ -22,6 +22,7 @@ import numpy as np
 import numpy.typing as npt
 
 from tt_pilot.client import say
+from tt_pilot.process import stat
 from tt_pilot.recording import Recording
 
 HEADER = struct.Struct("<8s4Q")
@@ -185,12 +186,12 @@ COPY (SELECT {pid}::UINTEGER AS pid, * FROM stream) TO '{temporary}'
             return
         with (folder / f"{os.getpid()}.jsonl").open("a", newline="\n") as log:
             for pid in (*(int(process.name) for process in self.spool.glob("[0-9]*")), os.getpid()):
-                try:
-                    stat = Path(f"/proc/{pid}/stat").read_text().rpartition(") ")[2].split()
-                except (FileNotFoundError, ProcessLookupError):
+                if not (fields := stat(pid)):
                     continue
-                cpu_ns = (int(stat[11]) + int(stat[12])) * 1_000_000_000 // os.sysconf("SC_CLK_TCK")
-                values = [pid, int(stat[21]) * mmap.PAGESIZE, cpu_ns, free]
+                cpu_ns = (
+                    (int(fields[11]) + int(fields[12])) * 1_000_000_000 // os.sysconf("SC_CLK_TCK")
+                )
+                values = [pid, int(fields[21]) * mmap.PAGESIZE, cpu_ns, free]
                 log.write(json.dumps({"name": "process", "start_ns": now, "args": values}) + "\n")
 
 

@@ -19,7 +19,9 @@ tt-pilot run tt-smi -r                   # resets the card between two jobs
 
 In a script with several steps, put `tt-pilot run` before each step. Other jobs can then run in between. A script that runs as one flight keeps the card until its last step, and `tt-pilot` commands inside it share that turn.
 
-`stop` looks for the process that has the card open. It sends SIGTERM if that process, or a parent running the same program, handles it, as vLLM does. Otherwise it sends SIGINT, because SIGTERM ends Python before it can close the card. A second `stop` sends SIGTERM to the whole command.
+`stop` looks for the process that has the card open. It sends SIGTERM if that process, or a parent running the same program, handles it, as vLLM does. Otherwise it sends SIGINT, because SIGTERM ends Python before it can close the card. A second `stop` sends SIGTERM to the whole command, for `run` and `record` alike. Pressing Ctrl-C again only repeats the first request.
+
+The queue belongs to your account on this machine, whatever the shell sets for `HOME` or `XDG_RUNTIME_DIR`. Other accounts, including root, have queues of their own. A flight only sees their programs once they open the card, as it does for programs without a turn.
 
 A program started without tt-pilot has no turn. Flights wait until it closes the card, and `status` lists it as `no turn`. It can still take the card between two flights, and a direct `tt-smi -r` can break a running flight.
 

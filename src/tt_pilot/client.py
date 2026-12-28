@@ -4,10 +4,12 @@ import contextlib
 import fcntl
 import json
 import os
+import pwd
 import select
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -15,12 +17,13 @@ import tempfile
 import threading
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from tt_pilot import hang
 from tt_pilot.deadline import GRACE
+from tt_pilot.process import Process, boot
 
 # Installed packages read these when they are imported, and they stay imported.
 PREFIXES = (
@@ -63,12 +66,29 @@ def say(text: str) -> None:
     sys.stderr.write(f"tt-pilot: {text}\n")
 
 
+def account() -> Path:
+    """The home folder of this account from the user database, because each shell can set its own $HOME."""
+    try:
+        return Path(pwd.getpwuid(os.geteuid()).pw_dir)
+    except KeyError:
+        sys.exit(f"tt-pilot: user {os.geteuid()} has no home folder in the user database")
+
+
 def home() -> Path:
-    """Where the worker's socket, lock and log are. There is one card, so there is one worker."""
+    """Where the queue and the worker's socket, lock and log are. There is one card, so there is one queue and one worker.
+
+    No variable of the environment moves it, or two shells of an account could both get the card. $XDG_RUNTIME_DIR also
+    goes away when the user logs out, while a command may still run. Locks and processes end with a boot, so each boot
+    has its own folder.
+    """
+    boots = account() / ".local/state/tt-pilot/run"
+    boots.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Only the user may reach these folders. Whoever reaches the socket can run code.
-    private = os.environ.get("XDG_RUNTIME_DIR") or Path.home() / ".cache"
-    path = Path(private) / "tt-pilot"
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    found = boots.lstat()
+    if not stat.S_ISDIR(found.st_mode) or found.st_uid != os.geteuid() or found.st_mode & 0o077:
+        sys.exit(f"tt-pilot: {boots} must be a folder that only you can open, as after `chmod 700`")
+    path = boots / boot()[:8]  # a socket's path has at most 107 bytes
+    path.mkdir(mode=0o700, exist_ok=True)
     return path
 
 
@@ -150,14 +170,15 @@ def users() -> dict[int, str]:
 def kill(client: socket.socket) -> None:
     """End the worker of a connection at once. A worker in a hung TTNN call cannot end itself."""
     peer = client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
-    pid = struct.unpack("3i", peer)[0]
+    if not (process := Process.find(struct.unpack("3i", peer)[0])):
+        return
     # The worker may have ended and its number gone to another program.
     try:
-        command = Path(f"/proc/{pid}/cmdline").read_bytes()
+        command = Path(f"/proc/{process.pid}/cmdline").read_bytes()
     except OSError:
         return
-    if pid > 0 and b"tt_pilot.worker" in command:
-        os.kill(pid, signal.SIGKILL)
+    if b"tt_pilot.worker" in command:
+        process.signal(signal.SIGKILL)
 
 
 def status() -> Any:
@@ -177,21 +198,19 @@ def status() -> Any:
 def stop() -> None:
     """End the worker after the commands that wait for it."""
     status()
-    pid = home() / "pid"
     if client := connect():
         next(ask({"do": "stop"}, client), None)
-    while pid.exists() and alive(pid.read_text()):
+    while resident():
         time.sleep(0.05)
 
 
-def alive(pid: str) -> bool:
-    """Whether a process runs. One that ended stays a zombie while its parent, maybe us, ignores it."""
+def resident() -> Process | None:
+    """Return the process of the warm worker while it runs."""
     try:
-        state = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0]
-        # The first thread can end before the others, which still hold the card.
-        return state != "Z" or len(list(Path(f"/proc/{pid}/task").iterdir())) > 1
-    except OSError:
-        return False
+        process = Process(**json.loads((home() / "process.json").read_text()))
+    except (FileNotFoundError, ValueError):  # none yet, or it is being written
+        return None
+    return process if process.runs() else None
 
 
 def reset() -> None:
@@ -237,7 +256,7 @@ def worker() -> tuple[socket.socket, str]:
             reason = "the last worker did not close the card"
         recorder_env = start_recording()
         with (home() / "log").open("a") as log:
-            process = subprocess.Popen(  # noqa: S603
+            child = subprocess.Popen(  # noqa: S603
                 [python(), "-P", "-c", START, str(PACKAGE.parent), str(home() / "socket")],
                 # The worker outlives our turn, so it must not look like a part of it.
                 env={k: v for k, v in os.environ.items() if k != "TT_PILOT_HELD"}
@@ -249,11 +268,15 @@ def worker() -> tuple[socket.socket, str]:
                 start_new_session=True,
                 cwd=home(),  # tt-metal writes beside it unless its variables name another folder
             )
-        (home() / "pid").write_text(str(process.pid), newline="\n")
+        if not (
+            process := Process.find(child.pid)
+        ):  # we did not wait for it, so its number is still taken
+            raise OSError(f"cannot read /proc/{child.pid}/stat")
+        (home() / "process.json").write_text(json.dumps(asdict(process)), newline="\n")
         if recorder_env:
-            follow(process.pid)
+            follow(process)
         while not (client := connect()):
-            if process.poll() is not None:
+            if child.poll() is not None:
                 sys.exit(f"tt-pilot: the worker did not start, see {home() / 'log'}")
             time.sleep(0.02)
         return client, reason
@@ -291,7 +314,7 @@ def start_recording() -> dict[str, str]:
         "worker",
         level=level,
         disk_mb=RECORD_DISK_MB,
-        collector_pid=0,  # the collector writes its own when it starts
+        collector=None,  # the collector writes itself when it starts
     )
     recording.save()
     spool = Path(tempfile.mkdtemp(prefix="tt-pilot-worker-", dir="/dev/shm"))
@@ -310,11 +333,19 @@ def recorder() -> dict[str, Any]:
         return {}
 
 
-def follow(pid: int) -> None:
+def follow(worker: Process) -> None:
     """Start a collector that copies what the worker records until the worker ends."""
     with (home() / "log").open("a") as log:
         subprocess.Popen(  # noqa: S603
-            [sys.executable, "-P", "-m", "tt_pilot.record", recorder()["folder"], str(pid)],
+            [
+                sys.executable,
+                "-P",
+                "-m",
+                "tt_pilot.record",
+                recorder()["folder"],
+                str(worker.pid),
+                worker.started,
+            ],
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=log,

@@ -10,5 +10,5 @@ Before changing the worker, collection or views, read the [architecture](docs/ar
 - Follow the [collection and comparison boundaries](docs/architecture.md#how-does-a-recording-explain-a-change). Keep unknown values NULL. Guard DuckDB's `greatest` and `least` with `CASE` because they skip NULL.
 - Keep [heuristics](docs/decisions.md#label-a-heuristic-and-keep-the-numbers-beside-it) optional or show the label beside its measurements.
 - Treat TT-Metal's `stream.hpp` and `hostdev/flight_recorder.h` as the stream specification. Rename a field when its meaning changes. DuckDB gives `&`, `|`, `<<` and `>>` equal precedence, so write `a | (b << 4)`.
-- Keep an unstarted process's PID at zero and check it before calling `os.kill`. Signaling PID zero reaches our process group.
+- Save a process as a [`Process`](src/tt_pilot/process.py) and signal it with `Process.signal`. A bare PID can belong to another program by then. Use `os.kill` or `os.killpg` only for a child that we have not reaped yet.
 - During `0.x`, remove obsolete fallbacks when replacing commands, configuration or saved formats.
