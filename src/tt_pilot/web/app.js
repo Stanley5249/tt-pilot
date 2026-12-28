@@ -282,7 +282,7 @@ async function summary(work) {
   if (found.program_changes) {
     const replays = records(
       await query(
-        "FROM program_changes WHERE program = 'replay' QUALIFY base_us = max(base_us) OVER (PARTITION BY variant)",
+        "FROM program_changes WHERE program = 'replay' QUALIFY base_us = max(base_us) OVER (PARTITION BY variant) ORDER BY variant",
       ),
     );
     changes(work, replays, "us", "change of a replay on the chip, µs");
@@ -311,7 +311,7 @@ async function summary(work) {
 
 async function output(work, { trial }) {
   const found = await get(`/api/${open.name}/output${trial ? `?trial=${trial}` : ""}`);
-  work.append(el("pre", {}, found));
+  work.append(el("pre", {}, found || "no output"));
   main.scrollTo(0, main.scrollHeight);
 }
 
