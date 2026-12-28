@@ -70,7 +70,7 @@ checks AS (
   UNION ALL SELECT 11, 'chip' || chip || '_recorder_pct', round(100 * busy / core_cycles, 3), grade(100 * busy / core_cycles, 2, 10), 'core time spent on records, ' || round(busy / composed)::INTEGER || ' cycles each; most of it while the core would wait' FROM chip
   UNION ALL SELECT 12, 'chip' || chip || '_reader_pct', round(100 * read_ns / ns, 1), 'ok', 'time that a host thread spent reading this chip' FROM chip
   UNION ALL SELECT 12, 'other_replays_' || variant || coalesce('_' || nullif(phase, ''), ''), 1, 'note', 'the runs of the variant did not replay the same traces as the base in the same order, so program_changes leaves it out' FROM replay_orders WHERE NOT same
-  UNION ALL SELECT 13, 'collector_cpu_pct', round(1e11 * collector_cpu_s / (ended_ns - started_ns), 1), grade(1e11 * collector_cpu_s / (ended_ns - started_ns), 25, 80), 'of one host core; peak memory ' || collector_peak_mb || ' MB' FROM flight WHERE ended_ns IS NOT NULL
+  UNION ALL SELECT 13, 'collector_cpu_pct', round(1e11 * collector_cpu_s / (ended_ns - started_ns), 1), grade(1e11 * collector_cpu_s / (ended_ns - started_ns), 25, 80), 'of one host core; peak memory ' || collector_peak_mb || ' MB' FROM flight WHERE ended_ns - started_ns > 5e9 -- its start costs more than a short flight
   UNION ALL SELECT 14, 'host_free_gb', round(min(d) / 1e9, 1), grade(-min(d) / 1e9, -4, -1), 'least available host memory; largest process ' || round(max(b) / 1e9, 1) || ' GB' FROM events WHERE name = 'process')
 SELECT "check", value, grade, meaning FROM checks WHERE value IS NOT NULL ORDER BY rank, "check";
 COMMENT ON VIEW health IS

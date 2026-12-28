@@ -44,7 +44,7 @@ tt-pilot serve 184                  # the same in a browser, until Ctrl-C
 - `details` has the directory, the commit and the environment.
 - `timeline` opens [Perfetto](perfetto.md).
 
-In a chart of variants, a point is the mean and its bar goes from the fastest to the slowest run.
+In a chart of variants, a point is the mean, its line goes from the fastest to the slowest run, and the band is the range of the base. A change inside that range is grey. The estimated saving is `over_least_us`, the time above the math or the reads of an op. The replay times are of the busiest trace, with the median and the slowest of every group when there are more than 240.
 
 The address holds the view and the SQL, so Back and bookmarks work.
 

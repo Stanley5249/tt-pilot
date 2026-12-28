@@ -47,112 +47,198 @@ function grid(place, rows, options = {}) {
   });
 }
 
-function chart(place, traces, x, layout = {}) {
+const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+const INK = { compute: "#6366f1", data: "#f59e0b", other: "#94a3b8" };
+const inkOf = (limit) => INK[limit.split(":")[0]] ?? INK.other;
+
+function duration(ms, sign = "") {
+  if (ms == null) return "–";
+  const [value, unit] =
+    Math.abs(ms) >= 1000
+      ? [ms / 1000, "s"]
+      : Math.abs(ms) >= 1 || !ms
+        ? [ms, "ms"]
+        : [ms * 1000, "µs"];
+  return `${value > 0 ? sign : ""}${Number(value.toPrecision(3))} ${unit}`;
+}
+
+/** A panel of the dashboard. */
+function card(place, title, wide = false) {
+  const box = el(
+    "section",
+    { className: wide ? "card wide" : "card" },
+    title && el("h2", {}, title),
+  );
+  place.append(box);
+  return box;
+}
+
+function figure(place, label, value, more, href, tone = "") {
+  place.append(
+    el(
+      "a",
+      { className: "card figure", href },
+      label,
+      el("strong", { className: tone }, value),
+      el("small", {}, more),
+    ),
+  );
+}
+
+function chart(place, traces, layout = {}) {
   const box = place.appendChild(el("div"));
-  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
-  const line = dark ? "#444" : "#e5e5e5";
-  const axis = { gridcolor: line, zerolinecolor: dark ? "#999" : "#444", automargin: true };
-  const rows = new Set(traces.flatMap((trace) => trace.y)).size;
+  const axis = {
+    gridcolor: dark ? "#2a2d36" : "#eef0f4",
+    zerolinecolor: dark ? "#4b5060" : "#cbd0da",
+    automargin: true,
+  };
   Plotly.newPlot(
     box,
     traces,
     {
-      height: 90 + 24 * rows,
-      margin: { l: 10, r: 10, t: 10, b: 40 },
-      font: { family: "system-ui", size: 12, color: dark ? "#ddd" : "#222" },
+      height: 240,
+      margin: { l: 8, r: 8, t: 8, b: 8 },
+      font: {
+        family: "Inter, system-ui, sans-serif",
+        size: 12,
+        color: dark ? "#c5c9d3" : "#475069",
+      },
       paper_bgcolor: "transparent",
       plot_bgcolor: "transparent",
+      colorway: ["#6366f1", "#f59e0b", "#10b981", "#ec4899", "#0ea5e9", "#84cc16"],
+      barcornerradius: 5,
+      bargap: 0.35,
+      showlegend: false,
+      legend: { orientation: "h", y: 1.12 },
+      hoverlabel: { bordercolor: "transparent" },
       ...layout,
-      xaxis: { ...axis, title: { text: x } },
-      yaxis: { ...axis, autorange: "reversed", ticksuffix: "  ", ...layout.yaxis },
+      xaxis: { ...axis, ...layout.xaxis },
+      yaxis: { ...axis, ...layout.yaxis },
     },
-    { responsive: true, displaylogo: false },
+    { responsive: true, displayModeBar: false },
   );
   return box;
 }
 
+/** One bar per row with its value beside it. */
+function bars(place, rows, color, label) {
+  const text = rows.map(label);
+  return chart(
+    place,
+    [
+      {
+        type: "bar",
+        orientation: "h",
+        x: rows.map((row) => row.x),
+        y: rows.map((row) => row.name),
+        marker: { color: rows.map(color) },
+        text,
+        textposition: "outside",
+        cliponaxis: false,
+        hovertemplate: "%{y}<br>%{text}<extra></extra>",
+      },
+    ],
+    {
+      height: 40 + 30 * rows.length,
+      margin: { l: 8, r: 90, t: 0, b: 0 },
+      xaxis: { showticklabels: false, showgrid: false },
+      yaxis: { autorange: "reversed", ticksuffix: "   ", showgrid: false },
+    },
+  );
+}
+
 /** The change of each variant with the range of its runs, and the range of the base around zero. */
-function changes(place, rows, unit, title) {
-  const base = `base_${unit}`;
-  const range = (row, prefix, zero) => [
-    row[`${prefix}fastest_run_${unit}`] - zero,
-    row[`${prefix}slowest_run_${unit}`] - zero,
-  ];
-  const points = [
-    { name: "base", x: 0, range: range(rows[0], "base_", rows[0][base]) },
-    ...rows.map((row) => ({
-      name: row.variant,
-      x: row[`change_${unit}`],
-      range: range(row, "", row[base]),
-    })),
-  ];
+function changes(place, rows, unit) {
+  const base = rows[0][`base_${unit}`];
+  const [low, high] = ["fastest", "slowest"].map(
+    (end) => rows[0][`base_${end}_run_${unit}`] - base,
+  );
+  const x = rows.map((row) => row[`change_${unit}`]);
   chart(
     place,
     [
       {
         type: "scatter",
         mode: "markers",
-        marker: { size: 9 },
-        x: points.map((point) => point.x),
-        y: points.map((point) => point.name),
+        marker: { size: 11, color: rows.map((_, i) => toneOf(x[i], high - low, INK)) },
+        x,
+        y: rows.map((row) => row.variant),
         error_x: {
           type: "data",
           symmetric: false,
-          array: points.map((point) => point.range[1] - point.x),
-          arrayminus: points.map((point) => point.x - point.range[0]),
+          thickness: 1.5,
+          width: 5,
+          color: INK.other,
+          array: rows.map((row, i) => row[`slowest_run_${unit}`] - row[`base_${unit}`] - x[i]),
+          arrayminus: rows.map((row, i) => x[i] - row[`fastest_run_${unit}`] + row[`base_${unit}`]),
         },
       },
     ],
-    title,
+    {
+      height: 80 + 34 * rows.length,
+      shapes: [
+        {
+          type: "rect",
+          yref: "paper",
+          x0: low,
+          x1: high,
+          y0: 0,
+          y1: 1,
+          fillcolor: INK.compute,
+          opacity: 0.12,
+          line: { width: 0 },
+        },
+      ],
+      xaxis: { ticksuffix: unit === "ms" ? " ms" : " µs" },
+      yaxis: { range: [rows.length - 0.5, -0.5], ticksuffix: "   ", showgrid: false },
+    },
   );
 }
+/** Whether a change is larger than the runs of the base are apart. */
+const toneOf = (change, spread, tones) =>
+  Math.abs(change) <= spread ? tones.other : change > 0 ? tones.slower : tones.faster;
+Object.assign(INK, { slower: "#ef4444", faster: "#10b981" });
 
 // -- the flights ---------------------------------------------------------------------------------
 
 const clock = new Intl.DateTimeFormat("sv-SE", { dateStyle: "short", timeStyle: "short" });
-const BAD = ["failed", "hung", "lost", "no turn"];
+
 const flights = new Tabulator(document.querySelector("aside"), {
   index: "flight",
   height: "100%",
   layout: "fitColumns",
+  rowHeight: 52,
   placeholder: "0 flights",
   selectableRows: 1,
   columns: [
-    { title: "#", field: "flight", width: 48, hozAlign: "right" },
     {
-      title: "submitted",
-      field: "submitted",
-      width: 88,
-      formatter: (cell) => clock.format(new Date(cell.getValue() * 1000)).slice(5),
-    },
-    {
-      title: "project",
-      field: "project",
-      width: 92,
-      headerFilter: "list",
-      headerFilterParams: { valuesLookup: true, clearable: true },
-    },
-    {
-      title: "note or command",
+      title: "tt-pilot",
       field: "command",
+      headerSort: false,
       headerFilter: "input",
+      headerFilterPlaceholder: "Search",
       headerFilterFunc: (words, _, row) =>
         words
           .toLowerCase()
           .split(/\s+/)
           .every((word) => JSON.stringify(row).toLowerCase().includes(word)),
       formatter: (cell) => {
-        const { note, result, command } = cell.getData();
-        return document.createTextNode(note || result || command);
+        const { flight, state, note, command, project, seconds, submitted } = cell.getData();
+        const when = clock.format(new Date(submitted * 1000)).slice(5);
+        return el(
+          "div",
+          { className: "flight", title: command },
+          el("i", { className: state.replace(" ", "-") }),
+          el("b", {}, note || command.replace(/^(run|record) (--record \d )?/, "")),
+          el(
+            "small",
+            {},
+            [`${flight ?? ""}`, project, submitted && when, duration(seconds * 1000)]
+              .filter(Boolean)
+              .join(" · "),
+          ),
+        );
       },
-      tooltip: (_, cell) => cell.getValue(),
-    },
-    {
-      title: "state",
-      field: "state",
-      width: 68,
-      formatter: (cell) =>
-        el("span", { className: BAD.includes(cell.getValue()) ? "bad" : "" }, cell.getValue()),
     },
   ],
 });
@@ -235,21 +321,21 @@ function head(current) {
     get(`/api/${name}/note`, { method: "PUT", body: event.target.value }).then(refresh, (error) =>
       alert(error.message),
     );
+  const where = [name, about.project, about.branch, about.commit, `${about.seconds ?? 0} s`];
   return [
     el(
       "header",
       {},
-      el("h1", {}, name),
-      el("span", { className: BAD.includes(about.state) ? "bad" : "" }, state),
-      el("span", { className: "quiet" }, `${about.seconds ?? 0} s`),
-      el("code", { title: about.title }, about.title),
       el("input", {
         ariaLabel: "note",
-        placeholder: "note",
+        placeholder: about.title,
         value: about.note,
         disabled: ["running", "waiting"].includes(about.state),
         onchange: save,
       }),
+      el("span", { className: `badge ${about.state}` }, state),
+      el("small", {}, where.filter(Boolean).join(" · ")),
+      about.note && el("code", { title: about.title }, about.title),
     ),
     el("nav", {}, tabs),
   ];
@@ -267,57 +353,112 @@ const query = (sql, keep = false) =>
 const records = ({ columns, rows }) =>
   rows.map((row) => Object.fromEntries(columns.map((name, i) => [name, row[i]])));
 
+// The replays of the busiest trace, in at most 240 points that keep the slowest.
+const TREND = `SELECT min(start_ns) AS start_ns, median(ns) / 1e6 AS median, max(ns) / 1e6 AS slowest FROM (
+  SELECT start_ns, ns, ntile(240) OVER (ORDER BY start_ns) AS part FROM replays JOIN (FROM facts WHERE measure = 'replay') f
+  ON f.of = format('trace {}, chip {}', trace, chip) WHERE ns IS NOT NULL) GROUP BY part ORDER BY part`;
+
 async function summary(work) {
   const { about } = open;
   const found = await get(`/api/${open.name}/summary`);
+  const ask = async (sql) => records(await query(sql));
+  work.className = "board";
   const problem = about.hang || (about.state !== "done" && about.result);
-  if (problem) work.append(el("pre", { className: "bad" }, problem));
-  if (found["failures"]) grid(work, found["failures"]);
-  if (found.facts) grid(work, found.facts).on("rowClick", (_, row) => go(asks(row.getData().see)));
-  if (found.changes) {
-    const steps = records(await query("FROM changes"));
-    for (const [name, rows] of Map.groupBy(steps, (row) => row.case))
-      changes(work, rows, "ms", `change of a step, ms  ${name}`);
-  }
-  if (found.program_changes) {
-    const replays = records(
-      await query(
+  if (problem) card(work, about.state, true).append(el("pre", {}, problem));
+  if (found.failures) grid(card(work, "Failed runs", true), found.failures);
+
+  const steps = found.changes ? await ask("FROM changes ORDER BY variant") : [];
+  const replays = found.program_changes
+    ? await ask(
         "FROM program_changes WHERE program = 'replay' QUALIFY base_us = max(base_us) OVER (PARTITION BY variant) ORDER BY variant",
-      ),
+      )
+    : [];
+  const figures = work.appendChild(el("div", { className: "figures" }));
+  const change = (row, unit, scale, href) => {
+    const spread = row[`base_slowest_run_${unit}`] - row[`base_fastest_run_${unit}`];
+    const value = row[`change_${unit}`];
+    const pct = (100 * value) / row[`base_${unit}`];
+    const tone = toneOf(value, spread, { slower: "slower", faster: "faster", other: "" });
+    figure(
+      figures,
+      row.variant,
+      duration(value * scale, "+"),
+      `${pct > 0 ? "+" : ""}${pct.toFixed(2)}%`,
+      href,
+      tone,
     );
-    changes(work, replays, "us", "change of a replay on the chip, µs");
+  };
+  if (replays.length) for (const row of replays) change(row, "us", 1e-3, asks("program_changes"));
+  else for (const row of steps) change(row, "ms", 1, asks("changes"));
+  for (const { measure, n, median_ms, max_ms, see } of found.facts ?? []) {
+    const wait = measure === "longest wait";
+    const more = wait ? `median ${duration(median_ms)}` : `max ${duration(max_ms)} · n ${n}`;
+    figure(figures, measure, duration(wait ? max_ms : median_ms), more, asks(see));
   }
-  const costs = found["costs"];
-  if (costs) {
-    const kinds = Map.groupBy(costs, (row) => row.limited_by);
-    const bars = [...kinds].map(([name, rows]) => ({
-      type: "bar",
-      orientation: "h",
-      name,
-      marker: { color: { compute: "#1f77b4", data: "#ff7f0e" }[name.split(":")[0]] ?? "#7f7f7f" },
-      x: rows.map((row) => row.us),
-      y: rows.map((row) => row.what),
+
+  if (replays.length) changes(card(work, "Replay change on the chip"), replays, "us");
+  for (const [name, rows] of Map.groupBy(steps, (row) => row.case))
+    changes(card(work, `Step change ${name}`), rows, "ms");
+  if (found.costs) {
+    const place = card(work, "Time per replay");
+    const limits = new Set(found.costs.map((row) => row.limited_by.split(":")[0]));
+    place.firstChild.append(
+      ...[...limits].map((limit) => el("small", { style: `--dot: ${inkOf(limit)}` }, limit)),
+    );
+    const costs = found.costs.map((row) => ({
+      ...row,
+      name: row.what.replace("generic:", ""),
+      x: row.us,
     }));
-    chart(work, bars, "time in a replay, µs", {
-      showlegend: true,
-      legend: { title: { text: "limited by" } },
-      yaxis: { categoryorder: "array", categoryarray: costs.map((row) => row.what) },
-    }).on("plotly_click", () => go(asks("costs(per := 'op')")));
+    bars(
+      place,
+      costs,
+      (row) => inkOf(row.limited_by),
+      (row) => `${duration(row.us / 1000)}  ${row.pct.toFixed(0)}%`,
+    ).on("plotly_click", () => go(asks("costs(per := 'op')")));
+    const saved = costs.filter((row) => row.over_least_us != null);
+    if (saved.length)
+      bars(
+        card(work, "Estimated saving"),
+        saved.map((row) => ({ ...row, x: row.over_least_us })),
+        () => INK.faster,
+        (row) => duration(row.over_least_us / 1000),
+      ).on("plotly_click", () => go(asks("costs(per := 'op')")));
+    const trend = await ask(TREND);
+    const trace = (name, color) => ({
+      name,
+      x: trend.map((row) => (row.start_ns - about.started_ns) / 1e9),
+      y: trend.map((row) => row[name]),
+      mode: "markers",
+      marker: { size: 5, color },
+    });
+    const packed = trend.some((row) => row.slowest !== row.median);
+    if (trend.length > 2)
+      chart(
+        card(work, "Replay time", true),
+        [...(packed ? [trace("slowest", INK.data)] : []), trace("median", INK.compute)],
+        {
+          showlegend: packed,
+          xaxis: { ticksuffix: " s", showgrid: false },
+          yaxis: { ticksuffix: " ms" },
+        },
+      );
   }
   const bad = (found.health ?? []).filter((row) => row.grade === "bad");
-  if (bad.length) grid(work, bad);
+  if (bad.length) grid(card(work, "Health", true), bad);
+  if (!figures.childElementCount) figures.remove();
   if (!work.childElementCount) await output(work, {});
 }
 
 async function output(work, { trial }) {
   const found = await get(`/api/${open.name}/output${trial ? `?trial=${trial}` : ""}`);
-  work.append(el("pre", {}, found || "no output"));
+  card(work, "", true).append(el("pre", {}, found || "no output"));
   main.scrollTo(0, main.scrollHeight);
 }
 
 function details(work) {
   const rows = Object.entries(open.about).map(([name, value]) => ({ name, value }));
-  grid(work, rows, { layout: "fitDataStretch" });
+  grid(card(work), rows, { layout: "fitDataStretch" });
 }
 
 async function compare(work, { base = "", by = "label", chip = "0" }) {
@@ -356,15 +497,15 @@ async function compare(work, { base = "", by = "label", chip = "0" }) {
   );
   if (!base) return;
   const rows = await get(`/api/${open.name}/compare?${new URLSearchParams({ base, by, chip })}`);
-  const largest = rows.slice(0, 16);
-  const bars = {
-    type: "bar",
-    orientation: "h",
-    x: largest.map((row) => row.change_us),
-    y: largest.map((row) => row.name),
-  };
-  chart(work, [bars], "change of a replay, µs");
-  grid(work, rows);
+  bars(
+    card(work, `Replay change since ${base}`),
+    rows
+      .slice(0, 16)
+      .map((row) => ({ ...row, name: row.name.replace("generic:", ""), x: row.change_us })),
+    (row) => (row.change_us > 0 ? INK.slower : INK.faster),
+    (row) => duration(row.change_us && row.change_us / 1000, "+"),
+  );
+  grid(card(work), rows);
 }
 
 // -- data ----------------------------------------------------------------------------------------
@@ -388,7 +529,7 @@ async function data(work, { sql, row }) {
         table: parameters.length ? `${name}()` : name,
         columns: (columns.length ? columns : parameters).join(", "),
       }));
-    grid(work, rows, {
+    grid(card(work), rows, {
       layout: "fitDataStretch",
       initialSort: [{ column: "topic", dir: "asc" }],
     }).on("rowClick", (_, line) => go(asks(line.getData().table)));
@@ -400,7 +541,7 @@ async function data(work, { sql, row }) {
   plot(work, rows);
   const side = el("div", { className: "row" });
   const left = el("div");
-  work.append(el("div", { className: "rows" }, left, side));
+  card(work).append(el("div", { className: "rows" }, left, side));
   const table = grid(left, rows, { maxHeight: "70vh", selectableRows: 1 });
   table.on("rowSelected", (line) => inspect(side, found, line.getData(), sql, rows));
   table.on("tableBuilt", () => {
@@ -537,7 +678,7 @@ function plot(work, rows) {
     ys,
     ys.find((name) => /^(ms|ns|us|loss|total_ms|step_ms)$/.test(name)),
   );
-  work.append(el("form", {}, y, x), box);
+  card(work).append(el("form", {}, y, x), box);
   function draw() {
     const moment = x.value.endsWith("_ns") && open.about?.started_ns;
     const groups = Map.groupBy(
@@ -552,9 +693,10 @@ function plot(work, rows) {
       y: some.map((row) => row[y.value]),
     }));
     box.replaceChildren();
-    chart(box, traces, moment ? "s" : x.value, {
-      height: 260,
-      yaxis: { autorange: true, title: { text: y.value } },
+    chart(box, traces, {
+      showlegend: groups.size > 1,
+      xaxis: { title: { text: moment ? "s" : x.value }, showgrid: false },
+      yaxis: { title: { text: y.value } },
     });
   }
   draw();

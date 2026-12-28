@@ -258,7 +258,7 @@ SUMMARY = {
     "changes": 'SELECT variant, "case", base_ms, ms, change_ms, change_pct, base_slowest_run_ms - base_fastest_run_ms AS base_spread_ms, output, runs FROM changes',
     "failures": "SELECT trial, variant, error FROM trials WHERE error <> ''",
     "program_changes": "SELECT variant, phase, trace_number, chip, program, base_us, new_us, change_us, base_slowest_run_us - base_fastest_run_us AS base_spread_us, clock_pct FROM program_changes QUALIFY row_number() OVER (PARTITION BY variant ORDER BY program <> 'replay', abs(change_us) DESC) <= 6 ORDER BY variant, program <> 'replay', abs(change_us) DESC",
-    "costs": "SELECT what, ops, us + idle_before_us AS us, pct, limited_by FROM costs(per := 'label') WHERE us > 0 LIMIT 8",
+    "costs": "SELECT what, ops, us + idle_before_us AS us, pct, limited_by, over_least_us FROM costs(per := 'label') WHERE us > 0 LIMIT 8",
     "health": "SELECT * FROM health WHERE grade <> 'ok' AND \"check\" <> 'exit_code'",
     "moments": "SELECT what, track, at_s, ms, usual_ms, chip, replay FROM moments LIMIT 5",
     "tables": "SELECT name FROM help WHERE question LIKE 'What did the command measure?%'",
