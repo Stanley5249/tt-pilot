@@ -290,6 +290,9 @@ def test_a_comparison_reports_every_variant(checkout: Path, monkeypatch: pytest.
         ([1.0, 2.0], [1.0], 0.01, "different"),
         ([1.0, 2.0], [1.0, "2.0"], 0.01, "different"),
         ([1.0, 2.0], [1.0, math.nan], 0.01, "different"),
+        ([math.nan], [math.nan], 0.01, "different"),
+        ([math.nan], [0.0], 0.01, "different"),
+        ({"ok": True}, {"ok": 1}, 0.01, "different"),
         ([1001], [1000], 0.01, "different"),  # a tolerance never excuses another token
         ({"loss": 1.0}, {"loss": 1.001}, 0.01, "close"),
     ],
@@ -738,7 +741,9 @@ def test_the_worker_starts_where_tt_pilot_is_not_installed():
     assert Path(file).parent == client.PACKAGE
 
 
-@pytest.mark.parametrize("data", ["", "{}", '{"ms":[]}', '{"ms":[true]}', '{"ms":[null]}'])
+@pytest.mark.parametrize(
+    "data", ["", "{}", '{"ms":[]}', '{"ms":[true]}', '{"ms":[null]}', '{"ms":[-1]}']
+)
 def test_invalid_steps_keep_original_report(checkout: Path, data: str):
     def run(env: dict[str, str], _log: Path, _limit: float) -> client.Ran:
         Path(env["TT_PILOT_REPORT"]).write_text(data)
@@ -748,6 +753,24 @@ def test_invalid_steps_keep_original_report(checkout: Path, data: str):
     comparison.go(1)
     assert comparison.base.error
     assert comparison.history[0]["report_jsonl"] == data
+    comparison.close()
+
+
+@pytest.mark.parametrize(
+    ("data", "message"),
+    [
+        (b'{"ms":[1]}\n{"ms":[2]}', "duplicate case '' on line 2"),
+        (b'{"ms":[1],"output":"\xff"}', "invalid UTF-8"),
+    ],
+)
+def test_bad_report_explains_the_failure(checkout: Path, data: bytes, message: str):
+    def run(env: dict[str, str], _log: Path, _limit: float) -> client.Ran:
+        Path(env["TT_PILOT_REPORT"]).write_bytes(data)
+        return client.Ran(0)
+
+    comparison = Comparison(checkout, run, decide.Least("off"))
+    comparison.go(1)
+    assert message in comparison.history[0]["error"]
     comparison.close()
 
 

@@ -44,15 +44,17 @@ def largest_error(output: Any, base: Any) -> float:
         return max(map(largest_error, output, base), default=0.0)
     if isinstance(output, dict) and isinstance(base, dict) and output.keys() == base.keys():
         return max((largest_error(output[key], base[key]) for key in base), default=0.0)
+    if isinstance(output, bool) or isinstance(base, bool):
+        return 0.0 if output is base else math.inf
     if output == base:
         return 0.0
-    if isinstance(output, float) or isinstance(base, float):
-        try:
-            error = abs(output - base) / max(abs(output), abs(base))
-        except TypeError:
-            return math.inf
-        return error if math.isfinite(error) else math.inf
-    return math.inf
+    if not (isinstance(output, float) or isinstance(base, float)):
+        return math.inf
+    try:
+        error = abs(output - base) / max(abs(output), abs(base))
+    except (TypeError, ZeroDivisionError, OverflowError):
+        error = math.inf
+    return error if math.isfinite(error) else math.inf
 
 
 @dataclass
@@ -69,9 +71,10 @@ class Case:
         """
         if self.output is None or base.output is None:
             return "unchecked"
-        if self.output == base.output:
+        error = largest_error(self.output, base.output)
+        if error == 0:
             return "same"
-        return "close" if largest_error(self.output, base.output) <= tolerance else "different"
+        return "close" if error <= tolerance else "different"
 
 
 @dataclass
@@ -86,8 +89,9 @@ class Tried:
     rounds: int = 0  # runs so far; the worker's recording names each run by variant and round
 
 
-def _cases(text: str) -> list[dict[str, Any]]:
-    lines = []
+def _cases(text: str) -> dict[str, tuple[list[float], Any]]:
+    """Index one run's step times and output by the benchmark's case name."""
+    cases = {}
     for number, line in enumerate(text.splitlines(), 1):
         try:
             case = json.loads(line)
@@ -95,17 +99,22 @@ def _cases(text: str) -> list[dict[str, Any]]:
             raise ValueError(f"the report has a broken line {number}") from error
         if not (isinstance(case, dict) and isinstance(case.get("name", ""), str)):
             raise TypeError(f"invalid case on line {number}")
+        name = case.get("name", "")
+        if name in cases:
+            raise ValueError(f"duplicate case {name!r} on line {number}")
         times = case.get("ms")
         if (
             not isinstance(times, list)
             or not times
-            or not all(type(t) in (int, float) and math.isfinite(t) for t in times)
+            or not all(type(t) in (int, float) and 0 <= t < math.inf for t in times)
         ):
-            raise ValueError(f"expected a nonempty array of step times in ms on line {number}")
-        lines.append(case)
-    if not lines:
+            raise ValueError(
+                f"expected a nonempty array of nonnegative step times in ms on line {number}"
+            )
+        cases[name] = times, case.get("output")
+    if not cases:
         raise ValueError("the report has no cases")
-    return lines
+    return cases
 
 
 class Comparison:
@@ -208,7 +217,12 @@ class Comparison:
         elif not report.exists():
             tried.error = "the benchmark wrote nothing to the file that TT_PILOT_REPORT names"
         # Keep the original JSON lines, including partial output from a failed run.
-        text = report.read_bytes().decode() if report.exists() else ""
+        data = report.read_bytes() if report.exists() else b""
+        try:
+            text = data.decode()
+        except UnicodeDecodeError as error:
+            tried.error = tried.error or f"invalid UTF-8 in the report at byte {error.start}"
+            text = data.decode(errors="replace")
         self.history.append(
             {
                 "variant": tried.name,
@@ -222,23 +236,23 @@ class Comparison:
             }
         )
         try:
-            lines = _cases(text)
+            cases = _cases(text)
         except (ValueError, TypeError) as error:
             tried.error = tried.error or str(error)
             return
-        steps = {found.get("name", ""): len(found["ms"]) for found in lines}
+        steps = {name: len(times) for name, (times, _) in cases.items()}
         wanted = {name: len(case.ms[0]) for name, case in self.base.cases.items()}
         if tried.error:  # the cases before the failure still count
             wanted = {name: n for name, n in wanted.items() if name in steps}
-        if len(steps) < len(lines) or (self.base.cases and steps != wanted):
-            tried.error = f"reported the steps {steps} and not {wanted} as the base"
+        if self.base.cases and steps != wanted:
+            tried.error = tried.error or f"reported the steps {steps} and not {wanted} as the base"
             return
-        for found in lines:
-            case = tried.cases.setdefault(found.get("name", ""), Case())
-            if case.ms and case.output != found.get("output"):
+        for name, (times, output) in cases.items():
+            case = tried.cases.setdefault(name, Case())
+            if not tried.error and case.ms and largest_error(case.output, output) != 0:
                 tried.error = "two runs of this version gave different outputs"
-            case.ms.append(found["ms"])
-            case.output = found.get("output")
+            case.ms.append(times)
+            case.output = output
 
     # -- results -----------------------------------------------------------------------
 
