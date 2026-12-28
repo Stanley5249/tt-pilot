@@ -438,6 +438,27 @@ def _least(text: str) -> Least:
     return least
 
 
+def _seconds(text: str) -> float:
+    seconds = float(text)
+    if not 0 < seconds < float("inf"):
+        raise argparse.ArgumentTypeError("use a positive number of seconds")
+    return seconds
+
+
+def _count(text: str) -> int:
+    count = int(text)
+    if count < 1:
+        raise argparse.ArgumentTypeError("use a positive number")
+    return count
+
+
+def _megabytes(text: str) -> int:
+    size = int(text)
+    if size < 0:
+        raise argparse.ArgumentTypeError("use a nonnegative size")
+    return size
+
+
 def _tolerance(text: str) -> float:
     error = float(text)
     if not 0 <= error < 1:
@@ -518,7 +539,7 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915, one place for the wh
     )
     sub.add_argument(
         "--timeout",
-        type=float,
+        type=_seconds,
         metavar="SECONDS",
         help="interrupt the command after running this long; the wait for the card does not count",
     )
@@ -592,12 +613,12 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915, one place for the wh
     )
     sub.add_argument(
         "--rounds",
-        type=int,
+        type=_count,
         help="rounds per variant (default: 1), or maximum with --least (default: 4)",
     )
     sub.add_argument(
         "--timeout",
-        type=float,
+        type=_seconds,
         help="seconds that a run may take (three times the base's and 45 more)",
     )
     sub.add_argument("argv", nargs=argparse.REMAINDER, help="-- SCRIPT ARGUMENTS")
@@ -619,13 +640,13 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915, one place for the wh
     )
     sub.add_argument(
         "--disk",
-        type=int,
+        type=_megabytes,
         metavar="MB",
         default=DISK_MB,
         help="what it may use. At the limit the oldest op records go. 0 for no limit",
     )
     sub.add_argument(
-        "--buffer", type=int, metavar="MB", default=BUFFER_MB, help="shared memory per process"
+        "--buffer", type=_count, metavar="MB", default=BUFFER_MB, help="shared memory per process"
     )
     sub.add_argument(
         "--attach",

@@ -57,6 +57,8 @@ CARDS = Path("/proc/driver/tenstorrent")
 # The recorder level of new workers: 0 for none, or 1 or 2 as for `tt-pilot record --level`.
 RECORD = "TT_PILOT_RECORD"
 TOP_LEVEL = 2
+HELD = "TT_PILOT_HELD"
+"""The folder of the flight whose turn a process belongs to. A tt-pilot inside of it must not wait for that flight to end."""
 # A worker records every op, but a long session must not fill the disk.
 RECORD_DISK_MB = 2048
 
@@ -71,7 +73,7 @@ def account() -> Path:
     try:
         return Path(pwd.getpwuid(os.geteuid()).pw_dir)
     except KeyError:
-        sys.exit(f"tt-pilot: user {os.geteuid()} has no home folder in the user database")
+        raise LookupError(f"user {os.geteuid()} has no home folder in the user database")
 
 
 def home() -> Path:
@@ -86,7 +88,7 @@ def home() -> Path:
     # Only the user may reach these folders. Whoever reaches the socket can run code.
     found = boots.lstat()
     if not stat.S_ISDIR(found.st_mode) or found.st_uid != os.geteuid() or found.st_mode & 0o077:
-        sys.exit(f"tt-pilot: {boots} must be a folder that only you can open, as after `chmod 700`")
+        raise LookupError(f"{boots} must be a folder that only you can open, as after `chmod 700`")
     path = boots / boot()[:8]  # a socket's path has at most 107 bytes
     path.mkdir(mode=0o700, exist_ok=True)
     return path
@@ -95,7 +97,7 @@ def home() -> Path:
 def python() -> str:
     """The Python of the workload: the first on PATH, as `pixi run` and `uv run` put it there."""
     if not (found := shutil.which("python")):
-        sys.exit(f"tt-pilot: no python on PATH, {WHERE}")
+        raise LookupError(f"no python on PATH, {WHERE}")
     return str(Path(found).absolute())
 
 
@@ -221,8 +223,8 @@ def reset() -> None:
         if done.returncode == 0:
             return
         time.sleep(3)
-    sys.exit(
-        f"tt-pilot: the card does not answer after a reset:\n{done.stdout[-2000:]}{done.stderr[-2000:]}"
+    raise LookupError(
+        f"the card does not answer after a reset:\n{done.stdout[-2000:]}{done.stderr[-2000:]}"
     )
 
 
@@ -243,10 +245,10 @@ def worker() -> tuple[socket.socket, str]:
         stop()
         if busy := users():
             names = "\n".join(f"  {pid} {command}" for pid, command in busy.items())
-            sys.exit(f"tt-pilot: another process uses the card:\n{names}")
+            raise LookupError(f"another process uses the card:\n{names}")
         probe = "import sys; from importlib.util import find_spec; sys.exit(not find_spec('ttnn'))"
         if subprocess.run([python(), "-P", "-c", probe], check=False).returncode:  # noqa: S603
-            sys.exit(f"tt-pilot: {python()} has no TTNN, {WHERE}")
+            raise LookupError(f"{python()} has no TTNN, {WHERE}")
         wanted.write_text(identity(), newline="\n")
         if (home() / "open").exists():
             # The last worker died with the card open, so the card may hang.
@@ -259,9 +261,7 @@ def worker() -> tuple[socket.socket, str]:
             child = subprocess.Popen(  # noqa: S603
                 [python(), "-P", "-c", START, str(PACKAGE.parent), str(home() / "socket")],
                 # The worker outlives our turn, so it must not look like a part of it.
-                env={k: v for k, v in os.environ.items() if k != "TT_PILOT_HELD"}
-                | hang_env()
-                | recorder_env,
+                env={k: v for k, v in os.environ.items() if k != HELD} | hang_env() | recorder_env,
                 stdin=subprocess.DEVNULL,
                 stdout=log,
                 stderr=log,
@@ -277,7 +277,7 @@ def worker() -> tuple[socket.socket, str]:
             follow(process)
         while not (client := connect()):
             if child.poll() is not None:
-                sys.exit(f"tt-pilot: the worker did not start, see {home() / 'log'}")
+                raise LookupError(f"the worker did not start, see {home() / 'log'}")
             time.sleep(0.02)
         return client, reason
 
@@ -290,9 +290,10 @@ def hang_env() -> dict[str, str]:
 
 def record_level() -> int:
     """The recorder level that new workers get."""
-    if (level := int(os.environ.get(RECORD, "1"))) > TOP_LEVEL:
-        sys.exit(f"tt-pilot: {RECORD} can be 0 to {TOP_LEVEL}, not {level}")
-    return level
+    text = os.environ.get(RECORD, "1")
+    if text not in {str(level) for level in range(TOP_LEVEL + 1)}:
+        raise LookupError(f"{RECORD} can be 0 to {TOP_LEVEL}, not {text!r}")
+    return int(text)
 
 
 def start_recording() -> dict[str, str]:
@@ -407,7 +408,7 @@ def run(
         reply, timed_out = _wait(client, answers, timeout)
         break
     else:
-        sys.exit(f"tt-pilot: no worker stays alive, see {home() / 'log'}")
+        raise LookupError(f"no worker stays alive, see {home() / 'log'}")
     problem = (
         hang.diagnostics(home() / "hang" / hang.REPORT, started, message["flight"])
         if reply is None

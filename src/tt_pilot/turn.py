@@ -16,11 +16,10 @@ from pathlib import Path
 from typing import Any, Self
 
 from tt_pilot import client
+from tt_pilot.client import HELD
 from tt_pilot.process import Process, age_ns, stat
 from tt_pilot.recording import Recording, locked, project_of, repository_of
 
-HELD = "TT_PILOT_HELD"
-"""The folder of the flight whose turn a process belongs to. A tt-pilot inside of it must not wait for that flight to end."""
 POLL_SECONDS = 0.3
 STOPPING = 10  # seconds after which `stop` says that a flight still cleans up
 

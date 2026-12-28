@@ -36,8 +36,6 @@ class Least:
         """Repeat only when the caller requests more rounds or a stopping threshold."""
         if limit is None:
             return 4 if self.adaptive else 1
-        if limit < 1:
-            raise LookupError("--rounds must be positive")
         return limit
 
     def ms(self, step: float) -> float:

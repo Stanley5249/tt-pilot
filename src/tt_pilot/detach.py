@@ -9,8 +9,8 @@ import uuid
 from pathlib import Path
 
 from tt_pilot import client
+from tt_pilot.client import HELD
 from tt_pilot.recording import Recording
-from tt_pilot.turn import HELD
 
 ANSWER = "TT_PILOT_DETACHED"
 """Where the service writes the number of its flight."""

@@ -20,6 +20,7 @@ from tt_pilot.compare import Case, Comparison
 from tt_pilot.cores import leave_step_core, step_core
 from tt_pilot.history import open_history
 from tt_pilot.interpreter import Interpreter
+from tt_pilot.recording import flights
 from tt_pilot.variants import EditError, Variant, grid, make, snapshot
 
 # -- kernels ---------------------------------------------------------------------------
@@ -554,8 +555,36 @@ def test_a_new_worker_names_what_changed(tmp_path: Path, monkeypatch: pytest.Mon
     names = "Python executable, copy of tt-pilot, HF_TOKEN, TT_PILOT_RECORD"
     assert client.changed(old) == names
     monkeypatch.setenv("PATH", "")
-    with pytest.raises(SystemExit, match="pixi run"):
+    with pytest.raises(LookupError, match="pixi run"):
         client.python()
+
+
+@pytest.mark.parametrize("level", ["x", "-1", "3"])
+def test_an_unknown_recorder_level_ends_before_the_flight(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], level: str
+):
+    monkeypatch.setenv("TT_PILOT_RECORD", level)
+    assert cli.main(["run", "-c", "pass"]) == 2
+    assert f"TT_PILOT_RECORD can be 0 to 2, not '{level}'" in capsys.readouterr().err
+    assert not flights()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["run", "--timeout", "0", "bench.py"],
+        ["compare", "--timeout", "-1", "--", "bench.py"],
+        ["compare", "--rounds", "0", "--", "bench.py"],
+        ["record", "--disk", "-1", "--", "true"],
+        ["record", "--buffer", "0", "--", "true"],
+    ],
+)
+def test_options_out_of_range_end_before_the_flight(argv: list[str]):
+    # Before `-d` submits a service, which would only fail later in its log.
+    with pytest.raises(SystemExit) as end:
+        cli.main(argv)
+    assert end.value.code == 2
+    assert not flights()
 
 
 # -- hang reports ------------------------------------------------------------------
