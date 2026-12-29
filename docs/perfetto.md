@@ -88,4 +88,4 @@ Two versions of a model had ops of the same length, but replays of 0.90 ms and 0
 ## Check what you see
 
 - Slices are cut at the ends of a part. Their details still describe the full event.
-- Perfetto draws a counter flat until its next value. A track `missing records` marks the times without records, so look there before you trust a flat line or an idle chip.
+- Perfetto draws a counter flat until its next value. A track `missing records` marks the times without records, and the counter `overwritten` counts the lost ones. Look there before you trust a flat line or an idle chip.
