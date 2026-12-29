@@ -75,7 +75,7 @@ said AS (SELECT a AS pid, arg_max(text, start_ns) AS program FROM events WHERE n
 named AS (SELECT pid, if(pid = (SELECT collector_pid FROM this), 'tt-pilot', concat_ws(' ', 'process', program)) AS name FROM found LEFT JOIN said USING (pid))
 SELECT pid::UINTEGER AS pid, name || if(count(*) OVER (PARTITION BY name) > 1, ' ' || row_number() OVER (PARTITION BY name ORDER BY pid), '') AS name FROM named;
 COMMENT ON TABLE processes IS
-'One process that recorded something, or whose memory and CPU were measured.';
+'One process that recorded something, or whose memory and CPU were measured. `counters` has the values.';
 
 -- An op may create several programs, one for each range of chips. The widest one names it, and of equally wide ones the
 -- lowest number, so that every build gives the same answer. In the recordings we checked, such programs had the same

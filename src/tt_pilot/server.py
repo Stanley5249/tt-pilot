@@ -103,7 +103,7 @@ def _flight(request: Request) -> Response:
     about = {"hang": flight.hang, "recorded": flight.recorded}
     about |= {"environment": flight.environment, "output": flight.output.exists()}
     about |= {"source_diff": diff.read_text(errors="replace") if diff.exists() else ""}
-    about |= {"trials": [f.row() for f in reversed(Flight.all()) if f.parent == flight.number]}
+    about |= {"trials": [trial.row() for trial in flight.trials()]}
     return _json(flight.row() | about)
 
 

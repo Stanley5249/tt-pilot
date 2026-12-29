@@ -110,7 +110,10 @@ def caller() -> tuple[str, str]:
 
 def reason(log: Path) -> str:
     """The line of a log that says why a run failed."""
-    lines = [x.strip() for x in log.read_text(errors="replace").splitlines() if x.strip()]
+    text = log.read_text(errors="replace")
+    # The last warning of nanobind has no line break, so what follows would hide behind it.
+    text = text.replace("nanobind.readthedocs.io/en/latest/refleaks.html", "\n")
+    lines = [x.strip() for x in text.splitlines() if x.strip()]
     for i, line in enumerate(lines):
         if "error:" in line:  # of the compiler
             # Kernels are built from a copy. Its folder says nothing.
@@ -363,6 +366,10 @@ class Flight:
             del words[0]
         shown = shlex.join(f".../{Path(a).name}" if a.startswith("/") else a for a in words)
         return f"{shown} ({shlex.join(ours)})" if ours else shown
+
+    def trials(self) -> "list[Flight]":
+        """Return the runs of a comparison, the oldest first."""
+        return [flight for flight in reversed(Flight.all()) if flight.parent == self.number]
 
     @property
     def seconds(self) -> float:

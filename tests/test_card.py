@@ -370,7 +370,9 @@ def test_status_survives_a_ticket_without_a_folder():
 
 
 def test_a_failed_flight_says_why(desk: Desk):
-    code = "import sys; print('RuntimeError: no memory'); print('bye'); sys.exit(3)"
+    # nanobind ends its warning without a line break.
+    warning = "See https://nanobind.readthedocs.io/en/latest/refleaks.html"
+    code = f"import sys; print('{warning}RuntimeError: no memory'); print('bye'); sys.exit(3)"
     desk.pilot("run", sys.executable, "-c", code).join()
     assert Flight.find().result == "RuntimeError: no memory"
 

@@ -91,14 +91,10 @@ def make(variant: Variant, base: Path, target: Path) -> str:
     return found
 
 
-# The tools come from the base. A variant that held its own copy would run that old copy, which may lack options.
-TOOLS = ("tt_pilot",)
-
-
 def snapshot(root: Path, target: Path) -> Path:
     """Freeze the workload sources without the tools or stale bytecode."""
-    # Old bytecode could win against a source that changed within the same second.
-    old = shutil.ignore_patterns("__pycache__", *TOOLS)
+    # Old bytecode could win against a source that changed within the same second. An old copy of tt-pilot may lack options.
+    old = shutil.ignore_patterns("__pycache__", "tt_pilot")
     shutil.copytree(root / "src", target / "src", ignore=old)
     return target
 
@@ -269,15 +265,13 @@ def compare(sides: dict[str, list[Flight]], by: str = "label") -> dict[str, Any]
 
 def broken(parent: Flight) -> list[str]:
     """Say why each run failed that did."""
-    trials = [f for f in reversed(Flight.all()) if f.parent == parent.number]
-    return [f"{f.variant} failed: {f.result}" for f in trials if f.state == "failed"]
+    return [f"{f.variant} failed: {f.result}" for f in parent.trials() if f.state == "failed"]
 
 
 def trials(parent: Flight) -> dict[str, list[Flight]]:
     """Return the trials of a comparison by variant, without those that failed and the one that warmed the card."""
     found: dict[str, list[Flight]] = {BASE: []}
-    for flight in reversed(Flight.all()):
-        ours = flight.parent == parent.number and flight.variant and flight.state == "done"
-        if ours and (flight.variant, flight.round) != (BASE, 0):
+    for flight in parent.trials():
+        if flight.state == "done" and (flight.variant, flight.round) != (BASE, 0):
             found.setdefault(flight.variant, []).append(flight)
     return found

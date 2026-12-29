@@ -265,7 +265,7 @@ def _show(args: argparse.Namespace) -> int:
     row["commit"] = f"{flight.commit} {edits if flight.dirty else ''}".strip()
     row["worker"] = ", ".join(f"{k} {v}" for k, v in flight.worker.items() if v not in (None, []))
     left_out = {"flight", "title", "dirty", "session", "started_ns", "ended_ns", "project"}
-    inside = [str(f.number) for f in reversed(Flight.all()) if f.parent == flight.number]
+    inside = [str(trial.number) for trial in flight.trials()]
     row |= {"flights": ", ".join(inside), "tables": ", ".join(tables)}
     for name, value in ({"flight": flight.number} | row).items():
         if value not in (None, "") and (name == "flight" or name not in left_out):
@@ -421,7 +421,7 @@ def _tables(args: argparse.Namespace) -> int:
 
 
 def _perfetto(args: argparse.Namespace) -> int:
-    from tt_pilot import perfetto
+    from tt_pilot import perfetto, server
 
     flight = Flight.find(args.flight)
     if args.output:
@@ -436,17 +436,14 @@ def _perfetto(args: argparse.Namespace) -> int:
     part = "&".join(
         f"{k}={v:g}" for k, v in (("from", args.begin), ("to", args.end)) if v is not None
     )
-    return _open(f"/{flight.number}/perfetto{'?' if part else ''}{part}", args.port)
+    server.serve(f"/{flight.number}/perfetto{'?' if part else ''}{part}", args.port)
+    return 0
 
 
 def _serve(args: argparse.Namespace) -> int:
-    return _open(f"/{Flight.find(args.flight).number}" if args.flight else "/", args.port)
-
-
-def _open(path: str, port: int) -> int:
     from tt_pilot import server
 
-    server.serve(path, port)
+    server.serve(f"/{Flight.find(args.flight).number}" if args.flight else "/", args.port)
     return 0
 
 
