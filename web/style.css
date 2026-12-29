@@ -219,7 +219,7 @@ nav button {
   color: var(--quiet);
 }
 nav button svg,
-.out svg {
+.part svg {
   fill: none;
   stroke: currentColor;
   stroke-width: 1.5;
@@ -506,11 +506,24 @@ input.note:disabled {
   border-bottom: 2px solid transparent;
   margin-bottom: -1px;
 }
-.tabs .out {
-  color: var(--accent);
-  display: inline-flex;
+.part {
+  display: flex;
   align-items: center;
+  gap: 6px;
+  flex: none;
+  color: var(--quiet);
+}
+.part input {
+  width: 64px;
+  padding: 0 7px;
+  appearance: textfield;
+}
+.part input::-webkit-inner-spin-button {
+  display: none;
+}
+.part button {
   gap: 5px;
+  color: var(--accent);
 }
 .tabs a:hover {
   color: var(--ink);

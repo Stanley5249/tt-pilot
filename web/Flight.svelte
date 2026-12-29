@@ -102,16 +102,36 @@
             {title}
           </a>
         {/each}
-        {#if one}
-          <!-- Its wheel zooms and its keys move, so it gets a browser tab of its own. -->
-          <a class="out" href={link(names, "perfetto")} target="_blank">
+      </div>
+      {#if one}
+        <!-- Its wheel zooms and its keys move, so it gets a browser tab of its own. -->
+        <form class="part" action={link(names, "perfetto")} target="_blank">
+          <input
+            name="from"
+            type="number"
+            min="0"
+            step="any"
+            placeholder="0"
+            aria-label="From, s"
+          />
+          to
+          <input
+            name="to"
+            type="number"
+            min="0"
+            step="any"
+            placeholder={flight?.seconds?.toFixed(1)}
+            aria-label="To, s"
+          />
+          s
+          <button title="A short part shows every core and its waits">
             Perfetto
             <svg width="12" height="12" viewBox="0 0 12 12" role="img" aria-label="in a new tab">
               <path d="M4.5 2H2v8h8V7.5M7 2h3v3M10 2 5.5 6.5" />
             </svg>
-          </a>
-        {/if}
-      </div>
+          </button>
+        </form>
+      {/if}
       {#if flight}
         <div class="facts">
           <span class="state {flight.state}">

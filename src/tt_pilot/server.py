@@ -1,6 +1,7 @@
 """Show flights in a browser: the tables and questions of `tt-pilot query`, and the timeline in Perfetto."""
 
 import contextlib
+import errno
 import json
 import math
 import mimetypes
@@ -45,19 +46,27 @@ PERFETTO = """<!doctype html>
 def serve(path: str, port: int) -> None:
     """Serve until Ctrl-C. A server that already runs on the port serves the page as well."""
     address = f"http://127.0.0.1:{port}"
-    print(f"{address}{path}", flush=True)  # noqa: T201 - the link to open
+    link = f"{address}{path}"
     with (
         contextlib.suppress(OSError),
         urllib.request.urlopen(f"{address}/api/version", timeout=1) as other,  # noqa: S310
     ):
         if other.read() == VERSION.encode():
+            print(link, flush=True)  # noqa: T201 - the link to open
             card.say("another `tt-pilot serve` answers there already")
             return
     leave_step_core()
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
     with socket.socket() as sock, contextlib.suppress(KeyboardInterrupt):
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind(("127.0.0.1", port))
+        try:
+            sock.bind(("127.0.0.1", port))
+        except OSError as error:
+            if error.errno != errno.EADDRINUSE:
+                raise
+            problem = f"another program or an old `tt-pilot serve` uses port {port}. Stop it, or choose another --port"
+            raise LookupError(problem) from None
+        print(link, flush=True)  # noqa: T201
         uvicorn.Server(config).run(sockets=[sock])
 
 

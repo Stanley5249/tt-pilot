@@ -334,7 +334,7 @@ def test_too_many_slices_leave_out_the_cores(
     events = read(file)
     assert not [e for e in events if e["owner"].endswith("cores")]
     assert {e["name"] for e in events if e["track"] == "Tensix cores"} == {
-        "left out, open a shorter part"
+        "left out by tt-pilot, open a shorter part to see them"
     }
     assert perfetto.trace(Flight.find()) == file
     with pytest.raises(LookupError, match="an end after its start"):
@@ -412,6 +412,8 @@ def test_serves_flights_and_nothing_else(served: Connection) -> None:
     assert b"frontend_bundle.js" in viewer.content
     assert "connect-src 'self'" in viewer.headers["content-security-policy"]
     # The address of a flight leads to Perfetto, which asks for the trace.
+    # The form of the page sends the fields that somebody left empty too.
+    assert "from" not in client.get("/1/perfetto?from=&to=").text
     for query, first, last in (("from=0.001&to=0.02", 1, 20), ("at=0.01-0.012", 8.5, 13.5)):
         moved = re.search(r"replace\((.*)\)", client.get(f"/1/perfetto?{query}").text)
         page, _, options = json.loads(moved[1] if moved else "").partition("#!/?")

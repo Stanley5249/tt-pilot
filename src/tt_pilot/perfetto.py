@@ -115,9 +115,9 @@ def address(flight: Flight, query: Mapping[str, str], here: str) -> str:
     ``here`` is the address of the server, because Perfetto takes no relative one.
     """
     part = {key: query[key] for key in ("from", "to") if query.get(key)}
-    commands = [
-        {"id": "dev.perfetto.ExpandTracksByRegex", "args": [r"^(?!.*Tensix cores$).*$"]},
-    ]
+    # A part is short enough to show its cores, and in a whole flight they would push everything else away.
+    shown = ".*" if part else r"^(?!.*Tensix cores$).*$"
+    commands = [{"id": "dev.perfetto.ExpandTracksByRegex", "args": [shown]}]
     options = {
         # The end of the path names the tab of the browser.
         "url": f"{here}api/{flight.number}/perfetto/Flight {flight.number}{'?' if part else ''}{urlencode(part)}",

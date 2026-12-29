@@ -82,7 +82,7 @@ WITH shown AS (
   SELECT owner, track, replace(name, 'generic:', '') AS name, greatest(start_ns, from_ns) AS start_ns,
     least(coalesce(end_ns, if(track LIKE 'missing%', to_ns, start_ns)), to_ns) AS end_ns, detail FROM timeline
   WHERE coalesce(end_ns, if(track LIKE 'missing%', to_ns, start_ns)) >= from_ns AND start_ns <= to_ns
-  UNION ALL SELECT DISTINCT 'chip ' || chip, 'Tensix cores', 'left out, open a shorter part', from_ns, to_ns, NULL::JSON FROM ops WHERE NOT with_cores),
+  UNION ALL SELECT DISTINCT 'chip ' || chip, 'Tensix cores', 'left out by tt-pilot, open a shorter part to see them', from_ns, to_ns, NULL::JSON FROM ops WHERE NOT with_cores),
 used AS (
   SELECT * REPLACE (greatest(start_ns, from_ns) AS start_ns, least(end_ns, to_ns) AS end_ns), 'chip ' || chip || ' Tensix cores' AS owner, 'core ' || x || ',' || y AS track,
     struct_pack(call, replay, cycles, fpu, sfpu, unpacker, packer, noc_read_bytes := 32 * noc_read, noc_write_bytes := 32 * noc_write) AS activity,

@@ -76,7 +76,7 @@
                 target="_blank"
                 href={link(place.number, "perfetto", { from: start.from, to: start.to })}
               >
-                Only this part
+                Show with cores
               </a>
             {/if}
           {/if}
