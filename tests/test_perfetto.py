@@ -97,9 +97,7 @@ def test_shows_every_row(served: Connection, tmp_path: Path) -> None:
     assert slices["core"] == cores == 18
     assert slices["request"] == requests
     assert slices["engine_steps"] == 2
-    query = (
-        "SELECT count(*) + (SELECT count(*) FROM chip_use) FROM counters WHERE value IS NOT NULL"
-    )
+    query = "SELECT count(*) + (SELECT count(*) FROM chip_use(0, 1e18::BIGINT)) FROM counters WHERE value IS NOT NULL"
     values = rows(served, query)
     assert [(sum("value" in e for e in events),)] == values
 
@@ -184,7 +182,7 @@ def test_times_match_the_recording(served: Connection, tmp_path: Path) -> None:
               (SELECT start_ns, end_ns FROM timeline UNION ALL SELECT start_ns, end_ns FROM counters)
             UNION ALL SELECT owner, track, name, start_ns, coalesce(end_ns, start_ns) - start_ns FROM timeline
             UNION ALL SELECT 'chip ' || chip || ' Tensix cores', 'core ' || x || ',' || y, label, start_ns, end_ns - start_ns
-            FROM core_times(0, 1e18::BIGINT)""",
+            FROM core_times(0, 1e18::BIGINT, 0, 1000)""",
         )
     )
     assert shown == expected
@@ -256,7 +254,7 @@ def test_use_of_a_chip_adds_ops_that_overlap(process: Process, tmp_path: Path) -
     for program in (1, 2):
         process.capture(program, "MatmulDeviceOperation")
     process.replay([Op(1, 1000, 1000), Op(2, 1500, 1000)])
-    use = "SELECT start_ns, value FROM chip_use WHERE counter = 'Tensix cores in use' ORDER BY 1"
+    use = "SELECT start_ns, value FROM chip_use(0, 1e18::BIGINT) WHERE counter = 'Tensix cores in use' ORDER BY 1"
     shown = rows(drawn(process, tmp_path), use)
     assert shown == [(1000, 100), (1500, 200), (2000, 100), (2500, 0)]
 
@@ -333,6 +331,16 @@ def test_too_many_slices_leave_out_the_cores(
     assert file.name.endswith("-without-cores.pftrace.zst")
     events = read(file)
     assert not [e for e in events if e["owner"].endswith("cores")]
+    # The mean of each millisecond adds up to the same work as the exact values of a short part.
+    use = [e["value"] for e in events if e["track"] == "Tensix cores in use, mean of 1 ms"]
+    assert max(use) < 1
+    with open_flights([Flight.find()]) as db:
+        load(db, file.parent)
+        exact = "SELECT start_ns, value, lead(start_ns) OVER (PARTITION BY chip ORDER BY start_ns) AS stop FROM chip_use(0, 1e18::BIGINT) WHERE counter = 'Tensix cores in use'"
+        [(area,)] = db.execute(
+            f"SELECT sum(value * (stop - start_ns)) / 1e6 FROM ({exact})"
+        ).fetchall()
+    assert sum(use) == pytest.approx(area, abs=0.02)
     assert {e["name"] for e in events if e["track"] == "Tensix cores"} == {
         "left out by tt-pilot, open a shorter part to see them"
     }

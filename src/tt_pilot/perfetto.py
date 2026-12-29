@@ -66,15 +66,15 @@ def export(
         raise LookupError("nothing in this flight has a time, so there is no timeline")
     start = zero + round((from_s or 0) * 1e9)
     end = last if to_s is None else zero + round(to_s * 1e9)
-    [(cores,)] = db.execute(
-        "SELECT coalesce(sum(cores), 0) FROM ops WHERE end_ns >= $1 AND start_ns <= $2",
+    [(cores, from_replay, to_replay)] = db.execute(
+        "SELECT coalesce(sum(cores), 0), min(replay), max(replay) FROM ops WHERE end_ns >= $1 AND start_ns <= $2",
         [start, end],
     ).fetchall()
     # The rows have an order of their own. Without the limit, DuckDB takes most of the memory for a long server.
     db.execute("SET preserve_insertion_order = false; SET memory_limit = '5GB'")
     db.execute(
-        "CREATE TEMP TABLE drawn AS FROM perfetto(?, ?, ?, link := ?)",
-        [start, end, cores <= MOST, link],
+        "CREATE TEMP TABLE drawn AS FROM perfetto(?, ?, ?, ?, ?, link := ?)",
+        [start, end, cores <= MOST, from_replay, to_replay, link],
     )
     db.execute("COPY (FROM packets('drawn')) TO ? (FORMAT blob, COMPRESSION zstd)", [str(file)])
     return cores <= MOST

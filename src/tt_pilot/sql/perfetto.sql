@@ -6,7 +6,8 @@ CREATE TEMP VIEW threads AS
 SELECT pid, thread, p.name AS owner, if(thread = pid, 'main thread', 'thread ' || row_number() OVER (PARTITION BY pid, thread = pid ORDER BY first_ns, thread)) AS track
 FROM (SELECT pid, thread, min(start_ns) AS first_ns FROM (SELECT pid, thread, start_ns FROM events WHERE name <> 'process' UNION ALL SELECT pid, thread, start_ns FROM calls) GROUP BY ALL) JOIN processes p USING (pid);
 
--- One row per slice. Slices of a track nest, because a viewer stacks what overlaps.
+-- One row per slice. Slices of a track nest, because a viewer stacks what overlaps. More digits of the shares would make a
+-- long trace 70% larger, and `ops` has them.
 CREATE TEMP VIEW timeline AS
 WITH islands AS ( -- ops that follow each other in one scope, such as a layer of the model
   SELECT *, row_number() OVER (PARTITION BY session, chip ORDER BY start_ns, call) - row_number() OVER (PARTITION BY session, chip, replay, scope ORDER BY start_ns, call) AS island
@@ -26,7 +27,8 @@ FROM replays
 UNION ALL SELECT 'chip ' || chip, 'replays', 'wait for host', start_ns, end_ns, NULL FROM late WHERE end_ns > start_ns
 UNION ALL SELECT 'chip ' || chip, if(background, 'background ops', 'ops'), o.label, start_ns, end_ns,
   struct_pack(call, replay, scope, p.inputs, o.outputs, kernels := p.stems, p.fidelity, o.cores, own_us := own_ns / 1e3, idle_before_us := idle_before_ns / 1e3,
-    fpu_share := fpu / cycles, sfpu_share := sfpu / cycles, unpacker_share := unpacker / cycles, packer_share := packer / cycles, buffer_share, sync_share,
+    fpu_share := round(fpu / cycles, 4), sfpu_share := round(sfpu / cycles, 4), unpacker_share := round(unpacker / cycles, 4),
+    packer_share := round(packer / cycles, 4), buffer_share := round(buffer_share, 4), sync_share := round(sync_share, 4),
     noc_read_bytes := 32 * noc_read, noc_write_bytes := 32 * noc_write, clock_mhz := round(1e3 / ns_per_cycle), whole, clock_error_us := clock_error_ns / 1e3)::JSON
   FROM ops o LEFT JOIN programs p USING (pid, program)
 UNION ALL SELECT 'chip ' || chip, 'ops', scope, start_ns, end_ns, struct_pack(replay, ops, own_us := own_ns / 1e3, idle_before_us := idle_before_ns / 1e3)::JSON FROM scoped
@@ -49,11 +51,14 @@ SELECT 'send', t.owner, t.track, c.start_ns, 'chip ' || o.chip, if(o.background,
 FROM calls c JOIN ops o USING (pid, call) JOIN threads t ON t.pid = c.pid AND t.thread = c.thread WHERE c.trace IS NULL;
 
 -- One core runs one op at a time, so the cores of a track never overlap. Both ends use the lines of `clock`, which meet.
-CREATE TEMP MACRO core_times(from_ns, to_ns) AS TABLE
+-- from_replay and to_replay are the replays of the part. DuckDB skips the files of all others only when it knows these numbers before it
+-- reads, and a join tells it too late: 54 ms of a recording with 26 million records took 18 s and now take 0.1 s.
+CREATE TEMP MACRO core_times(from_ns, to_ns, from_replay, to_replay) AS TABLE
 WITH near AS (SELECT session, pid, chip, segment, replay, call, label FROM ops WHERE end_ns >= from_ns AND start_ns <= to_ns),
 placed AS (
   SELECT n.session, n.label, c.*, c.start_cycle + c.cycles AS stop FROM cores c JOIN chips h USING (pid, opening, chip)
-  JOIN near n ON n.session = h.session AND n.pid = c.pid AND n.chip = c.chip AND n.segment = c.segment AND n.replay IS NOT DISTINCT FROM c.replay AND n.call = c.call)
+  JOIN near n ON n.session = h.session AND n.pid = c.pid AND n.chip = c.chip AND n.segment = c.segment AND n.replay IS NOT DISTINCT FROM c.replay AND n.call = c.call
+  WHERE c.replay BETWEEN from_replay AND to_replay OR c.replay IS NULL)
 SELECT p.chip, p.x, p.y, p.call, p.replay, p.label, flight_0.host_time(p.start_cycle, k) AS start_ns, flight_0.host_time(p.stop, l) AS end_ns,
   p.session, p.segment, p.compute, p.cycles, p.fpu, p.sfpu, p.unpacker, p.packer, p.noc_read, p.noc_write, p.brisc, p.brisc_buffer, p.brisc_semaphore, p.ncrisc, p.ncrisc_buffer, p.ncrisc_semaphore, p.marks
 FROM placed p ASOF JOIN clock k ON k.session = p.session AND k.chip = p.chip AND k.cycle <= p.start_cycle
@@ -62,22 +67,33 @@ ASOF JOIN clock l ON l.session = p.session AND l.chip = p.chip AND l.cycle <= p.
 -- How much of each chip did the ops use at each moment? Each op counts with its mean from its start to its end. 100%
 -- means all Tensix cores of the chip for the whole time. The NoC rates count what the kernels of the ops read and
 -- wrote.
-CREATE TEMP VIEW chip_use AS
-WITH size AS (SELECT session, chip, count(DISTINCT (x, y)) AS cores FROM cores JOIN chips USING (pid, opening, chip) GROUP BY ALL),
-rates AS (
-  SELECT chip, start_ns, end_ns, unnest(['Tensix cores in use', 'FPU use', 'SFPU use', 'NoC read', 'NoC write']) AS counter, unnest(['%', '%', '%', 'GB/s', 'GB/s']) AS unit,
-    unnest([100 * o.cycles / op_cycles / s.cores, 100 * fpu / op_cycles / s.cores, 100 * sfpu / op_cycles / s.cores, 32 * noc_read / ns, 32 * noc_write / ns]) AS value
-  FROM ops o JOIN size s USING (session, chip) WHERE ns > 0),
-changes AS (
-  SELECT chip, counter, unit, unnest([start_ns, end_ns]) AS at_ns, unnest([value, -value]) AS value FROM rates WHERE value > 0)
+CREATE TEMP VIEW op_use AS
+WITH size AS (SELECT session, chip, count(*) AS cores FROM (SELECT DISTINCT session, chip, x, y FROM (SELECT DISTINCT pid, opening, chip, x, y FROM cores) JOIN chips USING (pid, opening, chip)) GROUP BY ALL)
+SELECT chip, start_ns, end_ns, unnest(['Tensix cores in use', 'FPU use', 'SFPU use', 'NoC read', 'NoC write']) AS counter, unnest(['%', '%', '%', 'GB/s', 'GB/s']) AS unit,
+  unnest([100 * o.cycles / op_cycles / s.cores, 100 * fpu / op_cycles / s.cores, 100 * sfpu / op_cycles / s.cores, 32 * noc_read / ns, 32 * noc_write / ns]) AS value
+FROM ops o JOIN size s USING (session, chip) WHERE ns > 0;
+
+-- An op adds and takes away the same, so only those that reach into the part matter.
+CREATE TEMP MACRO chip_use(from_ns, to_ns) AS TABLE
+WITH changes AS (
+  SELECT chip, counter, unit, unnest([start_ns, end_ns]) AS at_ns, unnest([value, -value]) AS value FROM op_use WHERE value > 0 AND end_ns >= from_ns AND start_ns <= to_ns)
 SELECT chip, counter, unit, at_ns AS start_ns, greatest(0, round(sum(sum(value)) OVER (PARTITION BY chip, counter ORDER BY at_ns), 3)) AS value
 FROM changes GROUP BY chip, counter, unit, at_ns;
+
+-- The same as the mean of each millisecond, for a long recording. A browser needs most of its time for millions of values.
+CREATE TEMP VIEW chip_use_ms AS
+WITH pieces AS (
+  SELECT *, unnest(range(start_ns // 1000000, end_ns // 1000000 + 1)) AS ms FROM op_use WHERE value > 0),
+means AS (
+  SELECT chip, counter, unit, ms, sum(value * (least(end_ns, (ms + 1) * 1000000) - greatest(start_ns, ms * 1000000))) / 1e6 AS value FROM pieces GROUP BY ALL)
+SELECT chip, counter || ', mean of 1 ms' AS counter, unit, ms * 1000000 AS start_ns, round(value, 3) AS value FROM means
+UNION ALL (SELECT chip, counter || ', mean of 1 ms', unit, (ms + 1) * 1000000, 0 FROM means QUALIFY lead(ms) OVER (PARTITION BY chip, counter ORDER BY ms) IS DISTINCT FROM ms + 1);
 
 -- One row per track, slice, value or end of an arrow, with times that count from the start of the flight. track is the number
 -- of the track, and both ends of an arrow have its number. Perfetto draws a counter until its next value, so look at the
 -- track of missing records before you trust a flat line. Without the cores, a replay and an engine step have a link to their
 -- own part, which has them. link is the page of the timeline, and a saved file has none.
-CREATE TEMP MACRO perfetto(from_ns, to_ns, with_cores, link := '') AS TABLE
+CREATE TEMP MACRO perfetto(from_ns, to_ns, with_cores, from_replay, to_replay, link := '') AS TABLE
 WITH shown AS (
   -- A slice that crosses the ends of the part is cut there. Its details still describe all of it.
   SELECT owner, track, replace(name, 'generic:', '') AS name, greatest(start_ns, from_ns) AS start_ns,
@@ -90,12 +106,12 @@ used AS (
     -- The core that finished last decided when the op ended.
     row_number() OVER (PARTITION BY session, chip, segment, replay, call ORDER BY end_ns DESC, x, y) = 1 AS last
   -- An op can reach into the part while some of its cores ran only outside it.
-  FROM core_times(from_ns, to_ns) WHERE with_cores AND end_ns >= from_ns AND start_ns <= to_ns),
+  FROM core_times(from_ns, to_ns, from_replay, to_replay) WHERE with_cores AND end_ns >= from_ns AND start_ns <= to_ns),
 values AS (
   SELECT coalesce(nullif(regexp_extract(counter, '^(chip \d+|process.*) (.+)$', 1), ''), 'host') AS owner, coalesce(nullif(regexp_extract(counter, '^(chip \d+|process.*) (.+)$', 2), ''), counter) AS name,
     greatest(start_ns, from_ns) AS start_ns, coalesce(unit, '') AS unit, value FROM counters WHERE value IS NOT NULL AND end_ns >= from_ns AND start_ns <= to_ns
   UNION ALL SELECT 'chip ' || chip, counter, greatest(start_ns, from_ns), unit, value FROM (
-    FROM chip_use WHERE start_ns <= to_ns QUALIFY coalesce(lead(start_ns) OVER (PARTITION BY chip, counter ORDER BY start_ns), to_ns) >= from_ns)
+    FROM (SELECT * FROM chip_use(from_ns, to_ns) WHERE with_cores UNION ALL SELECT * FROM chip_use_ms WHERE NOT with_cores) WHERE start_ns <= to_ns QUALIFY coalesce(lead(start_ns) OVER (PARTITION BY chip, counter ORDER BY start_ns), to_ns) >= from_ns)
   UNION ALL SELECT owner, name, start_ns, '', value FROM ($VALUES) WHERE start_ns BETWEEN from_ns AND to_ns),
 found AS (
   SELECT owner, track, NULL AS unit FROM shown UNION SELECT DISTINCT owner, track, NULL FROM used UNION SELECT DISTINCT owner, name, unit FROM values),
