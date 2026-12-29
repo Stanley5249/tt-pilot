@@ -183,7 +183,9 @@ def _timeline(request: Request) -> Response:
 def _trace(request: Request) -> Response:
     flight, query = _one(request), request.query_params
     begin, end = (float(query[key]) if query.get(key) else None for key in ("from", "to"))
-    return FileResponse(perfetto.trace(flight, begin, end), media_type="application/zstd")
+    return FileResponse(
+        perfetto.trace(flight, begin, end, str(request.base_url)), media_type="application/zstd"
+    )
 
 
 def _perfetto(request: Request) -> Response:

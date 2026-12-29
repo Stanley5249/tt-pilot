@@ -21,14 +21,18 @@ KEYS = {"flight", "start_ns", "end_ns", "name", "track"}
 NUMBER = re.compile(r"DOUBLE|FLOAT|DECIMAL.*|U?(HUGE|BIG|SMALL|TINY)?INT(EGER)?")
 
 
-def trace(flight: Flight, from_s: float | None = None, to_s: float | None = None) -> Path:
+def trace(
+    flight: Flight, from_s: float | None = None, to_s: float | None = None, here: str = ""
+) -> Path:
     """Return the trace of a part, and make it unless a finished flight has it already.
 
     A part with more than ``MOST`` slices of cores leaves out the tracks of the cores. The name of its file says so.
+    ``here`` is the address of the server. With it, a replay links to the part that has its cores.
     """
     _check(from_s or 0, to_s)
     tables = sorted((str(f), f.stat().st_mtime_ns) for f in flight.tables.rglob("*") if f.is_file())
-    parts = [from_s, to_s, MOST, flight.ended_ns, flight.note, RECORDING, SQL, tables]
+    link = f"{here}{flight.number}/perfetto" if here else ""
+    parts = [from_s, to_s, link, MOST, flight.ended_ns, flight.note, RECORDING, SQL, tables]
     name = f"trace-{hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:12]}"
     with EXPORTING:
         found = next(flight.path.glob(f"{name}*.pftrace.zst"), None)
@@ -39,7 +43,7 @@ def trace(flight: Flight, from_s: float | None = None, to_s: float | None = None
             tempfile.TemporaryDirectory(dir=flight.path) as folder,
         ):
             output = Path(folder) / "trace"
-            whole = export(db, output, from_s, to_s)
+            whole = export(db, output, from_s, to_s, link)
             with locked(flight.path):
                 return output.replace(
                     flight.path / f"{name}{'' if whole else '-without-cores'}.pftrace.zst"
@@ -51,6 +55,7 @@ def export(
     file: Path,
     from_s: float | None = None,
     to_s: float | None = None,
+    link: str = "",
 ) -> bool:
     """Write the part between two times, in seconds of the flight. Return whether it has the tracks of the cores."""
     slices, values = _workload(db)
@@ -67,7 +72,10 @@ def export(
     ).fetchall()
     # The rows have an order of their own. Without the limit, DuckDB takes most of the memory for a long server.
     db.execute("SET preserve_insertion_order = false; SET memory_limit = '5GB'")
-    db.execute("CREATE TEMP TABLE drawn AS FROM perfetto(?, ?, ?)", [start, end, cores <= MOST])
+    db.execute(
+        "CREATE TEMP TABLE drawn AS FROM perfetto(?, ?, ?, link := ?)",
+        [start, end, cores <= MOST, link],
+    )
     db.execute("COPY (FROM packets('drawn')) TO ? (FORMAT blob, COMPRESSION zstd)", [str(file)])
     return cores <= MOST
 

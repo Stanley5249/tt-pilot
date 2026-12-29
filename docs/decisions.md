@@ -91,7 +91,7 @@ Perfetto's native format keeps track order, names and units. A million core slic
 
 Perfetto opens as itself in its own browser tab, without a frame or a bar of ours. `/N/perfetto` only sends the browser to the bundled copy with the address of the trace. What Perfetto should say, such as that the cores were left out, goes into the trace, so a saved file says it too.
 
-An earlier trace also had eight tables of statistics inside Perfetto and an overview mode with other tracks. The tables repeated what SQL answers, so they are gone.
+An earlier trace also had eight tables of statistics inside Perfetto and an overview mode with other tracks. The tables repeated what SQL answers, so they are gone. The link `open_this_part` of that mode stays, because it is the shortest way from a long flight to the cores of one step.
 
 ## Build the browser with Svelte
 

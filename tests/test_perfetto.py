@@ -337,6 +337,10 @@ def test_too_many_slices_leave_out_the_cores(
         "left out by tt-pilot, open a shorter part to see them"
     }
     assert perfetto.trace(Flight.find()) == file
+    linked = read(perfetto.trace(Flight.find(), here="http://localhost:9002/"))
+    parts = {e["args"].get("open_this_part") for e in linked if e["track"] == "replays"}
+    assert parts
+    assert all("http://localhost:9002/1/perfetto?from=" in str(part) for part in parts)
     with pytest.raises(LookupError, match="an end after its start"):
         perfetto.trace(Flight.find(), 2, 1)
 

@@ -12,7 +12,7 @@ Perfetto is bundled and works offline. If your browser runs on another machine, 
 
 ## Long recordings
 
-A flight opens with every op on every core. Above [4 million core slices](../src/tt_pilot/perfetto.py) tt-pilot leaves the tracks of the cores out of the trace, and a slice on `Tensix cores` says so. The flight keeps the records. The limit exists because Perfetto needs about half a minute and 4 GB of memory for that many. The ops, the replays and the use of each chip stay. To see the cores, open a shorter part with the range beside **Perfetto** or with `--from` and `--to`. You can also choose a row such as an engine step in Tables and then **Show with cores**.
+A flight opens with every op on every core. Above [4 million core slices](../src/tt_pilot/perfetto.py) tt-pilot leaves the tracks of the cores out of the trace, and a slice on `Tensix cores` says so. The flight keeps the records. The limit exists because Perfetto needs about half a minute and 4 GB of memory for that many. The ops, the replays and the use of each chip stay. To see the cores, click a replay or an engine step and then its link `open_this_part`. You can also open a shorter part with the range beside **Perfetto** or with `--from` and `--to`, or choose a row such as an engine step in Tables and then **Show with cores**.
 
 The time axis counts from the start of the flight, also in a part. SQL times such as `ops.start_ns` use the monotonic clock of the host, so subtract `flights.started_ns` first.
 

@@ -75,14 +75,15 @@ FROM changes GROUP BY chip, counter, unit, at_ns;
 
 -- One row per track, slice, value or end of an arrow, with times that count from the start of the flight. track is the number
 -- of the track, and both ends of an arrow have its number. Perfetto draws a counter until its next value, so look at the
--- track of missing records before you trust a flat line.
-CREATE TEMP MACRO perfetto(from_ns, to_ns, with_cores) AS TABLE
+-- track of missing records before you trust a flat line. Without the cores, a replay and an engine step have a link to their
+-- own part, which has them. link is the page of the timeline, and a saved file has none.
+CREATE TEMP MACRO perfetto(from_ns, to_ns, with_cores, link := '') AS TABLE
 WITH shown AS (
   -- A slice that crosses the ends of the part is cut there. Its details still describe all of it.
   SELECT owner, track, replace(name, 'generic:', '') AS name, greatest(start_ns, from_ns) AS start_ns,
     least(coalesce(end_ns, if(track LIKE 'missing%', to_ns, start_ns)), to_ns) AS end_ns, detail FROM timeline
   WHERE coalesce(end_ns, if(track LIKE 'missing%', to_ns, start_ns)) >= from_ns AND start_ns <= to_ns
-  UNION ALL SELECT DISTINCT 'chip ' || chip, 'Tensix cores', 'left out by tt-pilot, open a shorter part to see them', from_ns, to_ns, NULL::JSON FROM ops WHERE NOT with_cores),
+  UNION ALL SELECT DISTINCT 'chip ' || chip, 'Tensix cores', 'left out by tt-pilot, ' || if(link = '', 'open a shorter part to see them', 'click a replay and then its open_this_part'), from_ns, to_ns, NULL::JSON FROM ops WHERE NOT with_cores),
 used AS (
   SELECT * REPLACE (greatest(start_ns, from_ns) AS start_ns, least(end_ns, to_ns) AS end_ns), 'chip ' || chip || ' Tensix cores' AS owner, 'core ' || x || ',' || y AS track,
     struct_pack(call, replay, cycles, fpu, sfpu, unpacker, packer, noc_read_bytes := 32 * noc_read, noc_write_bytes := 32 * noc_write) AS activity,
@@ -122,7 +123,10 @@ drawn AS (
   -- at the cut, or Perfetto extends the last value of a counter past the data.
   UNION ALL SELECT 'slice', id, if(length(label) > 64, left(label, 61) || '...', label), started, to_ns - started, NULL, NULL, {command: line, note: note}::JSON
     FROM (SELECT started_ns AS started, note, command AS line, coalesce(nullif(trim(note), ''), title) AS label FROM flights) JOIN groups ON owner = 'flight'
-  UNION ALL SELECT 'slice', id, name, start_ns, end_ns - start_ns, NULL, NULL, detail FROM shown JOIN tracks USING (owner, track)
+  UNION ALL SELECT 'slice', id, name, start_ns, end_ns - start_ns, NULL, NULL,
+    if(link <> '' AND NOT with_cores AND track IN ('replays', 'engine_steps'), json_merge_patch(coalesce(detail, '{}'), json_object('open_this_part',
+      format('{}?from={:.4f}&to={:.4f}', link, greatest(0, (start_ns - started_ns) / 1e9 - 0.005), (end_ns - started_ns) / 1e9 + 0.005))), detail)
+    FROM shown JOIN tracks USING (owner, track), (SELECT started_ns FROM flights)
   UNION ALL SELECT 'slice', id, replace(label, 'generic:', ''), start_ns, end_ns - start_ns, NULL, NULL,
     -- Without waits, millions of empty fields would double the size.
     if(brisc IS NULL, activity::JSON, struct_concat(activity, struct_pack(brisc, brisc_buffer, brisc_semaphore, ncrisc, ncrisc_buffer,
