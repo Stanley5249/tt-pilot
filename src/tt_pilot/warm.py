@@ -218,6 +218,13 @@ class Ran:
     weights_loaded: int | None = None
 
 
+def _send(client: socket.socket, message: dict[str, Any], files: tuple[int, int, int]) -> None:
+    data = json.dumps(message).encode() + b"\n"
+    # An empty write would fail when a quick worker has answered and closed already.
+    if rest := data[socket.send_fds(client, [data], files) :]:
+        client.sendall(rest)
+
+
 def run(
     collector: "Collector",
     argv: list[str],
@@ -245,8 +252,7 @@ def run(
         with client:
             answers = client.makefile("rb", buffering=0)
             try:
-                data = json.dumps(message).encode() + b"\n"
-                client.sendall(data[socket.send_fds(client, [data], files) :])
+                _send(client, message, files)
                 first = _read(answers)
             except (BrokenPipeError, ConnectionResetError):
                 first = dict[str, Any]()
