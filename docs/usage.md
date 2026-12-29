@@ -39,6 +39,8 @@ tt-pilot note 184 "reads wait for DRAM bank 3"
 tt-pilot serve                      # all of it in a browser, until Ctrl-C
 ```
 
+A flight is `waiting`, `running`, `done`, `failed` or `hung`. It is `stopped` when Ctrl-C or `tt-pilot stop` ended it, and `lost` when tt-pilot itself was killed before the end.
+
 `note` adds to what others wrote, and an empty text clears it. If the checkout differed from its commit, the flight keeps the difference of the tracked files as `source_diff`.
 
 In the browser, the Overview of a recorded flight ranks its traces. Choose one to see its ops. Its command, commit, variables and source changes are in Details. Each list has a link to its SQL. Choose an op to see its single executions in Tables, and there a row to show that moment in Perfetto. The address holds the query and the chart, so you can send it or go back to it.
@@ -57,7 +59,7 @@ tt-pilot query 41,42 "SELECT flight, avg(ns) / 1e6 AS ms FROM replays GROUP BY 1
 tt-pilot query all "SELECT flight, seconds, note FROM flights WHERE project = 'shuai'"
 ```
 
-Every table has a column `flight`, so the same SQL answers for one flight, some or all. `all` reads only the tables that the SQL names. The first question to a large recording builds a cache, and later ones reuse it. Use `--json` for a program and `-n 0` for all rows.
+Every table has a column `flight`, so the same SQL answers for one flight, some or all. `all` reads only the tables that the SQL names. The first question to a large recording builds a cache, and later ones reuse it. Tables stop after 50 rows, and `-n 0` prints all. `--json` is for a program and has all rows, unless `-n` sets a limit.
 
 In Python, `tt_pilot.database.open_flights("41,42")` returns a DuckDB connection with these tables.
 

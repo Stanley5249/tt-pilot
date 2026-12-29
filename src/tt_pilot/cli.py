@@ -186,7 +186,8 @@ def _compare_flights(args: argparse.Namespace) -> int:
     base, new = (Flight.select(side) for side in args.argv)
     found = compare.compare({compare.BASE: base, args.argv[1]: new}, args.by)
     rows = _rows(found)
-    _table(rows if args.json or not args.n else rows[: args.n], args)
+    _table(rows[: args.n], args)
+    say(f"from {args.argv[0]} to {args.argv[1]}")
     if silent := [str(f.number) for f in (*base, *new) if not f.recorded]:
         say(f"no recording of the chips in {', '.join(silent)}")
     for name in ("command", "record"):  # else the numbers may only say that the work differed
@@ -220,7 +221,7 @@ def _compare(args: argparse.Namespace) -> int:
             flight.result = "; ".join(x for x in (*compare.broken(flight), _verdict(rows)) if x)
     finally:
         shutil.rmtree(flight.path / "sources", ignore_errors=True)
-    _table(rows if args.json or not args.n else rows[: args.n], args)
+    _table(rows[: args.n], args)
     say(
         f"flight {flight.number} {flight.state}. `tt-pilot ls --parent {flight.number}` has the runs"
     )
@@ -263,7 +264,7 @@ def _show(args: argparse.Namespace) -> int:
     edits = f"with edits{', see source_diff in the table flights' if kept else ''}"
     row["commit"] = f"{flight.commit} {edits if flight.dirty else ''}".strip()
     row["worker"] = ", ".join(f"{k} {v}" for k, v in flight.worker.items() if v not in (None, []))
-    left_out = {"flight", "dirty", "session", "started_ns", "ended_ns", "project"}
+    left_out = {"flight", "title", "dirty", "session", "started_ns", "ended_ns", "project"}
     inside = [str(f.number) for f in reversed(Flight.all()) if f.parent == flight.number]
     row |= {"flights": ", ".join(inside), "tables": ", ".join(tables)}
     for name, value in ({"flight": flight.number} | row).items():
@@ -285,12 +286,12 @@ def _show(args: argparse.Namespace) -> int:
 def _ls(args: argparse.Namespace) -> int:
     parent = Flight.find(args.parent).number if args.parent else None
     flights = [f for f in Flight.all() if f.parent == parent and args.project in ("", f.project)]
-    if args.json:
-        _table([flight.row() for flight in flights], args)
-        return 0
     rows = []
-    for flight in flights[: args.n or None]:
+    for flight in flights[: args.n]:
         row = flight.row()
+        if args.json:
+            rows.append(row)
+            continue
         shown = {name: row[name] for name in ("flight", "state", "submitted", "seconds")}
         shown["submitted"] = f"{row['submitted']:%m-%d %H:%M}"
         if parent:
@@ -375,7 +376,7 @@ def _query(args: argparse.Namespace) -> int:
     found = database.ask(
         "all" if args.flight == "all" else flights,
         query,
-        limit=None if args.json else args.n or None,
+        limit=args.n,
     )
     _table(_rows(found), args, more=found["more"])
     if args.flight != "all" and any(flight.recorded for flight in flights):
@@ -586,13 +587,12 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915 - a list of options
         )
 
     def rows(add: Any) -> None:
-        add("--json", action="store_true", help="print all rows as JSON, with full texts")
+        add("--json", action="store_true", help="print JSON, with full texts")
         add(
             "-n",
             type=_count,
-            default=ROWS,
             metavar="ROWS",
-            help=f"rows to print, 0 for all (default: {ROWS})",
+            help=f"rows to print, 0 for all (default: {ROWS}, or all as JSON)",
         )
 
     add = command("run", _run, RUN, usage="tt-pilot run [OPTIONS] COMMAND ...")
@@ -728,6 +728,8 @@ def main(argv: list[str] | None = None) -> int:
         with contextlib.redirect_stdout(cast("TextIO", copy)):
             _parser().parse_args(typed or ["--help"], args)
             args.typed = typed
+            if "json" in args and "n" in args:
+                args.n = (ROWS if args.n is None and not args.json else args.n) or None
             return args.action(args)
     except SystemExit as end:  # of argparse, which printed the problem
         error = "wrong arguments" if end.code else ""

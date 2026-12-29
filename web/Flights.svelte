@@ -48,9 +48,9 @@
     { colId: "recording", headerName: "Recording", valueGetter: ({ data }) => data.recorded, cellRenderer: perfettoCell, filter: false },
     { field: "project", headerName: "Project", ...text },
     { field: "title", headerName: "Command", ...text, cellClass: "code", minWidth: 280, flex: 2, suppressAutoSize: true, cellRenderer: titleCell },
-    { field: "about", headerName: "Note or result", ...text, minWidth: 200, flex: 1, suppressAutoSize: true },
+    { field: "about", headerName: "Note or result", ...text, minWidth: 180, flex: 1, suppressAutoSize: true },
     { field: "agent", headerName: "Agent", ...text },
-    { field: "branch", headerName: "Branch", ...text },
+    { field: "branch", headerName: "Branch", ...text, minWidth: 90, flex: 0.6, suppressAutoSize: true },
   ];
 </script>
 

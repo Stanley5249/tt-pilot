@@ -44,12 +44,15 @@ def program(pid: int) -> str:
     except OSError:
         return ""
     if Path(words[0]).name.startswith("python"):
-        for i, word in enumerate(words[1:], 1):
-            if word == "-m":
-                return words[i + 1]
-            if word == "-c":
+        rest = iter(words[1:])
+        for word in rest:
+            if word in {"-W", "-X"}:  # the next word is theirs
+                next(rest, "")
+            elif word == "-m":
+                return next(rest, "")
+            elif word == "-c":
                 break
-            if word and not word.startswith("-"):
+            elif word and not word.startswith("-"):
                 return Path(word).name
     return Path(words[0]).name.strip()
 

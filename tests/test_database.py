@@ -259,6 +259,10 @@ SELECT 'it''s' AS "a b" """
     monkeypatch.setattr("sys.stdin", io.StringIO(sql))
     assert main(["query", str(flight.path), "-", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == [{"a b": "it's"}]
+    # A program gets all rows, unless it sets a limit.
+    for limit, count in (("", 200), ("-n 3", 3), ("-n 0", 200)):
+        assert main(["query", str(flight.path), "FROM range(200)", "--json", *limit.split()]) == 0
+        assert len(json.loads(capsys.readouterr().out)) == count
 
 
 def test_resumed_prefill_waits_for_output_tokens_already_known(process: Process) -> None:

@@ -315,7 +315,7 @@ def test_a_number_reused_after_the_check_gets_no_signal(
 @pytest.mark.parametrize(
     ("command", "title"),
     [
-        ("run --cold --record ops python /a/b.py --lr 1", "python .../b.py --lr 1 (--cold --record ops)"),
+        ("run --cold --record ops python /a/b.py --lr 1", ".../b.py --lr 1 (--cold --record ops)"),
         ("run -- python --version", "python --version"),
         ("record --timeout 5 train", "train (--timeout 5)"),
         ("compare 1 2", "compare 1 2"),
@@ -483,7 +483,9 @@ def test_a_process_has_the_name_of_its_program(process: Process) -> None:
 def test_the_program_of_a_process_is_its_script(tmp_path: Path) -> None:
     script = tmp_path / "train.py"
     script.write_text("input()")
-    with subprocess.Popen([sys.executable, "-u", script, "--lr", "1"], stdin=subprocess.PIPE) as it:
+    with subprocess.Popen(
+        [sys.executable, "-u", "-W", "ignore", script, "--lr", "1"], stdin=subprocess.PIPE
+    ) as it:
         while not (name := program(it.pid)):  # empty until the new program is loaded
             time.sleep(0.01)
         assert name == "train.py"

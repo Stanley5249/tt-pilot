@@ -135,6 +135,9 @@ pre {
 }
 
 /* Two fonts on one line of a table */
+.ag-header:not(:hover) .ag-header-cell-resize::after {
+  visibility: hidden;
+}
 .ag-cell.code {
   padding-top: 1px;
 }
