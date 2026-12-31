@@ -6,6 +6,7 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -253,6 +254,8 @@ def new_flight(disk_mb: int = 0) -> Flight:
     return flight
 
 
+# Host memory samples must use the synthetic clock, even after weeks of uptime.
+@patch("time.monotonic_ns", new=lambda: 2_000_000_000)
 def collect(process: Process) -> Flight:
     """Turn what a process wrote into a finished flight."""
     flight = new_flight()
