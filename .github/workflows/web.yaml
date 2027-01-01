@@ -11,6 +11,7 @@ on:
       - bun.lock
       - bunfig.toml
       - vite.config.js
+      - tsconfig.json
       - .github/workflows/web.yaml
   pull_request:
     paths: *web
@@ -32,6 +33,7 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
+      - run: bun run svelte-check --fail-on-warnings
       - run: bun test
       - name: Compare the packaged app with a clean build
         run: |

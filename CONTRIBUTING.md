@@ -17,7 +17,7 @@ To try a change from a separate worktree, run `uv sync` there. From the workload
 
 ## Change the web interface
 
-The [Svelte app](web/) is built into [src/tt_pilot/web](src/tt_pilot/web), and the result is committed. Run `bun install` once and `bun run build` after a change, then `uv run tt-pilot serve N` on a real flight. `bun run dev` reloads the page on each change and takes its data from a `tt-pilot serve` on port 9002. Use Impeccable to review the workflow.
+The [Svelte app](web/) is built into [src/tt_pilot/web](src/tt_pilot/web), and the result is committed. Run `bun install` once. After a change, run `bun run svelte-check --fail-on-warnings`, `bun test` and `bun run build`, then `uv run tt-pilot serve N` on a real flight. `bun run dev` reloads the page on each change and takes its data from a `tt-pilot serve` on port 9002. Use Impeccable to review the workflow.
 
 - Make Perfetto easy to open. In five seconds a reader should know what they can inspect. Keep charts secondary and copy quiet. Prefer mature tables and plots to custom controls.
 - Follow a query in History to its result and flight. Open the timeline, return, and check the selection, scroll position and URL. Keep full precision available and unknowns distinct from zero.

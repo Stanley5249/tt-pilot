@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": false,
+    "skipLibCheck": true,
+    "module": "Preserve",
+    "moduleResolution": "bundler",
+    "target": "ES2024",
+    "types": ["vite/client"]
+  },
+  "include": ["web/**/*"]
+}
