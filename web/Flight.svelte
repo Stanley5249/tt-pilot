@@ -75,7 +75,7 @@
   {#if !one}
     <ul class="several">
       {#each names.split(",") as name, i (name)}
-        {@const row = flights.find((flight) => String(flight.flight) === name)}
+        {const row = $derived(flights.find((flight) => String(flight.flight) === name))}
         <li class="facts">
           <a class="number" href="/{name}">{name}</a>
           {#if row}
