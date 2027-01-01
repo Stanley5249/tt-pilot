@@ -8,6 +8,7 @@ on:
       - src/tt_pilot/web/**
       - package.json
       - bun.lock
+      - bunfig.toml
       - vite.config.js
       - .github/workflows/web.yaml
   pull_request:
