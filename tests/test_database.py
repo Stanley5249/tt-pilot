@@ -476,3 +476,12 @@ def test_a_wrong_table_names_the_right_ones(process: Process) -> None:
     workload(process, step(1, 10_000, 500))
     with pytest.raises(LookupError, match=r"no table health, but .*coverage.*ops.*requests"):
         ask_flight([collect(process)], "health")
+
+
+def test_browsing_tables_while_a_query_has_the_active_flight_open() -> None:
+    flight = new_flight()
+    assert flight.active
+    with open_flights([flight]) as query:
+        assert any(table["name"] == "ops" for table in tables([flight]))
+        assert rows(query, "SELECT count(*) FROM ops") == [(0,)]
+    assert not list(flight.path.glob("cache-*"))

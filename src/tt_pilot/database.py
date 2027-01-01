@@ -19,6 +19,7 @@ from collections.abc import Iterable
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import duckdb
 
@@ -106,9 +107,10 @@ def _attach(db: duckdb.DuckDBPyConnection, flight: Flight, name: str) -> None:
         final = not flight.active
         version = hashlib.sha256(f"{sql}{flight.ended_ns}{duckdb.__version__}".encode()).hexdigest()
         file = flight.path / f"cache-{version[:12]}.duckdb"
-        temporary = file.with_suffix(f".{os.getpid()}")
-        if not final or not file.exists():
-            try:
+        # DuckDB keeps the path reserved until the reader closes, even after unlink.
+        temporary = file.with_suffix(f".{uuid4().hex}")
+        try:
+            if not final or not file.exists():
                 with _connect(str(temporary)) as build:
                     build.execute("SET memory_limit = '4GB'; SET preserve_insertion_order = false")
                     build.execute(sql)
@@ -116,14 +118,10 @@ def _attach(db: duckdb.DuckDBPyConnection, flight: Flight, name: str) -> None:
                     for old in set(flight.path.glob("cache-*")) - {temporary}:
                         old.unlink()
                     temporary.replace(file)
-            except BaseException:
-                temporary.unlink(missing_ok=True)
-                raise
-        now = file if final else temporary
-        db.execute(f"ATTACH {_quoted([now])[1:-1]} AS {name} (READ_ONLY)")
-        temporary.unlink(
-            missing_ok=True
-        )  # a table that nobody else needs lives on in our open file
+            now = file if final else temporary
+            db.execute(f"ATTACH {_quoted([now])[1:-1]} AS {name} (READ_ONLY)")
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def _connect(file: str = ":memory:") -> duckdb.DuckDBPyConnection:
