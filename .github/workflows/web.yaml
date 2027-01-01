@@ -1,0 +1,36 @@
+name: Web assets
+
+on:
+  push:
+    branches: [main]
+    paths: &web
+      - web/**
+      - src/tt_pilot/web/**
+      - package.json
+      - bun.lock
+      - vite.config.js
+      - .github/workflows/web.yaml
+  pull_request:
+    paths: *web
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: Compare the packaged app with a clean build
+        run: |
+          bun run build --outDir "$RUNNER_TEMP/web"
+          diff -qr --exclude=fonts-LICENSE --exclude=perfetto-LICENSE --exclude=perfetto-ui.zip src/tt_pilot/web "$RUNNER_TEMP/web"
