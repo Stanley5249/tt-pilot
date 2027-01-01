@@ -73,15 +73,3 @@ export function moment(text) {
 
 const NUMBER = /^(TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT|U\w*INT\w*|FLOAT|DOUBLE|DECIMAL.*)$/;
 export const isNumber = (type) => NUMBER.test(type ?? "");
-
-/** Show a value of a query as DuckDB gave it, except that a long fraction ends after six digits. */
-export function show(value) {
-  if (value == null) return "NULL";
-  if (typeof value === "number" && !Number.isInteger(value))
-    return Math.abs(value) >= 1e-3 && Math.abs(value) < 1e9
-      ? value
-          .toFixed(Math.max(0, 5 - Math.floor(Math.log10(Math.abs(value)))).toString())
-          .replace(/\.?0+$/, "")
-      : String(value);
-  return typeof value === "object" ? JSON.stringify(value) : String(value);
-}

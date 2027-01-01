@@ -2,7 +2,8 @@
   import Chart from "./Chart.svelte";
   import { flightCell } from "./Flights.svelte";
   import Grid from "./Grid.svelte";
-  import { get, isNumber, link, show } from "./lib.svelte.js";
+  import { get, isNumber, link } from "./lib.svelte.js";
+  import { show } from "./value.js";
 
   /** found: an answer as the server gives it. flight: the flight of a row that does not name one. */
   let { found, flight = "", view = "", chart = "" } = $props();

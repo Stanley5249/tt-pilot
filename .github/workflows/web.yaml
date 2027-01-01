@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths: &web
       - web/**
+      - tests/value.test.js
       - src/tt_pilot/web/**
       - package.json
       - bun.lock
@@ -31,6 +32,7 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
+      - run: bun test
       - name: Compare the packaged app with a clean build
         run: |
           bun run build --outDir "$RUNNER_TEMP/web"
