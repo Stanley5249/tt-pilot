@@ -15,7 +15,14 @@
     const { x, y, numbers } = picked;
     const color = picked.color || undefined;
     const channels = { x, y, ...(color && { stroke: color }) };
-    const scale = { legend: Boolean(color), scheme: "Observable10", ...(color && !numbers.includes(color) && { type: "categorical", range: ["blue", "peach", "green", "mauve", "teal", "red", "pink", "yellow"].map((name) => `var(--${name})`) }) };
+    /** @type {Plot.PlotOptions["color"]} */
+    const scale = color && !numbers.includes(color)
+      ? {
+          type: "categorical",
+          range: ["blue", "peach", "green", "mauve", "teal", "red", "pink", "yellow"].map((name) => `var(--${name})`),
+          legend: true,
+        }
+      : { legend: Boolean(color) };
     const across = numbers.includes(x);
     // A bar for each row of a category, and else a point for each row.
     const marks = across
