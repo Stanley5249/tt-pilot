@@ -46,7 +46,7 @@ ci: check test
 
 # Use the latest oxfmt release because formatting needs no project dependencies.
 _oxfmt *args:
-    bunx oxfmt@latest {{ args }}
+    bunx --bun oxfmt@latest {{ args }}
 
 _ruff *args:
     uv run ruff --quiet {{ args }}

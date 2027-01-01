@@ -45,7 +45,7 @@ jobs:
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: |
           uv run ruff format --check
-          bunx oxfmt@latest --check
+          bunx --bun oxfmt@latest --check
           just --fmt --check
       - name: lint ruff
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
