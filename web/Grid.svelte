@@ -68,8 +68,8 @@
     several = false,
     plain = false,
     whole = false,
-    onopen,
-    onselect,
+    onopen = undefined,
+    onselect = undefined,
     label,
     context = null,
   } = $props();
@@ -95,9 +95,13 @@
         : { mode: "singleRow", checkboxes: false, enableClickSelection: false },
       selectionColumnDef: { width: 40, pinned: "left", resizable: false },
       onRowClicked: ({ data, event }) => {
-        if (getSelection().isCollapsed && !event.target.closest("a, input")) onopen?.(data, event);
+        if (event?.target instanceof Element && getSelection()?.isCollapsed && !event.target.closest("a, input")) {
+          onopen?.(data, event);
+        }
       },
-      onCellKeyDown: ({ data, event }) => event.key === "Enter" && onopen?.(data, event),
+      onCellKeyDown: ({ data, event }) => {
+        if (event instanceof KeyboardEvent && event.key === "Enter") onopen?.(data, event);
+      },
       onSelectionChanged: ({ api, source }) => source !== "api" && onselect?.(api.getSelectedRows()),
       headerHeight: 32,
       overlayNoRowsTemplate: "No rows",

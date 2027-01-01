@@ -8,6 +8,7 @@
   let problem = $state("");
   let page = $derived(address.names === "" ? "flights" : address.names === "history" ? "history" : "flight");
   // Pages stay alive once they were open, so their scroll position, filter and selection do too.
+  /** @type {Record<string, boolean>} */
   let opened = $state({});
   let last = $state("");
 

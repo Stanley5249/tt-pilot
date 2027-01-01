@@ -12,6 +12,7 @@
   let flight = $state.raw(null);
   let problem = $state("");
   let tab = $derived((active && address.tab) || "");
+  /** @type {Record<string, boolean>} */
   let opened = $state({});
   // Each tab goes back to its own address, with its query.
   let left = $state({});
@@ -150,7 +151,7 @@
           disabled={running}
           value={flight.note}
           onchange={note}
-          onkeydown={(event) => event.key === "Enter" && event.target.blur()}
+          onkeydown={(event) => event.key === "Enter" && event.currentTarget.blur()}
         />
       {/if}
     </header>

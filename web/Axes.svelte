@@ -39,7 +39,7 @@
 }
   <label>
     {title}
-    <select value={picked[key]} onchange={(event) => pick({ [key]: event.target.value })}>
+    <select value={picked[key]} onchange={(event) => pick({ [key]: event.currentTarget.value })}>
       {#each options as option (option)}<option value={option}>{option || "none"}</option>{/each}
     </select>
   </label>
